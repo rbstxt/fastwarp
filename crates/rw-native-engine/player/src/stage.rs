@@ -56,12 +56,18 @@ impl StageRenderer {
         }
     }
 
-    pub fn add_font(&mut self, family: &str, data: Vec<u8>) { self.cpu.add_font(family, data); }
+    pub fn add_font(&mut self, family: &str, data: Vec<u8>) {
+        self.cpu.add_font(family, data);
+    }
 
-    pub fn catalog(&self) -> CostumeCatalog { self.cpu.catalog() }
+    pub fn catalog(&self) -> CostumeCatalog {
+        self.cpu.catalog()
+    }
 
     #[cfg(test)]
-    pub(crate) fn cpu(&self) -> &CpuRenderer { &self.cpu }
+    pub(crate) fn cpu(&self) -> &CpuRenderer {
+        &self.cpu
+    }
 
     /// Copies waiting pen commands from wasm linear memory into `self.picture.pen` as whole slices.
     /// Does not touch `self.cpu`.
@@ -70,8 +76,11 @@ impl StageRenderer {
             return;
         }
         let base = cmd as usize;
-        let Some(header) = mem.get(base..base + 40) else { return };
-        let head = |i: usize| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
+        let Some(header) = mem.get(base..base + 40) else {
+            return;
+        };
+        let head =
+            |i: usize| u32::from_le_bytes(header[i * 4..i * 4 + 4].try_into().unwrap()) as usize;
         let cleared = head(9) != 0;
         let run_count = head(7);
         if !cleared && run_count == 0 {
@@ -153,9 +162,15 @@ impl StageRenderer {
                     continue;
                 }
                 if stamps {
-                    append_stamps(&mut self.picture.pen.stamps, &stamps_bytes[first * STAMP_BYTES..(first + count) * STAMP_BYTES]);
+                    append_stamps(
+                        &mut self.picture.pen.stamps,
+                        &stamps_bytes[first * STAMP_BYTES..(first + count) * STAMP_BYTES],
+                    );
                 } else {
-                    append_lines(&mut self.picture.pen.lines, &lines_bytes[first * LINE_BYTES..(first + count) * LINE_BYTES]);
+                    append_lines(
+                        &mut self.picture.pen.lines,
+                        &lines_bytes[first * LINE_BYTES..(first + count) * LINE_BYTES],
+                    );
                 }
                 push_run(&mut self.picture.pen.runs, stamps, count as u32);
             }
@@ -210,10 +225,14 @@ fn append_stamps(dst: &mut Vec<Stamp>, bytes: &[u8]) {
 }
 
 #[inline(always)]
-fn f64_at(t: &[u8], at: usize) -> f64 { f64::from_le_bytes(t[at..at + 8].try_into().unwrap()) }
+fn f64_at(t: &[u8], at: usize) -> f64 {
+    f64::from_le_bytes(t[at..at + 8].try_into().unwrap())
+}
 
 #[inline(always)]
-fn i32_at(t: &[u8], at: usize) -> i32 { i32::from_le_bytes(t[at..at + 4].try_into().unwrap()) }
+fn i32_at(t: &[u8], at: usize) -> i32 {
+    i32::from_le_bytes(t[at..at + 4].try_into().unwrap())
+}
 
 impl Renderer for StageRenderer {
     fn reset(&mut self, stage_width: f64, stage_height: f64) {
@@ -229,18 +248,26 @@ impl Renderer for StageRenderer {
         self.last_bubbles.clear();
     }
 
-    fn read_later(&mut self, source: Source) { self.cpu.read_later(source); }
+    fn read_later(&mut self, source: Source) {
+        self.cpu.read_later(source);
+    }
 
     fn add_costume(&mut self, global_id: u32, spec: &CostumeSpec<'_>) -> Metrics {
         self.costumes_dirty = true;
         self.cpu.add_costume(global_id, spec)
     }
 
-    fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds> { self.cpu.touch_bounds(mem, target) }
+    fn touch_bounds(&mut self, mem: &[u8], target: u32) -> Option<Bounds> {
+        self.cpu.touch_bounds(mem, target)
+    }
 
-    fn touching_point(&mut self, mem: &[u8], target: u32, x: f64, y: f64) -> bool { self.cpu.touching_point(mem, target, x, y) }
+    fn touching_point(&mut self, mem: &[u8], target: u32, x: f64, y: f64) -> bool {
+        self.cpu.touching_point(mem, target, x, y)
+    }
 
-    fn touching_targets(&mut self, mem: &[u8], target: u32, others: &[u32]) -> bool { self.cpu.touching_targets(mem, target, others) }
+    fn touching_targets(&mut self, mem: &[u8], target: u32, others: &[u32]) -> bool {
+        self.cpu.touching_targets(mem, target, others)
+    }
 
     fn touching_color(&mut self, mem: &[u8], query: &ColorQuery<'_>) -> bool {
         if query.cmd != 0 {
@@ -249,15 +276,28 @@ impl Renderer for StageRenderer {
         self.cpu.touching_color(mem, query)
     }
 
-    fn settled(&self) -> Option<u32> { self.cpu.settled() }
+    fn settled(&self) -> Option<u32> {
+        self.cpu.settled()
+    }
 
-    fn ahead(&mut self, mem: &[u8], query: &ColorQuery<'_>, places: &[(f64, f64)], seen: &mut Vec<u32>, ends: &mut Vec<usize>) {
+    fn ahead(
+        &mut self,
+        mem: &[u8],
+        query: &ColorQuery<'_>,
+        places: &[(f64, f64)],
+        seen: &mut Vec<u32>,
+        ends: &mut Vec<usize>,
+    ) {
         self.cpu.ahead(mem, query, places, seen, ends);
     }
 
-    fn changes(&self) -> u32 { self.cpu.changes() }
+    fn changes(&self) -> u32 {
+        self.cpu.changes()
+    }
 
-    fn pick(&mut self, mem: &[u8], x: f64, y: f64, targets: &[u32]) -> i32 { self.cpu.pick(mem, x, y, targets) }
+    fn pick(&mut self, mem: &[u8], x: f64, y: f64, targets: &[u32]) -> i32 {
+        self.cpu.pick(mem, x, y, targets)
+    }
 
     fn flush_pen(&mut self, mem: &[u8], cmd: u32) {
         self.copy_pen(mem, cmd);
@@ -278,7 +318,9 @@ impl Renderer for StageRenderer {
         self.picture.bubbles.clear();
         let has_bubbles = !self.bubbles.is_empty();
         for &target in targets {
-            let Some(t) = mem.get(target as usize..target as usize + 192) else { continue };
+            let Some(t) = mem.get(target as usize..target as usize + 192) else {
+                continue;
+            };
             let visible = i32_at(t, 100) != 0;
             let is_stage = i32_at(t, 124) != 0;
             if !visible && !is_stage {
@@ -311,7 +353,11 @@ impl Renderer for StageRenderer {
             });
             if has_bubbles && !is_stage {
                 if let Some((text, think)) = self.bubbles.get(&target) {
-                    self.picture.bubbles.push(Bubble { look: look_idx, text: text.clone(), think: *think });
+                    self.picture.bubbles.push(Bubble {
+                        look: look_idx,
+                        text: text.clone(),
+                        think: *think,
+                    });
                 }
             }
         }
@@ -351,7 +397,9 @@ impl Renderer for StageRenderer {
         self.mailbox.send(&mut self.picture);
     }
 
-    fn rest(&mut self, until: Instant) { self.cpu.rest(until); }
+    fn rest(&mut self, until: Instant) {
+        self.cpu.rest(until);
+    }
 
     fn set_bubble(&mut self, target: u32, text: Option<&str>, think: bool) {
         self.cpu.set_bubble(target, text, think);
@@ -375,7 +423,9 @@ impl Renderer for StageRenderer {
         self.cpu.touching_is_asked();
     }
 
-    fn stale(&self) -> bool { self.cpu.stale() }
+    fn stale(&self) -> bool {
+        self.cpu.stale()
+    }
 }
 
 #[cfg(test)]
@@ -385,18 +435,39 @@ mod tests {
     const CMD: u32 = 512;
     const DATA: usize = 4096;
 
-    fn target(i: usize) -> u32 { 1024 + i as u32 * 256 }
+    fn target(i: usize) -> u32 {
+        1024 + i as u32 * 256
+    }
 
     struct World {
         mem: Vec<u8>,
     }
 
     impl World {
-        fn new() -> Self { World { mem: vec![0; 1 << 20] } }
-        fn f64(&mut self, at: usize, v: f64) { self.mem[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
-        fn i32(&mut self, at: usize, v: i32) { self.mem[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+        fn new() -> Self {
+            World {
+                mem: vec![0; 1 << 20],
+            }
+        }
+        fn f64(&mut self, at: usize, v: f64) {
+            self.mem[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        fn i32(&mut self, at: usize, v: i32) {
+            self.mem[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
 
-        fn set_target(&mut self, i: usize, x: f64, y: f64, dir: f64, size: f64, costume: i32, style: i32, visible: bool, is_stage: bool) {
+        fn set_target(
+            &mut self,
+            i: usize,
+            x: f64,
+            y: f64,
+            dir: f64,
+            size: f64,
+            costume: i32,
+            style: i32,
+            visible: bool,
+            is_stage: bool,
+        ) {
             let at = target(i) as usize;
             self.f64(at, x);
             self.f64(at + 8, y);
@@ -409,13 +480,24 @@ mod tests {
             self.i32(at + 188, 0);
         }
 
-        fn clear_cmd(&mut self) { self.mem[CMD as usize..CMD as usize + 40].fill(0); }
+        fn clear_cmd(&mut self) {
+            self.mem[CMD as usize..CMD as usize + 40].fill(0);
+        }
 
         fn set_cmd(&mut self, wipe: bool, runs: &[(bool, &[&[f32]])]) {
-            let (mut lines, mut stamps, mut table) = (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<[u32; 3]>::new());
+            let (mut lines, mut stamps, mut table) =
+                (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<[u32; 3]>::new());
             for &(is_stamp, items) in runs {
-                let (dst, each) = if is_stamp { (&mut stamps, 16) } else { (&mut lines, 10) };
-                table.push([is_stamp as u32, (dst.len() / each) as u32, items.len() as u32]);
+                let (dst, each) = if is_stamp {
+                    (&mut stamps, 16)
+                } else {
+                    (&mut lines, 10)
+                };
+                table.push([
+                    is_stamp as u32,
+                    (dst.len() / each) as u32,
+                    items.len() as u32,
+                ]);
                 for item in items {
                     dst.extend_from_slice(item);
                 }
@@ -455,7 +537,9 @@ mod tests {
         let targets = [target(0)];
 
         let l1 = [1.0f32, 0.0, 0.0, 1.0, 2.0, 10.0, 0.0, 0.0, 10.0, 0.0];
-        let s1 = [0.0f32, 5.0, 6.0, 90.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let s1 = [
+            0.0f32, 5.0, 6.0, 90.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
         let l2 = [0.0f32, 1.0, 0.0, 1.0, 3.0, 5.0, 1.0, 2.0, 5.0, 0.0];
 
         // Mid-frame flush (as before touching_color), then host resets cmd, then more pen commands before draw_frame.
@@ -473,7 +557,20 @@ mod tests {
         assert_eq!(pic.pen.stamps, vec![s1]);
         assert_eq!(
             pic.pen.runs,
-            vec![Run { stamps: false, count: 1 }, Run { stamps: true, count: 1 }, Run { stamps: false, count: 1 }]
+            vec![
+                Run {
+                    stamps: false,
+                    count: 1
+                },
+                Run {
+                    stamps: true,
+                    count: 1
+                },
+                Run {
+                    stamps: false,
+                    count: 1
+                }
+            ]
         );
 
         // Unchanged second frame sends nothing.
@@ -510,13 +607,30 @@ mod tests {
         world.set_target(2, 30.0, 40.0, 180.0, 50.0, 2, 2, true, false); // don't rotate
         world.set_target(3, 0.0, 0.0, 0.0, 100.0, 3, 0, false, false); // hidden
         stage.set_bubble(target(1), Some("hello"), true);
-        stage.draw_frame(&world.mem, CMD, &[target(0), target(1), target(2), target(3)]);
+        stage.draw_frame(
+            &world.mem,
+            CMD,
+            &[target(0), target(1), target(2), target(3)],
+        );
 
         let mut pic = Picture::default();
         assert!(mailbox.try_take(&mut pic));
         assert_eq!(pic.looks.len(), 3);
-        assert_eq!((pic.looks[1].direction, pic.looks[1].mirrored), (90.0, true));
-        assert_eq!((pic.looks[2].direction, pic.looks[2].mirrored), (90.0, false));
-        assert_eq!(pic.bubbles, vec![Bubble { look: 1, text: "hello".into(), think: true }]);
+        assert_eq!(
+            (pic.looks[1].direction, pic.looks[1].mirrored),
+            (90.0, true)
+        );
+        assert_eq!(
+            (pic.looks[2].direction, pic.looks[2].mirrored),
+            (90.0, false)
+        );
+        assert_eq!(
+            pic.bubbles,
+            vec![Bubble {
+                look: 1,
+                text: "hello".into(),
+                think: true
+            }]
+        );
     }
 }

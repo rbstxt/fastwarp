@@ -65,7 +65,9 @@ impl BubbleCache {
         }
     }
 
-    pub fn clear_gpu(&mut self) { self.textures.clear(); }
+    pub fn clear_gpu(&mut self) {
+        self.textures.clear();
+    }
 
     pub fn reset(&mut self) {
         self.anchor_width = None;
@@ -77,7 +79,9 @@ impl BubbleCache {
         if text.is_empty() {
             return 0.0;
         }
-        let anchor = *self.anchor_width.get_or_insert_with(|| measure_anchored(fonts, ""));
+        let anchor = *self
+            .anchor_width
+            .get_or_insert_with(|| measure_anchored(fonts, ""));
         (measure_anchored(fonts, text) - anchor).max(0.0)
     }
 
@@ -99,7 +103,8 @@ impl BubbleCache {
         if self.layouts.len() >= MAX_CACHED {
             self.layouts.clear();
         }
-        self.layouts.insert(clipped, (lines.clone(), padded_w, padded_h));
+        self.layouts
+            .insert(clipped, (lines.clone(), padded_w, padded_h));
         (lines, padded_w, padded_h)
     }
 
@@ -110,7 +115,9 @@ impl BubbleCache {
             if text.is_empty() {
                 return 0.0;
             }
-            let anchor = *self.anchor_width.get_or_insert_with(|| measure_anchored(&self.default_fonts, ""));
+            let anchor = *self
+                .anchor_width
+                .get_or_insert_with(|| measure_anchored(&self.default_fonts, ""));
             (measure_anchored(&self.default_fonts, text) - anchor).max(0.0)
         }
     }
@@ -197,7 +204,9 @@ impl BubbleCache {
         let x = if on_right {
             right.min(stage_right - bubble_w).max(stage_left)
         } else {
-            (left - bubble_w).max(stage_left).min(stage_right - bubble_w)
+            (left - bubble_w)
+                .max(stage_left)
+                .min(stage_right - bubble_w)
         };
         let y = stage_top.min(top_slice_bottom + bubble_h);
 
@@ -213,12 +222,18 @@ impl BubbleCache {
             let render_scale = scale_tenths as f32 / 10.0;
             let px_w = (bubble_w * render_scale).ceil().max(1.0) as u32;
             let px_h = (bubble_h * render_scale).ceil().max(1.0) as u32;
-            let svg = build_bubble_svg(&lines, padded_w, padded_h, bubble_w, bubble_h, think, on_right);
+            let svg = build_bubble_svg(
+                &lines, padded_w, padded_h, bubble_w, bubble_h, think, on_right,
+            );
             let f = fonts.unwrap_or(&self.default_fonts);
             let rgba = f.render_svg(&svg, px_w, px_h, render_scale)?;
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("bubble"),
-                size: wgpu::Extent3d { width: px_w, height: px_h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: px_w,
+                    height: px_h,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -234,31 +249,65 @@ impl BubbleCache {
                     aspect: wgpu::TextureAspect::All,
                 },
                 &rgba,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(px_w * 4), rows_per_image: Some(px_h) },
-                wgpu::Extent3d { width: px_w, height: px_h, depth_or_array_layers: 1 },
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(px_w * 4),
+                    rows_per_image: Some(px_h),
+                },
+                wgpu::Extent3d {
+                    width: px_w,
+                    height: px_h,
+                    depth_or_array_layers: 1,
+                },
             );
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bubble-bg"),
                 layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
                 ],
             });
             if self.textures.len() >= MAX_CACHED {
-                if let Some(oldest) = self.textures.iter().min_by_key(|(_, b)| b.last_used).map(|(k, _)| k.clone()) {
+                if let Some(oldest) = self
+                    .textures
+                    .iter()
+                    .min_by_key(|(_, b)| b.last_used)
+                    .map(|(k, _)| k.clone())
+                {
                     self.textures.remove(&oldest);
                 }
             }
             self.textures.insert(
                 key.clone(),
-                BubbleTexture { _texture: texture, bind_group, width: bubble_w, height: bubble_h, last_used: frame },
+                BubbleTexture {
+                    _texture: texture,
+                    bind_group,
+                    width: bubble_w,
+                    height: bubble_h,
+                    last_used: frame,
+                },
             );
         }
         let entry = self.textures.get_mut(&key)?;
         entry.last_used = frame;
-        Some((PlacedBubble { x, y, width: entry.width, height: entry.height, on_right }, &entry.bind_group))
+        Some((
+            PlacedBubble {
+                x,
+                y,
+                width: entry.width,
+                height: entry.height,
+                on_right,
+            },
+            &entry.bind_group,
+        ))
     }
 }
 
@@ -277,7 +326,9 @@ fn split_words(s: &str) -> Vec<&str> {
     let mut prev_ws = None;
     for (idx, ch) in s.char_indices() {
         let ws = ch.is_whitespace();
-        if let Some(p) = prev_ws && p != ws {
+        if let Some(p) = prev_ws
+            && p != ws
+        {
             out.push(&s[start..idx]);
             start = idx;
         }
@@ -342,7 +393,12 @@ pub(crate) fn build_bubble_svg(
         );
     } else {
         // Semicircular bump at (tx - 16, ty) of radius 4.
-        let _ = write!(path, " L {a} {ty} A 4 4 0 0 1 {b} {ty} Z", a = tx - 12.0, b = tx - 20.0);
+        let _ = write!(
+            path,
+            " L {a} {ty} A 4 4 0 0 1 {b} {ty} Z",
+            a = tx - 12.0,
+            b = tx - 20.0
+        );
     }
 
     let mut svg = String::with_capacity(512 + lines.len() * 64);
@@ -351,14 +407,23 @@ pub(crate) fn build_bubble_svg(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">"#,
     );
     let half_stroke = STROKE_WIDTH * 0.5;
-    let _ = write!(svg, r#"<g transform="translate({half_stroke},{half_stroke})">"#);
+    let _ = write!(
+        svg,
+        r#"<g transform="translate({half_stroke},{half_stroke})">"#
+    );
     if on_right {
-        let _ = write!(svg, r#"<g transform="translate({padded_w},0) scale(-1,1)">"#);
+        let _ = write!(
+            svg,
+            r#"<g transform="translate({padded_w},0) scale(-1,1)">"#
+        );
     } else {
         svg.push_str("<g>");
     }
     // Stroke first, then fill on top so the white fill covers the inner half of the stroke (as canvas stroke+fill does).
-    let _ = write!(svg, r#"<path d="{path}" fill="none" stroke="black" stroke-opacity="0.15" stroke-width="{STROKE_WIDTH}"/>"#);
+    let _ = write!(
+        svg,
+        r#"<path d="{path}" fill="none" stroke="black" stroke-opacity="0.15" stroke-width="{STROKE_WIDTH}"/>"#
+    );
     if think {
         let _ = write!(
             svg,
@@ -375,8 +440,18 @@ pub(crate) fn build_bubble_svg(
     }
     let _ = write!(svg, r#"<path d="{path}" fill="white"/>"#);
     if think {
-        let _ = write!(svg, r#"<circle cx="{cx1}" cy="{cy1}" r="2.25" fill="white"/>"#, cx1 = tx - 9.25, cy1 = ty + 7.25);
-        let _ = write!(svg, r#"<circle cx="{cx2}" cy="{cy2}" r="1.5" fill="white"/>"#, cx2 = tx - 1.5, cy2 = ty + 9.5);
+        let _ = write!(
+            svg,
+            r#"<circle cx="{cx1}" cy="{cy1}" r="2.25" fill="white"/>"#,
+            cx1 = tx - 9.25,
+            cy1 = ty + 7.25
+        );
+        let _ = write!(
+            svg,
+            r#"<circle cx="{cx2}" cy="{cy2}" r="1.5" fill="white"/>"#,
+            cx2 = tx - 1.5,
+            cy2 = ty + 9.5
+        );
     }
     svg.push_str("</g>");
 
@@ -384,7 +459,7 @@ pub(crate) fn build_bubble_svg(
         let y = PADDING + LINE_HEIGHT * n as f32 + FONT_HEIGHT_RATIO * FONT_SIZE;
         let _ = write!(
             svg,
-            r#"<text x="{PADDING}" y="{y}" fill="#575E75" font-family="Sans Serif" font-size="{FONT_SIZE}" xml:space="preserve">"#,
+            r##"<text x="{PADDING}" y="{y}" fill="#575E75" font-family="Sans Serif" font-size="{FONT_SIZE}" xml:space="preserve">"##,
         );
         escape_xml(&mut svg, line);
         svg.push_str("</text>");

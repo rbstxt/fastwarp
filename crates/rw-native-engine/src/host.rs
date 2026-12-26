@@ -295,6 +295,8 @@ pub struct Host {
     pub(crate) said: u32,
     /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
     unsay: Vec<(f64, TargetId, u32)>,
+    /// Visibility changes from `h.monitor` since the host last drained them.
+    monitor_changes: Vec<(String, bool)>,
     /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
     frame_start: f64,
     pub errors: Vec<String>,
@@ -440,6 +442,7 @@ impl Host {
             ask_ids: 0,
             said: 0,
             unsay: Vec::new(),
+            monitor_changes: Vec::new(),
             frame_start: 0.0,
             errors: Vec::new(),
             missing: Default::default(),
@@ -475,6 +478,12 @@ impl Host {
     pub fn forget_handle(&mut self, id: i32) { self.handles.remove(handle_key(id)); }
 
     pub fn has_misc_limits(&self) -> bool { self.misc_limits }
+
+    /// Records a show/hide monitor block call for the player UI to apply.
+    pub fn set_monitor_visible(&mut self, id: String, visible: bool) { self.monitor_changes.push((id, visible)); }
+    pub fn take_monitor_changes(&mut self) -> Vec<(String, bool)> { std::mem::take(&mut self.monitor_changes) }
+    /// Whether any timed "say/think for N seconds" bubble is still waiting to expire.
+    pub fn has_pending_unsay(&self) -> bool { !self.unsay.is_empty() }
 }
 
 fn handle_key(id: i32) -> Key<Handle> { Key::from_number((id as u32 >> 1) as i32) }

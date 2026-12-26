@@ -26,7 +26,11 @@ pub struct GpuTexture {
 impl GpuTexture {
     #[inline]
     pub fn bind_group(&self, nearest: bool) -> &wgpu::BindGroup {
-        if nearest { &self.bg_nearest } else { &self.bg_linear }
+        if nearest {
+            &self.bg_nearest
+        } else {
+            &self.bg_linear
+        }
     }
 }
 
@@ -61,18 +65,27 @@ impl Workers {
     fn new(on_ready: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) -> Self {
         let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
         let (tx, rx): (Sender<DecodeRes>, Receiver<DecodeRes>) = mpsc::channel();
-        let count = std::thread::available_parallelism().map_or(1, |n| n.get()).clamp(1, 2);
+        let count = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .clamp(1, 2);
         let mut handles = Vec::with_capacity(count);
         for i in 0..count {
             let queue = queue.clone();
             let tx = tx.clone();
             let on_ready = on_ready.clone();
-            let builder = std::thread::Builder::new().name(format!("costume-decode-{i}")).stack_size(WORKER_STACK);
+            let builder = std::thread::Builder::new()
+                .name(format!("costume-decode-{i}"))
+                .stack_size(WORKER_STACK);
             if let Ok(handle) = builder.spawn(move || worker_loop(queue, tx, on_ready)) {
                 handles.push(handle);
             }
         }
-        Workers { queue, results: rx, on_ready, handles }
+        Workers {
+            queue,
+            results: rx,
+            on_ready,
+            handles,
+        }
     }
 
     fn enqueue(&self, req: DecodeReq) {
@@ -82,7 +95,12 @@ impl Workers {
     }
 
     fn clear_pending(&self) {
-        self.queue.0.lock().unwrap_or_else(|e| e.into_inner()).pending.clear();
+        self.queue
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pending
+            .clear();
     }
 }
 
@@ -100,7 +118,11 @@ impl Drop for Workers {
     }
 }
 
-fn worker_loop(queue: Arc<(Mutex<Queue>, Condvar)>, tx: Sender<DecodeRes>, on_ready: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>) {
+fn worker_loop(
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    tx: Sender<DecodeRes>,
+    on_ready: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
+) {
     loop {
         let req = {
             let mut q = queue.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -114,8 +136,18 @@ fn worker_loop(queue: Arc<(Mutex<Queue>, Condvar)>, tx: Sender<DecodeRes>, on_re
         };
         let Some(req) = req else { continue };
         let picture = req.catalog.decode(req.id, req.scale);
-        let _ = tx.send(DecodeRes { epoch: req.epoch, id: req.id, scale_bits: req.scale.to_bits(), picture });
-        if let Some(cb) = on_ready.lock().unwrap_or_else(|e| e.into_inner()).as_ref().cloned() {
+        let _ = tx.send(DecodeRes {
+            epoch: req.epoch,
+            id: req.id,
+            scale_bits: req.scale.to_bits(),
+            picture,
+        });
+        if let Some(cb) = on_ready
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .cloned()
+        {
             cb();
         }
     }
@@ -162,13 +194,19 @@ impl CostumeStore {
         self.max_textures = max_textures;
     }
 
-    pub fn catalog(&self) -> Option<&CostumeCatalog> { self.catalog.as_ref() }
+    pub fn catalog(&self) -> Option<&CostumeCatalog> {
+        self.catalog.as_ref()
+    }
 
     #[cfg(test)]
-    pub fn texture_count(&self) -> usize { self.textures.len() }
+    pub fn texture_count(&self) -> usize {
+        self.textures.len()
+    }
 
     #[cfg(test)]
-    pub fn total_bytes(&self) -> usize { self.total_bytes }
+    pub fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
 
     /// Replaces the project's costumes, dropping all previous GPU textures.
     pub fn set_catalog(&mut self, catalog: CostumeCatalog) {
@@ -206,10 +244,15 @@ impl CostumeStore {
 
     fn enqueue(&mut self, id: u32, scale: f64) {
         let key = (id, scale.to_bits());
-        if self.textures.contains_key(&key) || self.in_flight.contains(&key) || self.failed.contains(&key) {
+        if self.textures.contains_key(&key)
+            || self.in_flight.contains(&key)
+            || self.failed.contains(&key)
+        {
             return;
         }
-        let Some(catalog) = self.catalog.clone() else { return };
+        let Some(catalog) = self.catalog.clone() else {
+            return;
+        };
         let epoch = self.epoch;
         self.in_flight.insert(key);
         let workers = self.ensure_workers();
@@ -218,7 +261,12 @@ impl CostumeStore {
             self.in_flight.remove(&key);
             return;
         }
-        workers.enqueue(DecodeReq { epoch, id, scale, catalog });
+        workers.enqueue(DecodeReq {
+            epoch,
+            id,
+            scale,
+            catalog,
+        });
     }
 
     /// Uploads any pictures that background threads have finished decoding.
@@ -266,7 +314,9 @@ impl CostumeStore {
             self.enqueue(id, scale);
         }
         loop {
-            let waiting = wanted.iter().any(|&(id, scale)| self.in_flight.contains(&(id, scale.to_bits())));
+            let waiting = wanted
+                .iter()
+                .any(|&(id, scale)| self.in_flight.contains(&(id, scale.to_bits())));
             if !waiting {
                 break;
             }
@@ -282,7 +332,12 @@ impl CostumeStore {
             let key = (id, scale.to_bits());
             if !self.textures.contains_key(&key) && !self.failed.contains(&key) {
                 let pic = self.catalog.as_ref().and_then(|c| c.decode(id, scale));
-                let res = DecodeRes { epoch: self.epoch, id, scale_bits: key.1, picture: pic };
+                let res = DecodeRes {
+                    epoch: self.epoch,
+                    id,
+                    scale_bits: key.1,
+                    picture: pic,
+                };
                 self.accept_result(res, device, queue, layout, nearest, linear, frame);
             }
         }
@@ -328,7 +383,11 @@ impl CostumeStore {
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("costume"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -344,8 +403,16 @@ impl CostumeStore {
                 aspect: wgpu::TextureAspect::All,
             },
             rgba,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * 4),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         let bg = |sampler: &wgpu::Sampler| {
@@ -353,15 +420,27 @@ impl CostumeStore {
                 label: Some("costume-bg"),
                 layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(sampler),
+                    },
                 ],
             })
         };
         let bytes = w as usize * h as usize * 4;
         if let Some(old) = self.textures.insert(
             key,
-            GpuTexture { _texture: texture, bg_nearest: bg(nearest), bg_linear: bg(linear), bytes, last_used: frame },
+            GpuTexture {
+                _texture: texture,
+                bg_nearest: bg(nearest),
+                bg_linear: bg(linear),
+                bytes,
+                last_used: frame,
+            },
         ) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bytes);
         }
@@ -392,22 +471,21 @@ impl CostumeStore {
     }
 
     #[inline]
-    pub fn get(&self, key: (u32, u64)) -> Option<&GpuTexture> { self.textures.get(&key) }
+    pub fn get(&self, key: (u32, u64)) -> Option<&GpuTexture> {
+        self.textures.get(&key)
+    }
 
     /// Finds the uploaded mip scale of `id` closest in log-space to `target`, preferring sharper on ties.
     fn nearest_scale(&self, id: u32, target: f64) -> Option<u64> {
         let scales = self.by_costume.get(&id)?;
         let target_log = target.max(1e-6).log2();
-        scales
-            .iter()
-            .copied()
-            .min_by(|&a, &b| {
-                let sa = f64::from_bits(a).max(1e-6);
-                let sb = f64::from_bits(b).max(1e-6);
-                let da = (sa.log2() - target_log).abs();
-                let db = (sb.log2() - target_log).abs();
-                da.total_cmp(&db).then_with(|| sb.total_cmp(&sa))
-            })
+        scales.iter().copied().min_by(|&a, &b| {
+            let sa = f64::from_bits(a).max(1e-6);
+            let sb = f64::from_bits(b).max(1e-6);
+            let da = (sa.log2() - target_log).abs();
+            let db = (sb.log2() - target_log).abs();
+            da.total_cmp(&db).then_with(|| sb.total_cmp(&sa))
+        })
     }
 
     /// Evicts least-recently-used textures from earlier frames when over budget.

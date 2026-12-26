@@ -12,19 +12,41 @@ use std::time::Instant;
 const CMD: u32 = 512;
 const DATA: usize = 4096;
 
-fn target(i: usize) -> u32 { 1024 + i as u32 * 256 }
+fn target(i: usize) -> u32 {
+    1024 + i as u32 * 256
+}
 
 struct World {
     mem: Vec<u8>,
 }
 
 impl World {
-    fn new() -> Self { World { mem: vec![0; 1 << 20] } }
-    fn f64(&mut self, at: usize, v: f64) { self.mem[at..at + 8].copy_from_slice(&v.to_le_bytes()); }
-    fn i32(&mut self, at: usize, v: i32) { self.mem[at..at + 4].copy_from_slice(&v.to_le_bytes()); }
+    fn new() -> Self {
+        World {
+            mem: vec![0; 1 << 20],
+        }
+    }
+    fn f64(&mut self, at: usize, v: f64) {
+        self.mem[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    fn i32(&mut self, at: usize, v: i32) {
+        self.mem[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    }
 
     #[allow(clippy::too_many_arguments)]
-    fn set(&mut self, i: usize, x: f64, y: f64, dir: f64, size: f64, costume: i32, style: i32, visible: bool, is_stage: bool, fx: [f64; 7]) {
+    fn set(
+        &mut self,
+        i: usize,
+        x: f64,
+        y: f64,
+        dir: f64,
+        size: f64,
+        costume: i32,
+        style: i32,
+        visible: bool,
+        is_stage: bool,
+        fx: [f64; 7],
+    ) {
         let at = target(i) as usize;
         self.f64(at, x);
         self.f64(at + 8, y);
@@ -41,10 +63,19 @@ impl World {
     }
 
     fn set_cmd(&mut self, wipe: bool, runs: &[(bool, &[&[f32]])]) {
-        let (mut lines, mut stamps, mut table) = (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<[u32; 3]>::new());
+        let (mut lines, mut stamps, mut table) =
+            (Vec::<f32>::new(), Vec::<f32>::new(), Vec::<[u32; 3]>::new());
         for &(is_stamp, items) in runs {
-            let (dst, each) = if is_stamp { (&mut stamps, 16) } else { (&mut lines, 10) };
-            table.push([is_stamp as u32, (dst.len() / each) as u32, items.len() as u32]);
+            let (dst, each) = if is_stamp {
+                (&mut stamps, 16)
+            } else {
+                (&mut lines, 10)
+            };
+            table.push([
+                is_stamp as u32,
+                (dst.len() / each) as u32,
+                items.len() as u32,
+            ]);
             for item in items {
                 dst.extend_from_slice(item);
             }
@@ -74,7 +105,9 @@ impl World {
         self.i32(cmd + 36, wipe as i32);
     }
 
-    fn clear_cmd(&mut self) { self.mem[CMD as usize..CMD as usize + 40].fill(0); }
+    fn clear_cmd(&mut self) {
+        self.mem[CMD as usize..CMD as usize + 40].fill(0);
+    }
 }
 
 fn offscreen_or_skip(width: u32, height: u32) -> Option<Painter> {
@@ -102,23 +135,46 @@ fn diff_stats(a: &[u8], b: &[u8]) -> (f64, u8) {
 }
 
 fn non_white_pixels(rgba: &[u8]) -> usize {
-    rgba.chunks_exact(4).filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255).count()
+    rgba.chunks_exact(4)
+        .filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255)
+        .count()
 }
 
 fn add_svg(r: &mut dyn Renderer, id: u32, w: u32, h: u32, body: &str) {
-    let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{body}</svg>"#);
-    r.add_costume(id, &CostumeSpec { bytes: Some(svg.as_bytes()), format: "svg", cx: w as f64 / 2.0, cy: h as f64 / 2.0, res: 1.0 });
+    let svg =
+        format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">{body}</svg>"#);
+    r.add_costume(
+        id,
+        &CostumeSpec {
+            bytes: Some(svg.as_bytes()),
+            format: "svg",
+            cx: w as f64 / 2.0,
+            cy: h as f64 / 2.0,
+            res: 1.0,
+        },
+    );
 }
 
 #[test]
 fn pen_lines_and_interleaved_stamps_match_cpu() {
-    let Some(mut painter) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut painter) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     let mailbox = Mailbox::default();
     let mut stage = StageRenderer::new(mailbox.clone());
     let mut cpu = CpuRenderer::default();
-    for r in [&mut stage as &mut dyn Renderer, &mut cpu as &mut dyn Renderer] {
+    for r in [
+        &mut stage as &mut dyn Renderer,
+        &mut cpu as &mut dyn Renderer,
+    ] {
         add_svg(r, 0, 480, 360, "");
-        add_svg(r, 1, 60, 60, r#"<rect x="4" y="4" width="52" height="52" rx="8" fill="#2266dd"/><circle cx="30" cy="30" r="14" fill="#ffdd33"/>"#);
+        add_svg(
+            r,
+            1,
+            60,
+            60,
+            r##"<rect x="4" y="4" width="52" height="52" rx="8" fill="#2266dd"/><circle cx="30" cy="30" r="14" fill="#ffdd33"/>"##,
+        );
     }
 
     let mut world = World::new();
@@ -128,11 +184,20 @@ fn pen_lines_and_interleaved_stamps_match_cpu() {
 
     // Interleave: thick red diagonal line -> blue/yellow stamp -> green horizontal line over the stamp -> red dot.
     let line1: Line = [1.0, 0.0, 0.0, 1.0, 10.0, 200.0, -100.0, 60.0, 160.0, -120.0];
-    let stamp1: Stamp = [1.0, 0.0, 0.0, 45.0, 120.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 0.0, 0.0, 0.0];
+    let stamp1: Stamp = [
+        1.0, 0.0, 0.0, 45.0, 120.0, 0.0, 30.0, 0.0, 0.0, 0.0, 0.0, 10.0, 20.0, 0.0, 0.0, 0.0,
+    ];
     let line2: Line = [0.0, 0.7, 0.2, 0.8, 12.0, 120.0, -60.0, 0.0, 120.0, 0.0];
     let dot: Line = [0.2, 0.2, 0.9, 1.0, 1.0, 0.0, 50.5, -40.5, 0.0, 0.0];
 
-    world.set_cmd(true, &[(false, &[&line1]), (true, &[&stamp1]), (false, &[&line2, &dot])]);
+    world.set_cmd(
+        true,
+        &[
+            (false, &[&line1]),
+            (true, &[&stamp1]),
+            (false, &[&line2, &dot]),
+        ],
+    );
     stage.draw_frame(&world.mem, CMD, &targets);
     let (_, _, cpu_rgba) = cpu.snapshot(&world.mem, CMD, &targets);
     world.clear_cmd();
@@ -143,7 +208,10 @@ fn pen_lines_and_interleaved_stamps_match_cpu() {
     let (_, _, gpu_rgba) = painter.read_pixels().unwrap();
 
     let (mean, max) = diff_stats(&gpu_rgba, &cpu_rgba);
-    eprintln!("pen+stamps vs CPU: mean={mean:.4}/255 max={max}/255 non_white={}", non_white_pixels(&gpu_rgba));
+    eprintln!(
+        "pen+stamps vs CPU: mean={mean:.4}/255 max={max}/255 non_white={}",
+        non_white_pixels(&gpu_rgba)
+    );
     assert!(non_white_pixels(&gpu_rgba) > 4000);
     assert!(mean < 1.0, "pen+stamps mean diff {mean:.4} too large");
 
@@ -153,17 +221,25 @@ fn pen_lines_and_interleaved_stamps_match_cpu() {
     pic.pen.clear();
     painter.paint(&pic, &Overlay::default()).unwrap();
     let (_, _, resized_rgba) = painter.read_pixels().unwrap();
-    assert!(non_white_pixels(&resized_rgba) > 16000, "pen ink must survive resize");
+    assert!(
+        non_white_pixels(&resized_rgba) > 16000,
+        "pen ink must survive resize"
+    );
 }
 
 #[test]
 fn all_seven_graphic_effects_match_cpu() {
-    let Some(mut painter) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut painter) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     let mailbox = Mailbox::default();
     let mut stage = StageRenderer::new(mailbox.clone());
     let mut cpu = CpuRenderer::default();
-    let body = r#"<rect x="0" y="0" width="80" height="80" fill="#e04030"/><rect x="10" y="10" width="60" height="30" fill="#30b050"/><circle cx="40" cy="55" r="18" fill="#3060e0"/>"#;
-    for r in [&mut stage as &mut dyn Renderer, &mut cpu as &mut dyn Renderer] {
+    let body = r##"<rect x="0" y="0" width="80" height="80" fill="#e04030"/><rect x="10" y="10" width="60" height="30" fill="#30b050"/><circle cx="40" cy="55" r="18" fill="#3060e0"/>"##;
+    for r in [
+        &mut stage as &mut dyn Renderer,
+        &mut cpu as &mut dyn Renderer,
+    ] {
         add_svg(r, 0, 480, 360, "");
         add_svg(r, 1, 80, 80, body);
     }
@@ -197,24 +273,77 @@ fn all_seven_graphic_effects_match_cpu() {
 
 #[test]
 fn speech_bubbles_and_overlay_render() {
-    let Some(mut painter) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut painter) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     let mut cpu = CpuRenderer::default();
     add_svg(&mut cpu, 0, 480, 360, "");
-    add_svg(&mut cpu, 1, 60, 60, r#"<rect width="60" height="60" fill="#3366cc"/>"#);
+    add_svg(
+        &mut cpu,
+        1,
+        60,
+        60,
+        r##"<rect width="60" height="60" fill="#3366cc"/>"##,
+    );
     painter.costumes(cpu.catalog());
 
     let mut pic = Picture::default();
-    pic.looks.push(Look { costume: 0, x: 0.0, y: 0.0, direction: 90.0, mirrored: false, size: 100.0, effects: [0.0; 7] });
-    pic.looks.push(Look { costume: 1, x: -40.0, y: -20.0, direction: 90.0, mirrored: false, size: 100.0, effects: [0.0; 7] });
-    pic.looks.push(Look { costume: 1, x: 200.0, y: -20.0, direction: 90.0, mirrored: false, size: 100.0, effects: [0.0; 7] });
-    pic.bubbles.push(Bubble { look: 1, text: "Hello Scratch! This is a wrapped speech bubble.".into(), think: false });
-    pic.bubbles.push(Bubble { look: 2, text: "Thinking near right edge...".into(), think: true });
+    pic.looks.push(Look {
+        costume: 0,
+        x: 0.0,
+        y: 0.0,
+        direction: 90.0,
+        mirrored: false,
+        size: 100.0,
+        effects: [0.0; 7],
+    });
+    pic.looks.push(Look {
+        costume: 1,
+        x: -40.0,
+        y: -20.0,
+        direction: 90.0,
+        mirrored: false,
+        size: 100.0,
+        effects: [0.0; 7],
+    });
+    pic.looks.push(Look {
+        costume: 1,
+        x: 200.0,
+        y: -20.0,
+        direction: 90.0,
+        mirrored: false,
+        size: 100.0,
+        effects: [0.0; 7],
+    });
+    pic.bubbles.push(Bubble {
+        look: 1,
+        text: "Hello Scratch! This is a wrapped speech bubble.".into(),
+        think: false,
+    });
+    pic.bubbles.push(Bubble {
+        look: 2,
+        text: "Thinking near right edge...".into(),
+        think: true,
+    });
 
     let mut overlay = Overlay::default();
-    overlay.items.push(OverlayItem::Quad { rect: Rect { x: 4.0, y: 4.0, w: 24.0, h: 16.0 }, color: [0.2, 0.8, 0.2, 1.0] });
+    overlay.items.push(OverlayItem::Quad {
+        rect: Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 24.0,
+            h: 16.0,
+        },
+        color: [0.2, 0.8, 0.2, 1.0],
+    });
     let icon: Arc<[u8]> = Arc::from([255u8, 0, 0, 255].repeat(16));
     overlay.items.push(OverlayItem::Image {
-        rect: Rect { x: 34.0, y: 4.0, w: 16.0, h: 16.0 },
+        rect: Rect {
+            x: 34.0,
+            y: 4.0,
+            w: 16.0,
+            h: 16.0,
+        },
         id: 1,
         version: 1,
         width: 4,
@@ -227,8 +356,16 @@ fn speech_bubbles_and_overlay_render() {
     let (_, _, rgba) = painter.read_pixels().unwrap();
     // Verify overlay green quad at (10, 10) and red icon at (40, 10).
     let at = |x: usize, y: usize| -> [u8; 4] { rgba[(y * 480 + x) * 4..][..4].try_into().unwrap() };
-    assert!(at(10, 10)[1] > 180 && at(10, 10)[0] < 80, "green overlay quad missing: {:?}", at(10, 10));
-    assert!(at(40, 10)[0] > 240 && at(40, 10)[1] < 20, "red overlay image missing: {:?}", at(40, 10));
+    assert!(
+        at(10, 10)[1] > 180 && at(10, 10)[0] < 80,
+        "green overlay quad missing: {:?}",
+        at(10, 10)
+    );
+    assert!(
+        at(40, 10)[0] > 240 && at(40, 10)[1] < 20,
+        "red overlay image missing: {:?}",
+        at(40, 10)
+    );
     // Verify bubble dark text/border pixels appeared above the sprites (y < 170, outside overlay bar y >= 24).
     let bubble_pixels = (24..170)
         .flat_map(|y| (0..480).map(move |x| (x, y)))
@@ -238,14 +375,19 @@ fn speech_bubbles_and_overlay_render() {
         })
         .count();
     eprintln!("speech+think bubble non-white pixels: {bubble_pixels}");
-    assert!(bubble_pixels > 500, "expected rendered speech & think bubbles");
+    assert!(
+        bubble_pixels > 500,
+        "expected rendered speech & think bubbles"
+    );
 }
 
 #[test]
 fn costumes_are_lazy_evicted_and_keep_no_file_copies_with_source() {
-    let Some(mut painter) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut painter) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     let svgs: Vec<Vec<u8>> = (0..6)
-        .map(|i| format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#{:02x}8080"/></svg>"#, i * 40).into_bytes())
+        .map(|i| format!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#{:02x}8080"/></svg>"##, i * 40).into_bytes())
         .collect();
     let reads = Arc::new(Mutex::new(Vec::<u32>::new()));
     let reads_src = reads.clone();
@@ -258,19 +400,43 @@ fn costumes_are_lazy_evicted_and_keep_no_file_copies_with_source() {
     let mut cpu = CpuRenderer::default();
     cpu.read_later(source);
     for (i, bytes) in svgs.iter().enumerate() {
-        cpu.add_costume(i as u32, &CostumeSpec { bytes: Some(bytes), format: "svg", cx: 32.0, cy: 32.0, res: 1.0 });
+        cpu.add_costume(
+            i as u32,
+            &CostumeSpec {
+                bytes: Some(bytes),
+                format: "svg",
+                cx: 32.0,
+                cy: 32.0,
+                res: 1.0,
+            },
+        );
     }
     let catalog = cpu.catalog();
     assert!(catalog.has_source());
-    assert_eq!(catalog.kept_bytes(), 0, "no costume file copies should be kept when Source is present");
-    assert!(reads.lock().unwrap().is_empty(), "costumes must not be decoded before first shown");
+    assert_eq!(
+        catalog.kept_bytes(),
+        0,
+        "no costume file copies should be kept when Source is present"
+    );
+    assert!(
+        reads.lock().unwrap().is_empty(),
+        "costumes must not be decoded before first shown"
+    );
 
     painter.costumes(catalog);
     painter.costumes.set_limits(64 * 1024, 2);
 
     // Show costume 0 only: only costume 0 is decoded.
     let mut pic = Picture::default();
-    pic.looks.push(Look { costume: 0, x: 0.0, y: 0.0, direction: 90.0, mirrored: false, size: 100.0, effects: [0.0; 7] });
+    pic.looks.push(Look {
+        costume: 0,
+        x: 0.0,
+        y: 0.0,
+        direction: 90.0,
+        mirrored: false,
+        size: 100.0,
+        effects: [0.0; 7],
+    });
     painter.paint(&pic, &Overlay::default()).unwrap();
     assert_eq!(*reads.lock().unwrap(), vec![0]);
     assert_eq!(painter.costumes.texture_count(), 1);
@@ -279,7 +445,11 @@ fn costumes_are_lazy_evicted_and_keep_no_file_copies_with_source() {
     for id in 1..=3 {
         pic.looks[0].costume = id;
         painter.paint(&pic, &Overlay::default()).unwrap();
-        assert!(painter.costumes.texture_count() <= 2, "texture count {} exceeded limit", painter.costumes.texture_count());
+        assert!(
+            painter.costumes.texture_count() <= 2,
+            "texture count {} exceeded limit",
+            painter.costumes.texture_count()
+        );
     }
 }
 
@@ -291,38 +461,84 @@ struct SnapshotCpu {
 }
 
 impl Renderer for SnapshotCpu {
-    fn reset(&mut self, w: f64, h: f64) { self.cpu.lock().unwrap().reset(w, h); }
-    fn read_later(&mut self, s: Source) { self.cpu.lock().unwrap().read_later(s); }
-    fn add_costume(&mut self, id: u32, spec: &CostumeSpec<'_>) -> rw_native_engine::render::Metrics {
+    fn reset(&mut self, w: f64, h: f64) {
+        self.cpu.lock().unwrap().reset(w, h);
+    }
+    fn read_later(&mut self, s: Source) {
+        self.cpu.lock().unwrap().read_later(s);
+    }
+    fn add_costume(
+        &mut self,
+        id: u32,
+        spec: &CostumeSpec<'_>,
+    ) -> rw_native_engine::render::Metrics {
         self.cpu.lock().unwrap().add_costume(id, spec)
     }
-    fn touch_bounds(&mut self, m: &[u8], t: u32) -> Option<Bounds> { self.cpu.lock().unwrap().touch_bounds(m, t) }
-    fn touching_point(&mut self, m: &[u8], t: u32, x: f64, y: f64) -> bool { self.cpu.lock().unwrap().touching_point(m, t, x, y) }
-    fn touching_targets(&mut self, m: &[u8], t: u32, o: &[u32]) -> bool { self.cpu.lock().unwrap().touching_targets(m, t, o) }
-    fn touching_color(&mut self, m: &[u8], q: &ColorQuery<'_>) -> bool { self.cpu.lock().unwrap().touching_color(m, q) }
-    fn settled(&self) -> Option<u32> { self.cpu.lock().unwrap().settled() }
-    fn ahead(&mut self, m: &[u8], q: &ColorQuery<'_>, p: &[(f64, f64)], s: &mut Vec<u32>, e: &mut Vec<usize>) {
+    fn touch_bounds(&mut self, m: &[u8], t: u32) -> Option<Bounds> {
+        self.cpu.lock().unwrap().touch_bounds(m, t)
+    }
+    fn touching_point(&mut self, m: &[u8], t: u32, x: f64, y: f64) -> bool {
+        self.cpu.lock().unwrap().touching_point(m, t, x, y)
+    }
+    fn touching_targets(&mut self, m: &[u8], t: u32, o: &[u32]) -> bool {
+        self.cpu.lock().unwrap().touching_targets(m, t, o)
+    }
+    fn touching_color(&mut self, m: &[u8], q: &ColorQuery<'_>) -> bool {
+        self.cpu.lock().unwrap().touching_color(m, q)
+    }
+    fn settled(&self) -> Option<u32> {
+        self.cpu.lock().unwrap().settled()
+    }
+    fn ahead(
+        &mut self,
+        m: &[u8],
+        q: &ColorQuery<'_>,
+        p: &[(f64, f64)],
+        s: &mut Vec<u32>,
+        e: &mut Vec<usize>,
+    ) {
         self.cpu.lock().unwrap().ahead(m, q, p, s, e);
     }
-    fn changes(&self) -> u32 { self.cpu.lock().unwrap().changes() }
-    fn pick(&mut self, m: &[u8], x: f64, y: f64, t: &[u32]) -> i32 { self.cpu.lock().unwrap().pick(m, x, y, t) }
-    fn flush_pen(&mut self, m: &[u8], c: u32) { self.cpu.lock().unwrap().flush_pen(m, c); }
+    fn changes(&self) -> u32 {
+        self.cpu.lock().unwrap().changes()
+    }
+    fn pick(&mut self, m: &[u8], x: f64, y: f64, t: &[u32]) -> i32 {
+        self.cpu.lock().unwrap().pick(m, x, y, t)
+    }
+    fn flush_pen(&mut self, m: &[u8], c: u32) {
+        self.cpu.lock().unwrap().flush_pen(m, c);
+    }
     fn draw_frame(&mut self, m: &[u8], c: u32, t: &[u32]) {
         *self.last_targets.lock().unwrap() = t.to_vec();
         self.cpu.lock().unwrap().draw_frame(m, c, t);
     }
-    fn rest(&mut self, u: Instant) { self.cpu.lock().unwrap().rest(u); }
-    fn set_bubble(&mut self, t: u32, text: Option<&str>, think: bool) { self.cpu.lock().unwrap().set_bubble(t, text, think); }
-    fn colors_are_never_asked(&mut self) { /* keep pen enabled for snapshot */ }
-    fn touching_is_asked(&mut self) { self.cpu.lock().unwrap().touching_is_asked(); }
-    fn stale(&self) -> bool { self.cpu.lock().unwrap().stale() }
+    fn rest(&mut self, u: Instant) {
+        self.cpu.lock().unwrap().rest(u);
+    }
+    fn set_bubble(&mut self, t: u32, text: Option<&str>, think: bool) {
+        self.cpu.lock().unwrap().set_bubble(t, text, think);
+    }
+    fn colors_are_never_asked(&mut self) { /* keep pen enabled for snapshot */
+    }
+    fn touching_is_asked(&mut self) {
+        self.cpu.lock().unwrap().touching_is_asked();
+    }
+    fn stale(&self) -> bool {
+        self.cpu.lock().unwrap().stale()
+    }
 }
 
 fn parse_frames(dir: &Path) -> u64 {
-    let Ok(text) = std::fs::read_to_string(dir.join("test.json")) else { return 5 };
-    let Some(pos) = text.find("\"frames\"") else { return 5 };
+    let Ok(text) = std::fs::read_to_string(dir.join("test.json")) else {
+        return 5;
+    };
+    let Some(pos) = text.find("\"frames\"") else {
+        return 5;
+    };
     let rest = &text[pos + 8..];
-    let Some(colon) = rest.find(':') else { return 5 };
+    let Some(colon) = rest.find(':') else {
+        return 5;
+    };
     rest[colon + 1..]
         .trim_start()
         .chars()
@@ -334,7 +550,9 @@ fn parse_frames(dir: &Path) -> u64 {
 
 #[test]
 fn engine_test_projects_match_cpu_snapshot() {
-    let Some(mut probe) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut probe) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     let adapter = probe.adapter_info().clone();
     drop(probe);
 
@@ -342,7 +560,8 @@ fn engine_test_projects_match_cpu_snapshot() {
     let dist = repo_root.join("engine/dist");
     let projects_dir = repo_root.join("engine/tests/projects");
     let eng = engine::engine().unwrap();
-    let modules = match engine::modules(&eng, None).or_else(|_| engine::modules(&eng, Some(&dist))) {
+    let modules = match engine::modules(&eng, None).or_else(|_| engine::modules(&eng, Some(&dist)))
+    {
         Ok(m) => m,
         Err(err) => {
             eprintln!("skipping engine test project comparison (no engine wasm): {err}");
@@ -366,19 +585,38 @@ fn engine_test_projects_match_cpu_snapshot() {
     let run = move || {
         let mut compiler = Compiler::new(&eng, &modules.bwc).unwrap();
         let mut compared = 0usize;
-        eprintln!("comparing engine/tests/projects/* on adapter: {} ({:?})", adapter.name, adapter.backend);
+        eprintln!(
+            "comparing engine/tests/projects/* on adapter: {} ({:?})",
+            adapter.name, adapter.backend
+        );
         for dir in dirs {
             let name = dir.file_name().unwrap().to_string_lossy().to_string();
             let frames = parse_frames(&dir);
             let files = Arc::new(ProjectFiles::open(&dir).unwrap());
             let json = files.project_json().to_vec();
-            let options = Options { seed: Some(1), virtual_clock: Some(crate::VIRTUAL_START_MS), ..Options::default() };
+            let options = Options {
+                seed: Some(1),
+                virtual_clock: Some(crate::VIRTUAL_START_MS),
+                ..Options::default()
+            };
 
             // 1. CPU reference snapshot.
             let cpu = Arc::new(Mutex::new(CpuRenderer::default()));
             let last_targets = Arc::new(Mutex::new(Vec::new()));
-            let wrapper = SnapshotCpu { cpu: cpu.clone(), last_targets: last_targets.clone() };
-            let mut p_cpu = NativeProject::load_with_assets(&eng, &modules.rt, &mut compiler, &json, &options, &files, Box::new(wrapper)).unwrap();
+            let wrapper = SnapshotCpu {
+                cpu: cpu.clone(),
+                last_targets: last_targets.clone(),
+            };
+            let mut p_cpu = NativeProject::load_with_assets(
+                &eng,
+                &modules.rt,
+                &mut compiler,
+                &json,
+                &options,
+                &files,
+                Box::new(wrapper),
+            )
+            .unwrap();
             p_cpu.store.data_mut().random = rw_native_engine::project::Random::made_up(1);
             p_cpu.green_flag().unwrap();
             for _ in 0..frames {
@@ -387,7 +625,10 @@ fn engine_test_projects_match_cpu_snapshot() {
                 p_cpu.store.data().clock.end_frame();
             }
             let targets = last_targets.lock().unwrap().clone();
-            let (cw, ch, cpu_rgba) = cpu.lock().unwrap().snapshot(p_cpu.mem().0, p_cpu.store.data().cmd, &targets);
+            let (cw, ch, cpu_rgba) =
+                cpu.lock()
+                    .unwrap()
+                    .snapshot(p_cpu.mem().0, p_cpu.store.data().cmd, &targets);
             let drawn_px = non_white_pixels(&cpu_rgba);
             if drawn_px == 0 {
                 eprintln!("  {name:24} frames={frames:2} (blank stage, skipped)");
@@ -397,9 +638,22 @@ fn engine_test_projects_match_cpu_snapshot() {
             // 2. GPU off-screen shoot (StageRenderer -> Mailbox -> Painter).
             let mailbox = Mailbox::default();
             let stage = StageRenderer::new(mailbox.clone());
-            let mut p_gpu = NativeProject::load_with_assets(&eng, &modules.rt, &mut compiler, &json, &options, &files, Box::new(stage)).unwrap();
+            let mut p_gpu = NativeProject::load_with_assets(
+                &eng,
+                &modules.rt,
+                &mut compiler,
+                &json,
+                &options,
+                &files,
+                Box::new(stage),
+            )
+            .unwrap();
             p_gpu.store.data_mut().random = rw_native_engine::project::Random::made_up(1);
-            let mut painter = Painter::new(Target::Offscreen { width: cw, height: ch }).unwrap();
+            let mut painter = Painter::new(Target::Offscreen {
+                width: cw,
+                height: ch,
+            })
+            .unwrap();
             let overlay = Overlay::default();
             let mut pic = Picture::default();
             let mut painted = false;
@@ -420,19 +674,36 @@ fn engine_test_projects_match_cpu_snapshot() {
             assert_eq!((gw, gh), (cw, ch), "{name}: size mismatch");
 
             let (mean, max) = diff_stats(&gpu_rgba, &cpu_rgba);
-            eprintln!("  {name:24} frames={frames:2} drawn_px={drawn_px:6} mean_diff={mean:.4}/255 max_diff={max:3}/255");
-            assert!(mean <= MAX_MEAN_DIFF, "{name}: mean channel diff {mean:.4} > {MAX_MEAN_DIFF}");
+            eprintln!(
+                "  {name:24} frames={frames:2} drawn_px={drawn_px:6} mean_diff={mean:.4}/255 max_diff={max:3}/255"
+            );
+            assert!(
+                mean <= MAX_MEAN_DIFF,
+                "{name}: mean channel diff {mean:.4} > {MAX_MEAN_DIFF}"
+            );
             compared += 1;
         }
-        assert!(compared >= 3, "expected to compare multiple drawing test projects, got {compared}");
-        eprintln!("compared {compared} drawing projects successfully (limit <= {MAX_MEAN_DIFF}/255)");
+        assert!(
+            compared >= 3,
+            "expected to compare multiple drawing test projects, got {compared}"
+        );
+        eprintln!(
+            "compared {compared} drawing projects successfully (limit <= {MAX_MEAN_DIFF}/255)"
+        );
     };
-    std::thread::Builder::new().stack_size(crate::STACK).spawn(run).unwrap().join().unwrap();
+    std::thread::Builder::new()
+        .stack_size(crate::STACK)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 #[test]
 fn pen_20k_lines_cpu_time_both_threads() {
-    let Some(mut painter) = offscreen_or_skip(480, 360) else { return };
+    let Some(mut painter) = offscreen_or_skip(480, 360) else {
+        return;
+    };
     const N_LINES: usize = 20_000;
     const WARMUP: usize = 5;
     const ROUNDS: usize = 30;
@@ -452,9 +723,20 @@ fn pen_20k_lines_cpu_time_both_threads() {
         let t = i as f32 / N_LINES as f32;
         let x0 = (t * 440.0) - 220.0;
         let y0 = ((i % 320) as f32) - 160.0;
-        let dx = 12.0;
-        let dy = -8.0;
-        let line: Line = [t, 1.0 - t, 0.5, 1.0, 2.0, (dx * dx + dy * dy).sqrt(), x0, -y0, dx, -dy];
+        let dx = 12.0f32;
+        let dy = -8.0f32;
+        let line: Line = [
+            t,
+            1.0 - t,
+            0.5,
+            1.0,
+            2.0,
+            (dx * dx + dy * dy).sqrt(),
+            x0,
+            -y0,
+            dx,
+            -dy,
+        ];
         let at = lines_ptr + i * 40;
         world.mem[at..at + 40].copy_from_slice(bytemuck::bytes_of(&line));
     }
@@ -502,7 +784,10 @@ fn pen_20k_lines_cpu_time_both_threads() {
         stage.draw_frame(&world.mem, CMD, &targets);
     }
     let idle_us = t_idle.elapsed().as_secs_f64() * 1000.0; // us per frame (1000 frames -> ms = us/frame)
-    assert!(!mailbox.try_take(&mut drawn), "unchanged frames must not send pictures");
+    assert!(
+        !mailbox.try_take(&mut drawn),
+        "unchanged frames must not send pictures"
+    );
 
     script_ms.sort_by(f64::total_cmp);
     draw_ms.sort_by(f64::total_cmp);

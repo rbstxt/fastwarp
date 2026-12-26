@@ -65,27 +65,44 @@ fn fs_quad_tex(in: QuadOut) -> @location(0) vec4<f32> {
 "#;
 
 /// Blanket trait for window handles (such as `winit::window::Window`) that can create and recreate a surface.
-pub trait WindowTarget: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static {}
-impl<T: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static> WindowTarget for T {}
+pub trait WindowTarget:
+    wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static
+{
+}
+impl<T: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static>
+    WindowTarget for T
+{
+}
 
 struct SurfaceWindow(Arc<dyn WindowTarget>);
 
 impl wgpu::rwh::HasWindowHandle for SurfaceWindow {
-    fn window_handle(&self) -> std::result::Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+    fn window_handle(
+        &self,
+    ) -> std::result::Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
         self.0.window_handle()
     }
 }
 
 impl wgpu::rwh::HasDisplayHandle for SurfaceWindow {
-    fn display_handle(&self) -> std::result::Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+    fn display_handle(
+        &self,
+    ) -> std::result::Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
         self.0.display_handle()
     }
 }
 
 /// Where `Painter` draws: a window surface or an off-screen RGBA8 texture.
 pub enum Target {
-    Window { window: Arc<dyn WindowTarget>, width: u32, height: u32 },
-    Offscreen { width: u32, height: u32 },
+    Window {
+        window: Arc<dyn WindowTarget>,
+        width: u32,
+        height: u32,
+    },
+    Offscreen {
+        width: u32,
+        height: u32,
+    },
 }
 
 /// Rectangle in physical pixels from the top-left of the target.
@@ -152,7 +169,12 @@ struct GpuBuffer {
 }
 
 impl GpuBuffer {
-    fn new(device: &wgpu::Device, label: &'static str, usage: wgpu::BufferUsages, initial: u64) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        usage: wgpu::BufferUsages,
+        initial: u64,
+    ) -> Self {
         let capacity = initial.max(256).next_multiple_of(256);
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
@@ -160,7 +182,12 @@ impl GpuBuffer {
             usage: usage | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        GpuBuffer { label, usage, buffer, capacity }
+        GpuBuffer {
+            label,
+            usage,
+            buffer,
+            capacity,
+        }
     }
 
     fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) {
@@ -287,7 +314,11 @@ impl Painter {
     /// Creates a GPU painter for a window surface or an off-screen RGBA8 texture.
     pub fn new(target: Target) -> Result<Self> {
         let (width, height, high_quality_pen, window) = match target {
-            Target::Window { window, width, height } => (width.max(1), height.max(1), true, Some(window)),
+            Target::Window {
+                window,
+                width,
+                height,
+            } => (width.max(1), height.max(1), true, Some(window)),
             Target::Offscreen { width, height } => (width.max(1), height.max(1), false, None),
         };
         let gpu = create_gpu(window, width, height)?;
@@ -320,14 +351,22 @@ impl Painter {
     }
 
     /// Registers a callback invoked from the costume decoder thread when a picture finishes loading.
-    pub fn set_on_costume_ready(&mut self, cb: Arc<dyn Fn() + Send + Sync>) { self.costumes.set_on_ready(cb); }
+    pub fn set_on_costume_ready(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.costumes.set_on_ready(cb);
+    }
 
     /// Enables screen-resolution pen rendering (sharp on Retina) or stage-size pen rendering.
-    pub fn set_high_quality_pen(&mut self, on: bool) { self.high_quality_pen = on; }
+    pub fn set_high_quality_pen(&mut self, on: bool) {
+        self.high_quality_pen = on;
+    }
 
-    pub fn adapter_info(&self) -> &wgpu::AdapterInfo { &self.gpu.adapter_info }
+    pub fn adapter_info(&self) -> &wgpu::AdapterInfo {
+        &self.gpu.adapter_info
+    }
 
-    pub fn is_offscreen(&self) -> bool { matches!(self.gpu.output, Output::Offscreen { .. }) }
+    pub fn is_offscreen(&self) -> bool {
+        matches!(self.gpu.output, Output::Offscreen { .. })
+    }
 
     /// Installs a new project's costumes, dropping old GPU textures and resetting the pen layer.
     pub fn costumes(&mut self, catalog: CostumeCatalog) {
@@ -358,12 +397,18 @@ impl Painter {
         self.width = width;
         self.height = height;
         match &mut self.gpu.output {
-            Output::Window { surface, config, .. } => {
+            Output::Window {
+                surface, config, ..
+            } => {
                 config.width = width;
                 config.height = height;
                 surface.configure(&self.gpu.device, config);
             }
-            Output::Offscreen { texture, view, readback } => {
+            Output::Offscreen {
+                texture,
+                view,
+                readback,
+            } => {
                 let (tex, v) = create_offscreen_texture(&self.gpu.device, width, height);
                 *texture = tex;
                 *view = v;
@@ -386,7 +431,12 @@ impl Painter {
         let scale = (tw / stage[0].max(1.0)).min(th / stage[1].max(1.0));
         let w = (stage[0] * scale).round().clamp(1.0, tw);
         let h = (stage[1] * scale).round().clamp(1.0, th);
-        Rect { x: ((tw - w) * 0.5).floor(), y: ((th - h) * 0.5).floor(), w, h }
+        Rect {
+            x: ((tw - w) * 0.5).floor(),
+            y: ((th - h) * 0.5).floor(),
+            w,
+            h,
+        }
     }
 
     /// Paints `picture` and `overlay` to the window surface or off-screen texture.
@@ -406,11 +456,16 @@ impl Painter {
             self.pen_needs_clear = true;
         }
         let stage_rect = self.stage_rect(stage, overlay);
-        let stage_ratio = (stage_rect.w / stage[0]).max(stage_rect.h / stage[1]).max(1.0);
+        let stage_ratio = (stage_rect.w / stage[0])
+            .max(stage_rect.h / stage[1])
+            .max(1.0);
 
         let max_dim = self.gpu.device.limits().max_texture_dimension_2d as f32;
         let pen_q = if self.high_quality_pen {
-            stage_ratio.min(max_dim / stage[0]).min(max_dim / stage[1]).max(1.0)
+            stage_ratio
+                .min(max_dim / stage[0])
+                .min(max_dim / stage[1])
+                .max(1.0)
         } else {
             1.0
         };
@@ -435,15 +490,21 @@ impl Painter {
                     if look.effects[6] >= 99.81 {
                         continue;
                     }
-                    if let Some(scale) = catalog.scale_for(look.costume, (look.size.abs() as f64) * stage_ratio as f64) {
+                    if let Some(scale) = catalog
+                        .scale_for(look.costume, (look.size.abs() as f64) * stage_ratio as f64)
+                    {
                         self.wanted_sync.push((look.costume, scale));
                     }
                 }
             }
         }
         if !self.wanted_sync.is_empty() {
-            self.wanted_sync.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_bits().cmp(&b.1.to_bits())));
-            self.wanted_sync.dedup_by(|a, b| a.0 == b.0 && a.1.to_bits() == b.1.to_bits());
+            self.wanted_sync.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.to_bits().cmp(&b.1.to_bits()))
+            });
+            self.wanted_sync
+                .dedup_by(|a, b| a.0 == b.0 && a.1.to_bits() == b.1.to_bits());
             let wanted = std::mem::take(&mut self.wanted_sync);
             self.costumes.ensure_sync(
                 &wanted,
@@ -458,10 +519,19 @@ impl Painter {
         }
         self.first_frame = false;
 
-        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("frame"),
+            });
 
         // Create or resize the persistent pen texture, copying its contents when the window resizes.
-        let pen_resized = self.gpu.pen.as_ref().is_none_or(|p| p.width != pen_w || p.height != pen_h);
+        let pen_resized = self
+            .gpu
+            .pen
+            .as_ref()
+            .is_none_or(|p| p.width != pen_w || p.height != pen_h);
         if pen_resized {
             let new_pen = create_pen_target(
                 &self.gpu.device,
@@ -472,7 +542,10 @@ impl Painter {
                 pen_h,
             );
             let old_pen = self.gpu.pen.replace(new_pen);
-            if let Some(old_pen) = old_pen && !self.pen_empty && !picture.pen.wiped {
+            if let Some(old_pen) = old_pen
+                && !self.pen_empty
+                && !picture.pen.wiped
+            {
                 let dst = self.gpu.pen.as_ref().unwrap();
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("pen-resize-copy"),
@@ -480,7 +553,10 @@ impl Painter {
                         view: &dst.view,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
@@ -499,19 +575,42 @@ impl Painter {
 
         // Write stage uniforms (used by sprites and stamps) once for this frame.
         let stage_uniform = [stage[0], stage[1], 1.0f32, 0.0f32];
-        self.gpu.queue.write_buffer(&self.gpu.stage_uniform_buf, 0, bytemuck::bytes_of(&stage_uniform));
+        self.gpu.queue.write_buffer(
+            &self.gpu.stage_uniform_buf,
+            0,
+            bytemuck::bytes_of(&stage_uniform),
+        );
 
         // Execute pen commands (lines and stamps interleaved in run order).
-        let run_pen = picture.pen.wiped || !picture.pen.runs.is_empty() || (self.pen_needs_clear && !self.pen_empty);
+        let run_pen = picture.pen.wiped
+            || !picture.pen.runs.is_empty()
+            || (self.pen_needs_clear && !self.pen_empty);
         if run_pen {
             let pen_uniform = [stage[0] * pen_q, stage[1] * pen_q, pen_q, 0.0f32];
-            self.gpu.queue.write_buffer(&self.gpu.pen_uniform_buf, 0, bytemuck::bytes_of(&pen_uniform));
+            self.gpu.queue.write_buffer(
+                &self.gpu.pen_uniform_buf,
+                0,
+                bytemuck::bytes_of(&pen_uniform),
+            );
             if !picture.pen.lines.is_empty() {
-                self.gpu.line_buf.write(&self.gpu.device, &self.gpu.queue, bytemuck::cast_slice(&picture.pen.lines));
+                self.gpu.line_buf.write(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    bytemuck::cast_slice(&picture.pen.lines),
+                );
             }
-            self.prepare_stamps(&picture.pen.stamps, &picture.pen.runs, pen_q, picture.high_quality);
+            self.prepare_stamps(
+                &picture.pen.stamps,
+                &picture.pen.runs,
+                pen_q,
+                picture.high_quality,
+            );
             if !self.stamp_instances.is_empty() {
-                self.gpu.stamp_buf.write(&self.gpu.device, &self.gpu.queue, bytemuck::cast_slice(&self.stamp_instances));
+                self.gpu.stamp_buf.write(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    bytemuck::cast_slice(&self.stamp_instances),
+                );
             }
 
             let clear_pen = picture.pen.wiped || self.pen_needs_clear;
@@ -524,7 +623,11 @@ impl Painter {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: if clear_pen { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load },
+                            load: if clear_pen {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -578,7 +681,10 @@ impl Painter {
         if let Output::Window { .. } = &self.gpu.output {
             match self.acquire_surface_texture()? {
                 Some((tex, suboptimal)) => {
-                    acquired_view = Some(tex.texture.create_view(&wgpu::TextureViewDescriptor::default()));
+                    acquired_view = Some(
+                        tex.texture
+                            .create_view(&wgpu::TextureViewDescriptor::default()),
+                    );
                     acquired_surface = Some((tex, suboptimal));
                 }
                 None => {
@@ -593,7 +699,11 @@ impl Painter {
         // Prepare stage sprites, speech bubbles, and overlay quads/textures.
         self.prepare_sprites(&picture.looks, stage_ratio, picture.high_quality);
         if !self.sprite_instances.is_empty() {
-            self.gpu.sprite_buf.write(&self.gpu.device, &self.gpu.queue, bytemuck::cast_slice(&self.sprite_instances));
+            self.gpu.sprite_buf.write(
+                &self.gpu.device,
+                &self.gpu.queue,
+                bytemuck::cast_slice(&self.sprite_instances),
+            );
         }
 
         self.quad_instances.clear();
@@ -636,7 +746,11 @@ impl Painter {
                 if bubble.text.is_empty() {
                     continue;
                 }
-                let bounds = self.look_bounds.get(bubble.look as usize).copied().unwrap_or_default();
+                let bounds = self
+                    .look_bounds
+                    .get(bubble.look as usize)
+                    .copied()
+                    .unwrap_or_default();
                 if let Some((placed, bg)) = self.bubbles.prepare(
                     fonts,
                     &bubble.text,
@@ -678,27 +792,45 @@ impl Painter {
                         uv_rect: [0.0, 0.0, 1.0, 1.0],
                         color: *color,
                     });
-                    if let Some(OverlayDraw::Quads(range)) = self.overlay_draws.last_mut() && range.end == idx {
+                    if let Some(OverlayDraw::Quads(range)) = self.overlay_draws.last_mut()
+                        && range.end == idx
+                    {
                         range.end = idx + 1;
                     } else {
                         self.overlay_draws.push(OverlayDraw::Quads(idx..idx + 1));
                     }
                 }
-                OverlayItem::Image { rect, id, version, width, height, rgba, tint } => {
-                    if self.ensure_overlay_texture(*id, *version, *width, *height, rgba.as_deref()) {
+                OverlayItem::Image {
+                    rect,
+                    id,
+                    version,
+                    width,
+                    height,
+                    rgba,
+                    tint,
+                } => {
+                    if self.ensure_overlay_texture(*id, *version, *width, *height, rgba.as_deref())
+                    {
                         let idx = self.quad_instances.len() as u32;
                         self.quad_instances.push(QuadInstance {
                             ndc_rect: rect_to_ndc(*rect, tw, th),
                             uv_rect: [0.0, 0.0, 1.0, 1.0],
                             color: *tint,
                         });
-                        self.overlay_draws.push(OverlayDraw::Image { id: *id, instance: idx });
+                        self.overlay_draws.push(OverlayDraw::Image {
+                            id: *id,
+                            instance: idx,
+                        });
                     }
                 }
             }
         }
         if !self.quad_instances.is_empty() {
-            self.gpu.quad_buf.write(&self.gpu.device, &self.gpu.queue, bytemuck::cast_slice(&self.quad_instances));
+            self.gpu.quad_buf.write(
+                &self.gpu.device,
+                &self.gpu.queue,
+                bytemuck::cast_slice(&self.quad_instances),
+            );
         }
 
         let target_view: &wgpu::TextureView = match &acquired_view {
@@ -712,7 +844,12 @@ impl Painter {
             wgpu::Color::WHITE
         } else {
             let bg = overlay.background;
-            wgpu::Color { r: bg[0] as f64, g: bg[1] as f64, b: bg[2] as f64, a: bg[3] as f64 }
+            wgpu::Color {
+                r: bg[0] as f64,
+                g: bg[1] as f64,
+                b: bg[2] as f64,
+                a: bg[3] as f64,
+            }
         };
 
         {
@@ -722,7 +859,10 @@ impl Painter {
                     view: target_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear_color), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_color),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
@@ -731,7 +871,14 @@ impl Painter {
             });
 
             // Stage viewport & scissor.
-            pass.set_viewport(stage_rect.x, stage_rect.y, stage_rect.w, stage_rect.h, 0.0, 1.0);
+            pass.set_viewport(
+                stage_rect.x,
+                stage_rect.y,
+                stage_rect.w,
+                stage_rect.h,
+                0.0,
+                1.0,
+            );
             let sx = (stage_rect.x.floor().max(0.0) as u32).min(self.width);
             let sy = (stage_rect.y.floor().max(0.0) as u32).min(self.height);
             let sw = (stage_rect.w.ceil().max(1.0) as u32).min(self.width.saturating_sub(sx));
@@ -762,8 +909,17 @@ impl Painter {
                 // 2. Pen layer (above the stage backdrop, behind sprites).
                 if let (Some(q_idx), Some(pen)) = (pen_blit_quad, &self.gpu.pen) {
                     pass.set_pipeline(&self.gpu.quad_tex_pipeline);
-                    let same_size = pen.width == stage_rect.w.round() as u32 && pen.height == stage_rect.h.round() as u32;
-                    pass.set_bind_group(0, if same_size { &pen.bg_nearest } else { &pen.bg_linear }, &[]);
+                    let same_size = pen.width == stage_rect.w.round() as u32
+                        && pen.height == stage_rect.h.round() as u32;
+                    pass.set_bind_group(
+                        0,
+                        if same_size {
+                            &pen.bg_nearest
+                        } else {
+                            &pen.bg_linear
+                        },
+                        &[],
+                    );
                     pass.set_vertex_buffer(0, self.gpu.quad_buf.buffer.slice(..));
                     pass.draw(0..4, q_idx..q_idx + 1);
                 }
@@ -818,8 +974,12 @@ impl Painter {
         self.gpu.queue.submit([encoder.finish()]);
         drop(acquired_view);
         if let Some((surface_tex, suboptimal)) = acquired_surface {
-            surface_tex.present();
-            if suboptimal && let Output::Window { surface, config, .. } = &self.gpu.output {
+            self.gpu.queue.present(surface_tex);
+            if suboptimal
+                && let Output::Window {
+                    surface, config, ..
+                } = &self.gpu.output
+            {
                 surface.configure(&self.gpu.device, config);
             }
         }
@@ -833,7 +993,8 @@ impl Painter {
         self.costumes.evict(frame);
         // Drop overlay textures unused for a long time.
         if self.overlay_textures.len() > 128 {
-            self.overlay_textures.retain(|_, tex| frame.saturating_sub(tex.last_used) < 300);
+            self.overlay_textures
+                .retain(|_, tex| frame.saturating_sub(tex.last_used) < 300);
         }
     }
 
@@ -845,10 +1006,15 @@ impl Painter {
         let padded = unpadded.div_ceil(align) * align;
         let size = u64::from(padded) * u64::from(height);
 
-        let Output::Offscreen { texture, readback, .. } = &mut self.gpu.output else {
+        let Output::Offscreen {
+            texture, readback, ..
+        } = &mut self.gpu.output
+        else {
             anyhow::bail!("read_pixels is only supported on an off-screen painter");
         };
-        let needs_buf = readback.as_ref().is_none_or(|(_, w, h)| *w != width || *h != height);
+        let needs_buf = readback
+            .as_ref()
+            .is_none_or(|(_, w, h)| *w != width || *h != height);
         if needs_buf {
             let buffer = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("offscreen-readback"),
@@ -859,7 +1025,12 @@ impl Painter {
             *readback = Some((buffer, width, height));
         }
         let buffer = &readback.as_ref().unwrap().0;
-        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
+        let mut encoder = self
+            .gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("readback"),
+            });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -869,9 +1040,17 @@ impl Painter {
             },
             wgpu::TexelCopyBufferInfo {
                 buffer,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) },
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         self.gpu.queue.submit([encoder.finish()]);
 
@@ -880,9 +1059,16 @@ impl Painter {
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        self.gpu.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("device poll: {e}"))?;
-        rx.recv().context("readback channel closed")?.map_err(|e| anyhow!("map_async: {e}"))?;
-        let data = slice.get_mapped_range().map_err(|e| anyhow!("mapped range: {e}"))?;
+        self.gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| anyhow!("device poll: {e}"))?;
+        rx.recv()
+            .context("readback channel closed")?
+            .map_err(|e| anyhow!("map_async: {e}"))?;
+        let data = slice
+            .get_mapped_range()
+            .map_err(|e| anyhow!("mapped range: {e}"))?;
         let mut out = Vec::with_capacity((unpadded * height) as usize);
         for row in 0..height {
             let start = (row * padded) as usize;
@@ -893,7 +1079,13 @@ impl Painter {
         Ok((width, height, out))
     }
 
-    fn prepare_stamps(&mut self, stamps: &[Stamp], runs: &[crate::picture::Run], pen_q: f32, exact: bool) {
+    fn prepare_stamps(
+        &mut self,
+        stamps: &[Stamp],
+        runs: &[crate::picture::Run],
+        pen_q: f32,
+        exact: bool,
+    ) {
         self.stamp_instances.clear();
         self.stamp_batches.clear();
         self.stamp_run_ranges.clear();
@@ -916,23 +1108,38 @@ impl Painter {
                 let raw_dir = stamp[3] as f64;
                 let direction = if style == 0 { raw_dir } else { 90.0 };
                 let size = stamp[4] as f64;
-                let sx = if style == 1 && raw_dir < 0.0 { -size } else { size };
+                let sx = if style == 1 && raw_dir < 0.0 {
+                    -size
+                } else {
+                    size
+                };
                 let effects = std::array::from_fn(|k| stamp[6 + k] as f64);
-                let Some((c_size, c_center, scale, nearest)) = self.costume_params(id, size.abs() * pen_q as f64, direction, &effects) else {
+                let Some((c_size, c_center, scale, nearest)) =
+                    self.costume_params(id, size.abs() * pen_q as f64, direction, &effects)
+                else {
                     continue;
                 };
-                let Some(key) = self.costumes.resolve(id, scale, self.frame) else { continue };
-                let pose = Pose { direction, scale: [sx, size], size: c_size, center: c_center };
+                let Some(key) = self.costumes.resolve(id, scale, self.frame) else {
+                    continue;
+                };
+                let pose = Pose {
+                    direction,
+                    scale: [sx, size],
+                    size: c_size,
+                    center: c_center,
+                };
                 let affine = Affine::new(stamp[1] as f64, stamp[2] as f64, &pose, exact);
                 if !affine.is_finite() {
                     continue;
                 }
                 let (fx, mask) = convert_effects(&effects);
                 let idx = self.stamp_instances.len() as u32;
-                self.stamp_instances.push(make_sprite_instance(&affine, c_size, &fx, mask));
+                self.stamp_instances
+                    .push(make_sprite_instance(&affine, c_size, &fx, mask));
                 push_batch(&mut self.stamp_batches, key, nearest, idx);
             }
-            self.stamp_run_ranges.push(batch_start..self.stamp_batches.len());
+            self.stamp_run_ranges
+                .push(batch_start..self.stamp_batches.len());
             cursor = end;
         }
     }
@@ -944,10 +1151,17 @@ impl Painter {
         self.look_bounds.clear();
         for (i, look) in looks.iter().enumerate() {
             let effects = look.effects.map(|v| v as f64);
-            let sx = if look.mirrored { -(look.size as f64) } else { look.size as f64 };
+            let sx = if look.mirrored {
+                -(look.size as f64)
+            } else {
+                look.size as f64
+            };
             let sy = look.size as f64;
             let direction = look.direction as f64;
-            let metrics = self.costumes.catalog().and_then(|c| c.metrics(look.costume));
+            let metrics = self
+                .costumes
+                .catalog()
+                .and_then(|c| c.metrics(look.costume));
             let (c_size, c_center) = match metrics {
                 Some(m) => m,
                 None => {
@@ -960,25 +1174,48 @@ impl Painter {
                     continue;
                 }
             };
-            let pose = Pose { direction, scale: [sx, sy], size: c_size, center: c_center };
+            let pose = Pose {
+                direction,
+                scale: [sx, sy],
+                size: c_size,
+                center: c_center,
+            };
             let affine = Affine::new(look.x as f64, look.y as f64, &pose, exact);
             self.look_bounds.push(affine.aabb());
             if !affine.is_finite() || look.effects[6] >= 99.81 {
                 continue;
             }
-            let Some((_, _, scale, nearest)) = self.costume_params(look.costume, sy.abs() * stage_ratio as f64, direction, &effects) else {
+            let Some((_, _, scale, nearest)) = self.costume_params(
+                look.costume,
+                sy.abs() * stage_ratio as f64,
+                direction,
+                &effects,
+            ) else {
                 continue;
             };
-            let Some(key) = self.costumes.resolve(look.costume, scale, self.frame) else { continue };
+            let Some(key) = self.costumes.resolve(look.costume, scale, self.frame) else {
+                continue;
+            };
             let (fx, mask) = convert_effects(&effects);
             let idx = self.sprite_instances.len() as u32;
-            self.sprite_instances.push(make_sprite_instance(&affine, c_size, &fx, mask));
-            let batches = if i == 0 { &mut self.backdrop_batches } else { &mut self.sprite_batches };
+            self.sprite_instances
+                .push(make_sprite_instance(&affine, c_size, &fx, mask));
+            let batches = if i == 0 {
+                &mut self.backdrop_batches
+            } else {
+                &mut self.sprite_batches
+            };
             push_batch(batches, key, nearest, idx);
         }
     }
 
-    fn costume_params(&self, id: u32, display_size: f64, direction: f64, effects: &[f64; 7]) -> Option<([f64; 2], [f64; 2], f64, bool)> {
+    fn costume_params(
+        &self,
+        id: u32,
+        display_size: f64,
+        direction: f64,
+        effects: &[f64; 7],
+    ) -> Option<([f64; 2], [f64; 2], f64, bool)> {
         let catalog = self.costumes.catalog()?;
         let (size, center) = catalog.metrics(id)?;
         let scale = catalog.scale_for(id, display_size)?;
@@ -987,11 +1224,22 @@ impl Painter {
         Some((size, center, scale, nearest))
     }
 
-    fn ensure_overlay_texture(&mut self, id: u64, version: u64, width: u32, height: u32, rgba: Option<&[u8]>) -> bool {
+    fn ensure_overlay_texture(
+        &mut self,
+        id: u64,
+        version: u64,
+        width: u32,
+        height: u32,
+        rgba: Option<&[u8]>,
+    ) -> bool {
         if width == 0 || height == 0 {
             return false;
         }
-        if let Some(entry) = self.overlay_textures.get_mut(&id) && entry.version == version && entry.width == width && entry.height == height {
+        if let Some(entry) = self.overlay_textures.get_mut(&id)
+            && entry.version == version
+            && entry.width == width
+            && entry.height == height
+        {
             entry.last_used = self.frame;
             return true;
         }
@@ -1001,7 +1249,11 @@ impl Painter {
         }
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("overlay-image"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1017,21 +1269,45 @@ impl Painter {
                 aspect: wgpu::TextureAspect::All,
             },
             &rgba[..width as usize * height as usize * 4],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("overlay-image-bg"),
-            layout: &self.gpu.texture_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.gpu.sampler_linear) },
-            ],
-        });
+        let bind_group = self
+            .gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("overlay-image-bg"),
+                layout: &self.gpu.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.gpu.sampler_linear),
+                    },
+                ],
+            });
         self.overlay_textures.insert(
             id,
-            OverlayTex { _texture: texture, bind_group, version, width, height, last_used: self.frame },
+            OverlayTex {
+                _texture: texture,
+                bind_group,
+                version,
+                width,
+                height,
+                last_used: self.frame,
+            },
         );
         true
     }
@@ -1045,9 +1321,14 @@ impl Painter {
             match current {
                 wgpu::CurrentSurfaceTexture::Success(tex) => return Ok(Some((tex, false))),
                 wgpu::CurrentSurfaceTexture::Suboptimal(tex) => return Ok(Some((tex, true))),
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(None),
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(None);
+                }
                 wgpu::CurrentSurfaceTexture::Outdated => {
-                    if let Output::Window { surface, config, .. } = &self.gpu.output {
+                    if let Output::Window {
+                        surface, config, ..
+                    } = &self.gpu.output
+                    {
                         surface.configure(&self.gpu.device, config);
                     }
                 }
@@ -1067,9 +1348,26 @@ impl Painter {
     }
 
     fn recover_surface(&mut self) -> Result<()> {
-        let Output::Window { window, surface, config } = &mut self.gpu.output else { return Ok(()) };
-        let new_surface = self.gpu.instance.create_surface(SurfaceWindow(window.clone())).context("recreating surface")?;
-        *config = surface_config(&new_surface, &self.gpu.adapter, self.width, self.height, self.gpu.surface_format);
+        let Output::Window {
+            window,
+            surface,
+            config,
+        } = &mut self.gpu.output
+        else {
+            return Ok(());
+        };
+        let new_surface = self
+            .gpu
+            .instance
+            .create_surface(SurfaceWindow(window.clone()))
+            .context("recreating surface")?;
+        *config = surface_config(
+            &new_surface,
+            &self.gpu.adapter,
+            self.width,
+            self.height,
+            self.gpu.surface_format,
+        );
         new_surface.configure(&self.gpu.device, config);
         *surface = new_surface;
         Ok(())
@@ -1091,10 +1389,25 @@ impl Painter {
     }
 }
 
-fn make_sprite_instance(affine: &Affine, size: [f64; 2], fx: &[f64; 7], mask: u32) -> SpriteInstance {
+fn make_sprite_instance(
+    affine: &Affine,
+    size: [f64; 2],
+    fx: &[f64; 7],
+    mask: u32,
+) -> SpriteInstance {
     SpriteInstance {
-        m0145: [affine.m0 as f32, affine.m1 as f32, affine.m4 as f32, affine.m5 as f32],
-        m12_13_skin: [affine.m12 as f32, affine.m13 as f32, size[0] as f32, size[1] as f32],
+        m0145: [
+            affine.m0 as f32,
+            affine.m1 as f32,
+            affine.m4 as f32,
+            affine.m5 as f32,
+        ],
+        m12_13_skin: [
+            affine.m12 as f32,
+            affine.m13 as f32,
+            size[0] as f32,
+            size[1] as f32,
+        ],
         fx_a: [fx[0] as f32, fx[1] as f32, fx[2] as f32, fx[3] as f32],
         fx_b: [fx[4] as f32, fx[5] as f32, fx[6] as f32],
         effect_bits: mask,
@@ -1102,10 +1415,18 @@ fn make_sprite_instance(affine: &Affine, size: [f64; 2], fx: &[f64; 7], mask: u3
 }
 
 fn push_batch(batches: &mut Vec<SpriteBatch>, key: (u32, u64), nearest: bool, idx: u32) {
-    if let Some(last) = batches.last_mut() && last.key == key && last.nearest == nearest && last.instances.end == idx {
+    if let Some(last) = batches.last_mut()
+        && last.key == key
+        && last.nearest == nearest
+        && last.instances.end == idx
+    {
         last.instances.end = idx + 1;
     } else {
-        batches.push(SpriteBatch { key, nearest, instances: idx..idx + 1 });
+        batches.push(SpriteBatch {
+            key,
+            nearest,
+            instances: idx..idx + 1,
+        });
     }
 }
 
@@ -1125,10 +1446,15 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
 
     let surface = window
         .as_ref()
-        .map(|w| instance.create_surface(SurfaceWindow(w.clone())).context("creating window surface"))
+        .map(|w| {
+            instance
+                .create_surface(SurfaceWindow(w.clone()))
+                .context("creating window surface")
+        })
         .transpose()?;
 
-    let (adapter, device, queue) = request_adapter_and_device(&instance, backends, surface.as_ref())?;
+    let (adapter, device, queue) =
+        request_adapter_and_device(&instance, backends, surface.as_ref())?;
     let adapter_info = adapter.get_info();
     let device_lost = Arc::new(AtomicBool::new(false));
     let lost_flag = device_lost.clone();
@@ -1142,11 +1468,25 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
             let format = pick_surface_format(&caps.formats)?;
             let config = surface_config(&surface, &adapter, width, height, format);
             surface.configure(&device, &config);
-            (Output::Window { window, surface, config }, format)
+            (
+                Output::Window {
+                    window,
+                    surface,
+                    config,
+                },
+                format,
+            )
         }
         _ => {
             let (texture, view) = create_offscreen_texture(&device, width, height);
-            (Output::Offscreen { texture, view, readback: None }, wgpu::TextureFormat::Rgba8Unorm)
+            (
+                Output::Offscreen {
+                    texture,
+                    view,
+                    readback: None,
+                },
+                wgpu::TextureFormat::Rgba8Unorm,
+            )
         }
     };
 
@@ -1241,9 +1581,21 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
     };
 
     let line_attrs = [
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 16, shader_location: 1 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x2,
+            offset: 16,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 24,
+            shader_location: 2,
+        },
     ];
     let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("pen-line"),
@@ -1252,11 +1604,11 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
             module: &stage_shader,
             entry_point: Some("vs_line"),
             compilation_options: Default::default(),
-            buffers: &[wgpu::VertexBufferLayout {
+            buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<Line>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &line_attrs,
-            }],
+            })],
         },
         primitive: strip_primitive,
         depth_stencil: None,
@@ -1276,11 +1628,31 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
     });
 
     let sprite_attrs = [
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 48, shader_location: 3 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 60, shader_location: 4 },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 16,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 32,
+            shader_location: 2,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 48,
+            shader_location: 3,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Uint32,
+            offset: 60,
+            shader_location: 4,
+        },
     ];
     let make_sprite_pipeline = |label, format| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1290,11 +1662,11 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
                 module: &stage_shader,
                 entry_point: Some("vs_sprite"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<SpriteInstance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &sprite_attrs,
-                }],
+                })],
             },
             primitive: strip_primitive,
             depth_stencil: None,
@@ -1317,9 +1689,21 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
     let sprite_pipeline = make_sprite_pipeline("sprite", surface_format);
 
     let quad_attrs = [
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 0 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 1 },
-        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 2 },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 0,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 16,
+            shader_location: 1,
+        },
+        wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 32,
+            shader_location: 2,
+        },
     ];
     let make_quad_pipeline = |label, layout, entry, format, blend| {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1329,11 +1713,11 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
                 module: &quad_shader,
                 entry_point: Some("vs_quad"),
                 compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
+                buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<QuadInstance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &quad_attrs,
-                }],
+                })],
             },
             primitive: strip_primitive,
             depth_stencil: None,
@@ -1342,7 +1726,11 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
                 module: &quad_shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,
@@ -1380,14 +1768,21 @@ fn create_gpu(window: Option<Arc<dyn WindowTarget>>, width: u32, height: u32) ->
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(label),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buf.as_entire_binding(),
+            }],
         });
         (buf, bg)
     };
     let (pen_uniform_buf, pen_uniform_bg) = make_uniform("pen-uniform");
     let (stage_uniform_buf, stage_uniform_bg) = make_uniform("stage-uniform");
 
-    let copy_quad = QuadInstance { ndc_rect: [-1.0, -1.0, 1.0, 1.0], uv_rect: [0.0, 0.0, 1.0, 1.0], color: [1.0; 4] };
+    let copy_quad = QuadInstance {
+        ndc_rect: [-1.0, -1.0, 1.0, 1.0],
+        uv_rect: [0.0, 0.0, 1.0, 1.0],
+        color: [1.0; 4],
+    };
     let copy_quad_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("copy-quad"),
         size: std::mem::size_of::<QuadInstance>() as u64,
@@ -1433,21 +1828,26 @@ fn request_adapter_and_device(
     backends: wgpu::Backends,
     compatible_surface: Option<&wgpu::Surface<'_>>,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-    let try_adapter = |adapter: wgpu::Adapter| -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("fastwarp-player"),
-            ..Default::default()
-        }))
-        .map_err(|e| anyhow!("request_device ({}): {e}", adapter.get_info().name))?;
-        Ok((adapter, device, queue))
-    };
+    let try_adapter =
+        |adapter: wgpu::Adapter| -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+            let (device, queue) =
+                pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                    label: Some("fastwarp-player"),
+                    ..Default::default()
+                }))
+                .map_err(|e| anyhow!("request_device ({}): {e}", adapter.get_info().name))?;
+            Ok((adapter, device, queue))
+        };
 
     for fallback in [false, true] {
-        if let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            force_fallback_adapter: fallback,
-            compatible_surface,
-        })) {
+        if let Ok(adapter) =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: fallback,
+                compatible_surface,
+                ..Default::default()
+            }))
+        {
             if let Ok(ok) = try_adapter(adapter) {
                 return Ok(ok);
             }
@@ -1474,7 +1874,12 @@ fn pick_surface_format(formats: &[wgpu::TextureFormat]) -> Result<wgpu::TextureF
     formats
         .iter()
         .copied()
-        .find(|f| matches!(f, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm))
+        .find(|f| {
+            matches!(
+                f,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        })
         .or_else(|| formats.iter().copied().find(|f| !f.is_srgb()))
         .or_else(|| formats.first().copied())
         .context("surface supports no texture formats")
@@ -1506,10 +1911,18 @@ fn surface_config(
     }
 }
 
-fn create_offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn create_offscreen_texture(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("offscreen-target"),
-        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1531,7 +1944,11 @@ fn create_pen_target(
 ) -> PenTarget {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pen-layer"),
-        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1545,12 +1962,26 @@ fn create_pen_target(
             label: Some("pen-bg"),
             layout: texture_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler),
+                },
             ],
         })
     };
-    PenTarget { _texture: texture, view, bg_nearest: bg(nearest), bg_linear: bg(linear), width, height }
+    let (bg_nearest, bg_linear) = (bg(nearest), bg(linear));
+    PenTarget {
+        _texture: texture,
+        view,
+        bg_nearest,
+        bg_linear,
+        width,
+        height,
+    }
 }
 
 #[cfg(test)]

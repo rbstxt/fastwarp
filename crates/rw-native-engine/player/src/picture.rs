@@ -27,7 +27,9 @@ pub struct Pen {
 }
 
 impl Pen {
-    pub fn is_empty(&self) -> bool { !self.wiped && self.runs.is_empty() }
+    pub fn is_empty(&self) -> bool {
+        !self.wiped && self.runs.is_empty()
+    }
 
     pub fn clear(&mut self) {
         self.wiped = false;
@@ -88,11 +90,20 @@ impl Default for Picture {
 impl Picture {
     /// Puts a newer picture over this one, which was never drawn. What the pen did must not get lost.
     fn replace(&mut self, new: &mut Picture) {
+        if new.costumes.is_some() {
+            // Another project: what the last one drew is gone.
+            self.pen.clear();
+        }
         if new.pen.wiped {
             std::mem::swap(&mut self.pen, &mut new.pen);
         } else {
             for run in new.pen.runs.drain(..) {
-                if let Some(last) = self.pen.runs.last_mut().filter(|last| last.stamps == run.stamps) {
+                if let Some(last) = self
+                    .pen
+                    .runs
+                    .last_mut()
+                    .filter(|last| last.stamps == run.stamps)
+                {
                     last.count += run.count;
                 } else {
                     self.pen.runs.push(run);
@@ -148,7 +159,11 @@ impl Mailbox {
     /// Waits for a picture and swaps it with the one that was drawn last. `None` once the mailbox is closed.
     pub fn take(&self, drawn: &mut Picture) -> Option<()> {
         drawn.clear();
-        let mut waiting = self.0.1.wait_while(self.0.0.lock().unwrap(), |w| !w.there && !w.closed).unwrap();
+        let mut waiting = self
+            .0
+            .1
+            .wait_while(self.0.0.lock().unwrap(), |w| !w.there && !w.closed)
+            .unwrap();
         if !waiting.there {
             return None;
         }
@@ -181,7 +196,13 @@ impl Mailbox {
     /// Waits for either a new picture (`Some(true)`) or a repaint request (`Some(false)`, clearing only `drawn.pen`
     /// so the previous scene can be redrawn without re-applying pen commands). `None` once closed.
     pub fn take_or_repaint(&self, drawn: &mut Picture) -> Option<bool> {
-        let mut waiting = self.0.1.wait_while(self.0.0.lock().unwrap(), |w| !w.there && !w.repaint && !w.closed).unwrap();
+        let mut waiting = self
+            .0
+            .1
+            .wait_while(self.0.0.lock().unwrap(), |w| {
+                !w.there && !w.repaint && !w.closed
+            })
+            .unwrap();
         if waiting.there {
             drawn.clear();
             waiting.there = false;
@@ -202,7 +223,9 @@ impl Mailbox {
         self.0.1.notify_one();
     }
 
-    pub fn is_closed(&self) -> bool { self.0.0.lock().unwrap().closed }
+    pub fn is_closed(&self) -> bool {
+        self.0.0.lock().unwrap().closed
+    }
 }
 
 #[cfg(test)]
@@ -211,9 +234,15 @@ mod tests {
 
     fn line(x: f32) -> Picture {
         let mut picture = Picture::default();
-        picture.pen.runs.push(Run { stamps: false, count: 1 });
+        picture.pen.runs.push(Run {
+            stamps: false,
+            count: 1,
+        });
         picture.pen.lines.push([x; 10]);
-        picture.looks.push(Look { x, ..Look::default() });
+        picture.looks.push(Look {
+            x,
+            ..Look::default()
+        });
         picture
     }
 
@@ -223,7 +252,10 @@ mod tests {
         mailbox.send(&mut line(1.0));
         mailbox.send(&mut line(2.0));
         mailbox.take(&mut drawn).unwrap();
-        assert_eq!((drawn.pen.lines.len(), drawn.looks.len(), drawn.looks[0].x), (2, 1, 2.0));
+        assert_eq!(
+            (drawn.pen.lines.len(), drawn.looks.len(), drawn.looks[0].x),
+            (2, 1, 2.0)
+        );
         // A wipe takes away what came before it.
         mailbox.send(&mut line(3.0));
         let mut wiped = line(4.0);
@@ -231,7 +263,14 @@ mod tests {
         mailbox.send(&mut wiped);
         assert!(!wiped.pen.wiped && wiped.pen.lines.is_empty());
         mailbox.take(&mut drawn).unwrap();
-        assert_eq!((drawn.pen.wiped, drawn.pen.lines.len(), drawn.pen.lines[0][0]), (true, 1, 4.0));
+        assert_eq!(
+            (
+                drawn.pen.wiped,
+                drawn.pen.lines.len(),
+                drawn.pen.lines[0][0]
+            ),
+            (true, 1, 4.0)
+        );
         mailbox.close();
         assert!(mailbox.take(&mut drawn).is_none());
     }

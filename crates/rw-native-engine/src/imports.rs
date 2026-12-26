@@ -395,7 +395,11 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
         }
         Ok(())
     });
-    linker.func_wrap("h", "monitor", |_t: i32, _id: i64, _visible: i32| {})?;
+    h!("monitor", |cx, _t: i32, id: i64, visible: i32| -> () {
+        let id = text(&mut cx, id)?;
+        cx.data_mut().set_monitor_visible(id, visible != 0);
+        Ok(())
+    });
     h!("say", |cx, t: i32, value: i64, think: i32| -> () { say(&mut cx, t, value, think) });
     // The end of "say for 2 seconds": `sleep` has seen to it.
     linker.func_wrap("h", "unsay", |_t: i32, _value: i64| {})?;

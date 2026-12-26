@@ -834,7 +834,11 @@ impl Mixer {
             v.fading_out = false;
             v.player = 0;
             v.env = 0.0;
-            (std::mem::replace(&mut v.source, VoiceSource::Pending), v.chunk.take(), v.next_chunk.take())
+            (
+                std::mem::replace(&mut v.source, VoiceSource::Pending),
+                v.chunk.take(),
+                v.next_chunk.take(),
+            )
         };
         match old_source {
             VoiceSource::Pending => {}
