@@ -335,7 +335,9 @@ try {
                         const order = run % 2 === 0 ? ['fastwarp', 'turbowarp'] : ['turbowarp', 'fastwarp'];
                         for (const side of order) {
                             console.log(`${project.name} ${target} ${side} run ${run + 1}`);
-                            const measurement = await measureOne(browser, urls[side]);
+                            const capturePath = run === 0 ? join(outDirectory, 'captures', `${project.name}-${target}-${side}.png`) : null;
+                            if (capturePath) mkdirSync(join(outDirectory, 'captures'), {recursive: true});
+                            const measurement = await measureOne(browser, urls[side], undefined, capturePath);
                             row.sides[side][target].samples.push({run, ...measurement});
                         }
                     }

@@ -167,4 +167,5 @@ jobs:
           path: |
             perf-results/packaged/packaged-results.json
             perf-results/packaged/packaged-summary.tsv
+            perf-results/packaged/captures
           if-no-files-found: ignore
