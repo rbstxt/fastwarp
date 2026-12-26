@@ -21,8 +21,13 @@ function checkProject (bytes) {
     return project;
 }
 
+const moduleOf = async source => {
+    source = await source;
+    return source instanceof WebAssembly.Module ? source : WebAssembly.compile(source);
+};
+
 const instantiateWasm = async (source, imports = {}) => {
-    const result = await WebAssembly.instantiate(await source, imports);
+    const result = await WebAssembly.instantiate(await moduleOf(source), imports);
     return (result.instance || result).exports;
 };
 
@@ -80,7 +85,8 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     let t0 = now();
-    const [rt, bwc] = await Promise.all([instantiateWasm(rtBytes), instantiateWasm(bwcBytes)]);
+    const rtModule = await moduleOf(rtBytes);
+    const [rt, bwc] = await Promise.all([instantiateWasm(rtModule), instantiateWasm(bwcBytes)]);
     timing.instantiate += now() - t0;
 
     if (rt.rt_init) rt.rt_init();
@@ -122,7 +128,8 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         env
     });
 
-    runtime.image = {from: base, to: base + output.image.length};
+    const imageLength = output.image.length;
+    runtime.image = {from: base, to: base + imageLength};
     output.image = null;
 
     t0 = now();
@@ -130,12 +137,24 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     for (const [key, value] of Object.entries(rt)) rtImport[key] = value;
     if (renderer && renderer.touchBounds) rtImport.rt_bounce = ptr => runtime.bounce(runtime.targetFromPtr(ptr));
     Object.assign(rtImport, rtImportsExtra);
-    runtime.projectExports = await instantiateWasm(output.wasm, {
+    const projectModule = await moduleOf(output.wasm);
+    runtime.projectExports = await instantiateWasm(projectModule, {
         rt: rtImport,
         h: createHostImports(runtime)
     });
     timing.instantiate += now() - t0;
-    return {runtime, info, output, timing, base};
+    const warmupSource = {
+        rtModule,
+        projectModule,
+        base,
+        staticSize,
+        imageLength,
+        wasmLength: output.wasm.length,
+        metricCount: 0,
+        metrics: null,
+        info
+    };
+    return {runtime, info, output, timing, base, warmupSource};
 }
 
 export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, onProgress}) {
@@ -230,6 +249,10 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     // Steps made by hand leave no time for either to arrive.
     if (audio && audio.headless) await Promise.all([result.sounds, renderer.costumes && renderer.costumes.openAll && renderer.costumes.openAll()]);
     runtime.readCostumeMetrics();
+    if (result.warmupSource) {
+        result.warmupSource.metricCount = costumeCount;
+        result.warmupSource.metrics = metricsPtr ? readBytes(rt.memory, metricsPtr, costumeCount * 32) : new Uint8Array(0);
+    }
     if (monitors && monitors.install) monitors.install(info.monitors || []);
     timing.assets = now() - t0;
     return result;
