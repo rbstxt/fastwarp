@@ -2398,7 +2398,8 @@ class Renderer {
         const v = this._memoryViews(memory);
         const target = this._prepareQueryTarget(v, targetPtr);
         if (!target.costume) return false;
-        return this._pointInPicture(target, x, y) && this._touchingCostume(target, x, y);
+        const inside = this._pointInPicture(target, x, y, true);
+        return inside === 2 || (inside && this._touchingCostume(target, x, y));
     }
 
     // Only the sprites from `lowest` up are looked at: -1 when the point is on none of them.
