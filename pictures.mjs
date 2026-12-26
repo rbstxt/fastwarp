@@ -148,9 +148,24 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
                     if (one.worn) costumeStats.worn++;
                 }
             }
-            return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big, costumeStats, queueAtFlag, flagAt, decodeEvents: window.decodeEvents, queueEnd: {...window.decodeQueue}};
+            const retention = {svgTextKB: 0, silhouetteKB: 0, sources: 0, sourcesGone: 0, variants: 0, photoVariants: 0};
+            if (c) {
+                for (const one of Object.values(c.costumes)) {
+                    if (!one) continue;
+                    if (one.source && one.sourceSize) retention.svgTextKB += (one.sourceSize / 1024);
+                    if (one.silhouette && one.silhouette._colorData) retention.silhouetteKB += (one.silhouette._colorData.byteLength / 1024);
+                    if (one.early && one.early.silhouette && one.early.silhouette._colorData) retention.silhouetteKB += (one.early.silhouette._colorData.byteLength / 1024);
+                    if (one.source && (one.source.naturalWidth || one.source.width)) retention.sources++;
+                    else retention.sourcesGone++;
+                    retention.variants += one.variants ? one.variants.size : 0;
+                }
+                retention.svgTextKB = Math.round(retention.svgTextKB);
+                retention.silhouetteKB = Math.round(retention.silhouetteKB);
+            }
+            return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big, costumeStats, queueAtFlag, flagAt, decodeEvents: window.decodeEvents, queueEnd: {...window.decodeQueue}, retention};
         }, name.endsWith('split'));
         const mb = rss();
+        const retention = r.retention ? `svgText ${r.retention.svgTextKB}KB silhouettes ${r.retention.silhouetteKB}KB sources ${r.retention.sources}/${r.retention.sources + r.retention.sourcesGone} variants ${r.retention.variants}` : '';
         if (TRACE) {
             const events = JSON.parse((await browser.stopTracing()).toString()).traceEvents ?? JSON.parse((await browser.stopTracing()).toString());
             const pname = new Map(), tname = new Map();
@@ -165,7 +180,7 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
         let gap = r.frames.length ? r.frames[0] : null, worst = 0, after = 0;
         for (let i = 1; i < r.frames.length; i++) { const d = r.frames[i] - r.frames[i - 1]; worst = Math.max(worst, d); if (i > 1 || true) after = Math.max(after, d); }
         console.log('ROW', id, name, 'round', round, 'load', load, 'first', r.frames.length ? r.frames[0].toFixed(0) : 'NONE', 'frames', r.frames.length,
-            'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, `(${rss.by})`, 'jsheapMB', r.mem);
+            'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, `(${rss.by})`, 'jsheapMB', r.mem, retention);
         console.log('ROW', id, name, 'round', round, 'UPLOADS before flag', loadUp[0], loadUp[1] + 'MB', 'total', r.up[0], r.up[1] + 'MB');
         if (r.costumeStats) {
             console.log('ROW', id, name, 'round', round, 'COSTUMES', JSON.stringify(r.costumeStats), 'QUEUE-AT-FLAG', JSON.stringify(r.queueAtFlag), 'FLAGAT', Math.round(r.flagAt), 'QUEUE-END', JSON.stringify(r.queueEnd));
