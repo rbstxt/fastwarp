@@ -29,6 +29,7 @@ export class Batch {
         this.freeHolders = [];
         this.variantCount = 0;
         this.freeVariants = [];
+        this.variantObjects = [];
         this.room = {[COSTUMES]: 0, [VARIANTS]: 0, [HOLDERS]: 0};
         const list = rt.rt_alloc(LIST_BYTES) >>> 0, instances = rt.rt_alloc(FIRST_INSTANCES * INSTANCE_BYTES) >>> 0;
         const {u32, f32, f64} = this._views(), h = this.at >>> 2;
@@ -128,6 +129,7 @@ export class Batch {
             this._holder(holder.id);
         }
         variant.id = this.freeVariants.pop() ?? this.variantCount++;
+        this.variantObjects[variant.id] = variant;
         this._grow(VARIANTS, variant.id + 1, VARIANT_BYTES);
         const {u32, f32} = this._views(), at = (u32[(this.at >>> 2) + VARIANTS] + (variant.id * VARIANT_BYTES)) >>> 2;
         f32.set([variant.u, variant.v, variant.uw, variant.vh, variant.u0, variant.v0, variant.u1, variant.v1], at);
@@ -150,11 +152,14 @@ export class Batch {
         if (holder.id === undefined) return;
         const {u32} = this._views();
         for (const variant of holder.variants) {
+            variant.dropped = true;
+            this.renderer._dropSparseVariant?.(variant);
             const {costume} = variant;
             if (costume.id < this.room[COSTUMES] && variant.level < 16) {
                 const at = this._costumeAt(costume) + 16 + variant.level;
                 if (u32[at] === variant.id + 1) u32[at] = 0;
             }
+            if (this.variantObjects[variant.id] === variant) this.variantObjects[variant.id] = undefined;
             this.freeVariants.push(variant.id);
         }
         this.unbind(holder.id);
@@ -234,19 +239,23 @@ export class Batch {
     }
 
     // Reading a costume's pixels only pays once it alone covers the stage several times in a frame, which the runtime counts.
-    // One a frame, except the small ones whose pixels are in memory anyway.
+    // Large pictures are first offered to the renderer's asynchronous GPU grid test. Until that answer
+    // arrives there is no cover, so the runtime keeps drawing the whole picture; the CPU scan below
+    // remains for small bitmaps whose pixels are already in memory and for variants the GPU cannot use.
     _examine (costume) {
-        if (costume.type === 'svg' && !costume.photo && costume.sourceSize > MOST_COVER_SVG_LENGTH) {
-            costume.noCover = true;
-            this._views().u32[this._costumeAt(costume)] |= NO_COVER_EVER;
-            return false;
-        }
         const {silhouette} = costume, h = this.at >>> 2, {u32} = this._views();
         const cheap = costume.type === 'bitmap' && silhouette && !silhouette._lazyData && silhouette._colorData &&
             costume.pixelWidth * costume.pixelHeight <= 65536;
         if (!cheap) {
             if (u32[h + EXAMINED]) return false;
             u32[h + EXAMINED] = 1;
+            const answer = u32[h + ANSWER], variant = answer && answer !== NONE ? this.variantObjects[answer - 1] : null;
+            if (this.renderer._askSparseCover?.(costume, variant)) return false;
+            if (costume.type === 'svg' && !costume.photo && costume.sourceSize > MOST_COVER_SVG_LENGTH) {
+                costume.noCover = true;
+                this._views().u32[this._costumeAt(costume)] |= NO_COVER_EVER;
+                return false;
+            }
         }
         costume.cover = findCover(costume);
         this.cover(costume);
@@ -346,5 +355,6 @@ export class Batch {
         if (this.store.batch === this) this.store.batch = null;
         for (const holder of this.store.holders) holder.id = undefined;
         this.textures.length = 0;
+        this.variantObjects.length = 0;
     }
 }

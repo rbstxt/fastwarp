@@ -181,6 +181,41 @@ export const findCover = costume => {
     return {box, filled, color, opaque};
 };
 
+
+export const SPARSE_CELLS = 32;
+export const SPARSE_LOOK = 16;
+
+/**
+ * What the GPU's sparse-picture inspection found for one picture. The inspection looks at a
+ * SPARSE_CELLS by SPARSE_CELLS grid; the runtime's cover grid is coarser, so two by two of those
+ * cells are folded into one. The box is one sparse cell wider than the ink on every side: the
+ * shader already looks one texel beyond each cell, and the wider box keeps filtering or rounding
+ * at the edge from ever clipping a pixel. Opaque and one-color information cannot be known from
+ * this test, so they stay empty rather than guessing.
+ */
+export const sparseCover = (data, slot = 0, slots = SPARSE_LOOK) => {
+    const filled = new Uint8Array(CELLS * CELLS);
+    let left = SPARSE_CELLS, right = -1, top = SPARSE_CELLS, bottom = -1;
+    const rowStride = SPARSE_CELLS * slots, x0 = slot * SPARSE_CELLS;
+    for (let y = 0; y < SPARSE_CELLS; y++) {
+        const row = y * rowStride + x0;
+        for (let x = 0; x < SPARSE_CELLS; x++) {
+            if (!data[(row + x) * 4]) continue;
+            filled[(y >> 1) * CELLS + (x >> 1)] = 1;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            bottom = y;
+        }
+    }
+    if (right < 0) return {box: [], filled, color: null, opaque: null, sparse: true};
+    const box = [
+        Math.max(0, (left - 1) / SPARSE_CELLS), Math.max(0, (top - 1) / SPARSE_CELLS),
+        Math.min(1, (right + 2) / SPARSE_CELLS), Math.min(1, (bottom + 2) / SPARSE_CELLS)
+    ];
+    return {box, filled, color: null, opaque: null, sparse: true};
+};
+
 /**
  * Clears `opaque` where it is not certain for a drawing made of shapes. Where two shapes meet there is a faint line, but not
  * if it falls between two pixels; half a pixel further it shows. That takes drawing it once more, so

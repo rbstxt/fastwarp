@@ -621,6 +621,7 @@ export class CostumeStore {
             if (pixels <= 1048576 && room) return null;
             if (pixels <= WHOLE_VARIANT && room && costume.sourceSize > MEASURE_SVG_LENGTH) return null;
         }
+        if (!costume.cover && costume._gpuCover) return null; // a sparse GPU answer is coming; stay whole rather than scan on the CPU
         const {box} = costume.cover || this._cover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);

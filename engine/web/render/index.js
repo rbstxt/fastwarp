@@ -9,6 +9,7 @@ import {BubbleStore} from './bubbles.js';
 import {Silhouette} from './silhouette.js';
 import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './planes.js';
 import {createProgram, spriteSources, uniformLocations, createTexture} from './gl.js';
+import {sparseCover, SPARSE_CELLS, SPARSE_LOOK} from './cover.js';
 import {texelBits, pickTexel} from './texel-bits.js';
 
 const COLOR_EFFECTS = 33; // color, brightness
@@ -127,6 +128,34 @@ out vec4 color;
 void main() {
     if (texelFetch(u_tex, ivec2(gl_FragCoord.xy) + u_origin, 0).a == 1.0) discard;
     color = vec4(1.0);
+}`;
+
+
+// One output pixel for each cell of a sparse picture. Every sample sits on a texel corner with linear
+// filtering, so stepping by two texels looks at all of them; the extra texel around the cell keeps
+// interpolation in the real draw from reaching ink that the grid would otherwise miss.
+const SPARSE_COVER_FRAG = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_tex;
+uniform ivec2 u_origin;
+uniform ivec2 u_size;
+uniform int u_x0;
+out vec4 color;
+void main() {
+    ivec2 cell = ivec2(gl_FragCoord.xy) - ivec2(u_x0, 0);
+    ivec2 size = u_size, texSize = textureSize(u_tex, 0);
+    ivec2 a = max(cell * size / ${SPARSE_CELLS} - 1, 0);
+    ivec2 b = min(((cell + 1) * size + ${SPARSE_CELLS - 1}) / ${SPARSE_CELLS} + 1, size);
+    color = vec4(0.0);
+    for (int y = a.y; y < b.y; y += 2) {
+        for (int x = a.x; x < b.x; x += 2) {
+            vec2 at = vec2(u_origin + ivec2(x + 1, y + 1)) / vec2(texSize);
+            if (textureLod(u_tex, at, 0.0).a > 0.0) {
+                color = vec4(1.0);
+                return;
+            }
+        }
+    }
 }`;
 
 const INSTANCED_VERT = `#version 300 es
@@ -403,6 +432,9 @@ class Renderer {
         this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
+        this._coverAsks = [];
+        this._coverLook = null;
+        this._coverGPUOff = false;
         // A context can already be lost when the renderer is made (a project loaded while it is
         // gone): nothing is built then, and the first restore builds everything.
         this._lost = !!(gl.isContextLost && gl.isContextLost());
@@ -1029,6 +1061,7 @@ class Renderer {
                 if (this._look.words) rt.rt_free(this._look.words);
             }
         }
+        this._dropSparseCoverQueue();
         this.rt = null;
         this._sprites = null;
         this._cmdAddr = -1;
@@ -1748,11 +1781,160 @@ class Renderer {
         return false;
     }
 
+    // A variant can only prove a costume-wide cover when it holds the whole costume at full
+    // resolution or larger. A smaller SVG mip can drop a thin line completely; using it here would
+    // be fast but wrong. Bitmaps are already their full pixels at level 0.
+    _sparseVariantUsable (costume, variant) {
+        if (!costume || !variant || variant.dropped || variant.partial || !variant.texture || variant.width <= 0 || variant.height <= 0) return false;
+        if (costume.type === 'bitmap') return variant.width === costume.pixelWidth && variant.height === costume.pixelHeight;
+        return variant.level >= 8;
+    }
+
+    /** True when the cover is queued or in flight; false when the caller must use the CPU path. */
+    _askSparseCover (costume, variant) {
+        if (this._lost || this._coverGPUOff || costume.cover || !this._sparseVariantUsable(costume, variant)) return false;
+        if (costume._gpuCover) return true;
+        const entry = {costume, variant, batch: this._batch};
+        costume._gpuCover = entry;
+        this._coverAsks.push(entry);
+        return true;
+    }
+
+    _dropSparseCoverQueue () {
+        const forget = entry => { if (entry.costume._gpuCover === entry) entry.costume._gpuCover = null; };
+        for (const entry of this._coverAsks) forget(entry);
+        this._coverAsks.length = 0;
+        if (this._coverLook) {
+            for (const entry of this._coverLook.list) forget(entry);
+            this._coverLook.list.length = 0;
+        }
+    }
+
+    // A texture evicted before its turn cannot be inspected later. Answers already drawn into the
+    // pixel-pack buffer may still finish: they no longer need the texture.
+    _dropSparseVariant (variant) {
+        for (let i = this._coverAsks.length - 1; i >= 0; i--) {
+            const entry = this._coverAsks[i];
+            if (entry.variant !== variant) continue;
+            if (entry.costume._gpuCover === entry) entry.costume._gpuCover = null;
+            this._coverAsks.splice(i, 1);
+        }
+    }
+
+    _makeCoverLook () {
+        if (this._coverGPUOff) return null;
+        if (this._coverLook) return this._coverLook;
+        const gl = this.gl, width = SPARSE_CELLS * SPARSE_LOOK;
+        let program = null, fb = null, rb = null, buffer = null;
+        try {
+            program = createProgram(gl, FULL_VERT, SPARSE_COVER_FRAG);
+            fb = gl.createFramebuffer();
+            rb = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, width, SPARSE_CELLS);
+            this._bindFramebuffer(fb);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) throw new Error('sparse cover target incomplete');
+            buffer = gl.createBuffer();
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
+            const data = new Uint8Array(width * SPARSE_CELLS * 4);
+            gl.bufferData(gl.PIXEL_PACK_BUFFER, data.length, gl.STREAM_READ);
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            this._useProgram(program);
+            gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), SPARE_B);
+            this._coverLook = {
+                program, fb, rb, buffer, data, list: [], sync: null,
+                originLoc: gl.getUniformLocation(program, 'u_origin'),
+                sizeLoc: gl.getUniformLocation(program, 'u_size'),
+                x0Loc: gl.getUniformLocation(program, 'u_x0')
+            };
+        } catch (error) {
+            if (program) gl.deleteProgram(program);
+            if (fb) gl.deleteFramebuffer(fb);
+            if (rb) gl.deleteRenderbuffer(rb);
+            if (buffer) gl.deleteBuffer(buffer);
+            this._coverGPUOff = true;
+            this._dropSparseCoverQueue();
+        }
+        this._bindFramebuffer(null);
+        return this._coverLook;
+    }
+
+    _finishSparseCover (entry, data, slot) {
+        if (entry.costume._gpuCover === entry) entry.costume._gpuCover = null;
+        if (entry.batch !== this._batch || entry.costume.cover) return;
+        entry.costume.cover = sparseCover(data, slot);
+        entry.batch.cover(entry.costume);
+    }
+
+    // Sends up to SPARSE_LOOK pictures through the GPU grid test, and picks up the previous batch
+    // when its fence says the pixel-pack copy is ready. Nothing waits for the GPU here: a costume
+    // whose answer is not in yet simply has no cover, so the existing path draws it whole.
+    _pollSparseCovers () {
+        if (this._lost) return;
+        const gl = this.gl;
+        let look = this._coverLook;
+        if (look && look.sync) {
+            if (gl.getSyncParameter(look.sync, gl.SYNC_STATUS) !== gl.SIGNALED) return;
+            gl.deleteSync(look.sync);
+            look.sync = null;
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, look.buffer);
+            gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, look.data);
+            gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+            const list = look.list.splice(0);
+            for (let i = 0; i < list.length; i++) this._finishSparseCover(list[i], look.data, i);
+        }
+        if (!this._coverAsks.length) return;
+        look = this._makeCoverLook();
+        if (!look || look.sync) return;
+        const list = [];
+        while (this._coverAsks.length && list.length < SPARSE_LOOK) {
+            const entry = this._coverAsks.shift();
+            const {costume, variant, batch} = entry;
+            if (costume._gpuCover !== entry) continue;
+            if (costume.cover || batch !== this._batch || !this._sparseVariantUsable(costume, variant)) {
+                costume._gpuCover = null;
+                continue;
+            }
+            list.push(entry);
+        }
+        if (!list.length) return;
+        this._bindFramebuffer(look.fb);
+        this._useProgram(look.program);
+        gl.disable(gl.BLEND);
+        this._bindVertexArray(this._emptyVAO);
+        for (let i = 0; i < list.length; i++) {
+            const {variant} = list[i];
+            this._bindSpare(variant.texture, this.linearSampler);
+            gl.uniform2i(look.originLoc, Math.round(variant.u * variant.textureWidth), Math.round(variant.v * variant.textureHeight));
+            gl.uniform2i(look.sizeLoc, Math.round(variant.uw * variant.textureWidth), Math.round(variant.vh * variant.textureHeight));
+            gl.uniform1i(look.x0Loc, i * SPARSE_CELLS);
+            gl.viewport(i * SPARSE_CELLS, 0, SPARSE_CELLS, SPARSE_CELLS);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+        }
+        // The direct viewport calls above are outside the renderer's 0,0 viewport cache.
+        this._glViewportW = this._glViewportH = -1;
+        gl.enable(gl.BLEND);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, look.buffer);
+        gl.readPixels(0, 0, SPARSE_CELLS * SPARSE_LOOK, SPARSE_CELLS, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+        this._bindFramebuffer(null);
+        look.list = list;
+        look.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        if (!look.sync) {
+            for (const entry of list) if (entry.costume._gpuCover === entry) entry.costume._gpuCover = null;
+            look.list.length = 0;
+            this._coverGPUOff = true;
+        }
+    }
+
     drawFrame (memory, cmdPtr, targetPtrs) {
         // Nothing can be drawn into a lost context. The host still resets its pen commands and clears
         // the dirty marks, so the scripts run on as if the frame had been drawn; stale stays set for
         // the first frame after the restore.
         if (this._lost) return true;
+        this._pollSparseCovers();
         this.costumes.nextPass();
         if (this._batch) this._batch.frame(this.costumes.time);
         this.drawStats.drawCalls = 0;
@@ -2432,6 +2614,8 @@ class Renderer {
         this._solidPx = this._solidPy = this._solidOx = this._solidOy = NaN;
         this._calm = null;
         this._clearQuery = null;
+        this._dropSparseCoverQueue();
+        this._coverLook = null;
         this.penTexture = this.penFramebuffer = this.penDepth = null;
         this.fences.length = 0;
         this.drew = false;
@@ -2480,6 +2664,7 @@ class Renderer {
         this.bubbles.forgetGL();
         if (this.video) this.video.forgetGL();
         this._lost = false;
+        this._coverGPUOff = false;
         this._initGL();
         this._createPenLayer(Math.round(this.stageWidth * this.penQuality), Math.round(this.stageHeight * this.penQuality));
         this.penLost = true;
@@ -2492,6 +2677,10 @@ class Renderer {
 
     _dropQueries () {
         const gl = this.gl;
+        if (this._coverLook && this._coverLook.sync) {
+            gl.deleteSync(this._coverLook.sync);
+            this._coverLook.sync = null;
+        }
         if (this._calm && this._calm.query) {
             gl.deleteQuery(this._calm.query);
             this._calm.query = null;
@@ -2529,6 +2718,16 @@ class Renderer {
         if (this._clearQuery) {
             gl.deleteProgram(this._clearQuery.program);
             this._clearQuery = null;
+        }
+        this._dropSparseCoverQueue();
+        if (this._coverLook) {
+            const look = this._coverLook;
+            if (look.sync) gl.deleteSync(look.sync);
+            gl.deleteProgram(look.program);
+            gl.deleteFramebuffer(look.fb);
+            gl.deleteRenderbuffer(look.rb);
+            gl.deleteBuffer(look.buffer);
+            this._coverLook = null;
         }
         if (this._diffProgram) { gl.deleteProgram(this._diffProgram); this._diffProgram = null; }
         if (this._queryFB) { gl.deleteFramebuffer(this._queryFB); this._queryFB = null; }
