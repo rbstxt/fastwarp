@@ -21,11 +21,15 @@ mod svg;
 
 use crate::render::{Bounds, ColorQuery, CostumeSpec, Metrics, Renderer};
 use costume::{Costume, Kind, Picture};
+pub use costume::Picture as DecodedPicture;
+pub use effects::convert as convert_effects;
 use effects::{convert, transform_color, transform_point, GHOST, PIXELATE, SHAPE};
-use math::{ceil, clamp, clamp_u8, floor, floor_i32, intersection, meets, snap, union, Affine, Pose};
+pub use math::{Affine, Pose};
+use math::{ceil, clamp, clamp_u8, floor, floor_i32, intersection, meets, snap, union};
 use outline::{Columns, Hull, Outline, Reach};
 use painter::{Painter, Stage};
 use pictures::{Files, Pictures};
+pub use svg::Fonts;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -278,6 +282,76 @@ fn sample(state: &State, picture: &Picture, size: [f64; 2], mask: u32, x: f64, y
 
 /// Gives a costume's file again, by its global id.
 pub use crate::render::Source;
+
+/// Read-only view of a project's costumes and lazy asset source, shared with the GPU renderer.
+#[derive(Clone)]
+pub struct CostumeCatalog {
+    all: Arc<[Option<Costume>]>,
+    files: Arc<Files>,
+}
+
+impl CostumeCatalog {
+    pub fn len(&self) -> usize { self.all.len() }
+    pub fn is_empty(&self) -> bool { self.all.is_empty() }
+
+    /// Size and rotation centre in Scratch units.
+    pub fn metrics(&self, id: u32) -> Option<([f64; 2], [f64; 2])> {
+        let c = self.all.get(id as usize)?.as_ref()?;
+        Some((c.size, c.center))
+    }
+
+    pub fn is_svg(&self, id: u32) -> bool {
+        self.all.get(id as usize).and_then(|c| c.as_ref()).is_some_and(|c| matches!(c.kind, Kind::Svg { .. }))
+    }
+
+    pub fn is_empty_costume(&self, id: u32) -> bool {
+        self.all.get(id as usize).and_then(|c| c.as_ref()).is_none_or(|c| matches!(c.kind, Kind::Empty))
+    }
+
+    /// Mip scale for drawing this costume at `size_percent` (e.g. `sprite.size * stage_pixel_ratio`).
+    pub fn scale_for(&self, id: u32, size_percent: f64) -> Option<f64> {
+        let c = self.all.get(id as usize)?.as_ref()?;
+        if matches!(c.kind, Kind::Empty) {
+            return None;
+        }
+        c.scale_for(size_percent)
+    }
+
+    /// Whether scratch-render samples this costume with nearest-neighbour filtering.
+    pub fn use_nearest(&self, id: u32, size_percent: f64, direction: f64, mask: u32) -> bool {
+        self.all.get(id as usize).and_then(|c| c.as_ref()).is_none_or(|c| use_nearest(c, size_percent, direction, mask))
+    }
+
+    /// Decodes a bitmap or rasterizes an SVG at `scale`, reading lazily from `Source` when available.
+    pub fn decode(&self, id: u32, scale: f64) -> Option<Arc<DecodedPicture>> {
+        let c = self.all.get(id as usize)?.as_ref()?;
+        self.files.picture(id, c, scale)
+    }
+
+    /// The project's and Scratch's bundled fonts, for speech bubbles and SVG text.
+    pub fn fonts(&self) -> &Fonts { &self.files.fonts }
+
+    /// Whether a lazy `Source` is attached instead of keeping copies of costume files in memory.
+    pub fn has_source(&self) -> bool { self.files.source.lock().unwrap_or_else(|e| e.into_inner()).is_some() }
+
+    /// Total bytes of raw costume files kept in memory (0 when all valid costumes come from `Source`).
+    pub fn kept_bytes(&self) -> usize {
+        self.all.iter().flatten().filter_map(|c| c.bytes.as_ref()).map(|b| b.len()).sum()
+    }
+}
+
+/// Encodes RGBA8 pixels (top row first) as a PNG.
+pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(rgba)?;
+    }
+    Ok(out)
+}
 
 /// So much memory may be needed for a while to decode pictures that somebody will likely ask for.
 const SPARE: usize = 384 << 20;
@@ -600,6 +674,14 @@ impl CpuRenderer {
             self.asker.done.clear();
         }
     }
+
+    /// Snapshot of all costumes measured so far, sharing the lazy `Source` and decoded pictures.
+    pub fn catalog(&self) -> CostumeCatalog {
+        CostumeCatalog { all: Arc::from(self.costumes.all.as_slice()), files: self.costumes.files.clone() }
+    }
+
+    /// Number of pen floats currently logged in the CPU pen buffer (0 when `colors_are_never_asked`).
+    pub fn pen_log_len(&self) -> usize { self.pen.log.lines.len() + self.pen.log.stamps.len() }
 
     /// Projects read pictures by asking for every pixel, so states are kept and only what changed since the
     /// last question is worked out again. `None` without a costume.

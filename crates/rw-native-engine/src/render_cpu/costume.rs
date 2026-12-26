@@ -23,6 +23,8 @@ impl Picture {
     }
     /// The size questions see.
     pub fn size(&self) -> (usize, usize) { (self.width << self.shift, self.height << self.shift) }
+    /// The pixel dimensions of `rgba`, before any `shift` enlargement.
+    pub fn raw_size(&self) -> (usize, usize) { (self.width, self.height) }
     pub fn row(&self, y: usize) -> &[u8] { &self.rgba[y * self.width * 4..][..self.width * 4] }
     #[inline(always)]
     pub fn at(&self, x: usize, y: usize) -> [u8; 4] {

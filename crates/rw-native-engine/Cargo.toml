@@ -49,7 +49,11 @@ path = "src/bin/fastwarp-run.rs"
 name = "jsmath-check"
 path = "src/bin/jsmath-check.rs"
 
+# The app with a window. `cargo build` here leaves it out, so what it needs does not reach the runner.
 [workspace]
+members = ["player"]
+default-members = ["."]
+resolver = "3"
 
 [profile.release]
 opt-level = 3
