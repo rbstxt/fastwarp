@@ -124,7 +124,7 @@ const spy = () => {
         wrap(proto, 'drawArraysInstanced', args => drawInfo('drawArraysInstanced', args));
         wrap(proto, 'drawElementsInstanced', args => drawInfo('drawElementsInstanced', args));
         wrap(proto, 'getQueryParameter');
-        wrap(proto, 'renderbufferStorage', args => ({px: Math.round((args[1] || 0) * (args[2] || 0))}));
+        wrap(proto, 'renderbufferStorage', args => ({px: Math.round((args[2] || 0) * (args[3] || 0))}));
         wrap(proto, 'bindRenderbuffer');
         wrap(proto, 'checkFramebufferStatus');
         wrap(proto, 'createQuery');
