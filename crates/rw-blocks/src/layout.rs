@@ -929,14 +929,14 @@ fn append_baked_visual(
             return None;
         }
         let base_v = vertices.len();
-        let base_i = indices.len() as u32;
         vertices.extend(entry.vertices.iter().map(|vertex| {
             let mut vertex = *vertex;
             vertex.pos[0] += at.x;
             vertex.pos[1] += at.y;
             vertex
         }));
-        indices.extend(entry.indices.iter().map(|&index| base_i + index));
+        let base = base_v as u32;
+        indices.extend(entry.indices.iter().map(|&index| base + index));
         Some(base_v..base_v + entry.path_len)
     });
     if let Some(range) = hit {
@@ -979,14 +979,14 @@ fn append_baked_visual(
         let cache = cache.borrow();
         let entry = cache.entries.get(&hash).expect("just inserted");
         let base_v = vertices.len();
-        let base_i = indices.len() as u32;
         vertices.extend(entry.vertices.iter().map(|vertex| {
             let mut vertex = *vertex;
             vertex.pos[0] += at.x;
             vertex.pos[1] += at.y;
             vertex
         }));
-        indices.extend(entry.indices.iter().map(|&index| base_i + index));
+        let base = base_v as u32;
+        indices.extend(entry.indices.iter().map(|&index| base + index));
         base_v..base_v + entry.path_len
     })
 }
