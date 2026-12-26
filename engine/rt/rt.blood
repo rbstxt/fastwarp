@@ -6811,6 +6811,8 @@ pub const B_JS_OWNED: u32 = 32
 // Turns that the only thread there is may still take without coming back, and how many it was given.
 pub const IO_BUDGET: u64 = 416
 pub const IO_GIVEN: u64 = 420
+// 2: a wait inside a block without screen refresh would have used up the time of this step (the compiler's S_SPENT).
+pub const IO_SPENT: u64 = 428
 
 @overflow(wrap)
 @export("rt_sched")
@@ -7354,7 +7356,7 @@ pub fn rt_pass(state: u32, until: f64, active: u32, idle: u32, found: u32) -> u3
         if stopped != 0u32 { rt_sweep() }
         wr32(s + S_STOPPED, if changed != 0u32 { 2u32 } else { 0u32 })
         let count: u32 = rd32(s + S_COUNT)
-        if until == 0.0 || active == 0u32 || count == 0u32 { return 0u32 }
+        if until == 0.0 || active == 0u32 || count == 0u32 || rd32(IO + IO_SPENT) == 2u32 { return 0u32 }
         // Neither the time, the input nor any variable is different in the next pass: it would go the same way.
         if changed == 0u32 && active == idle { return 0u32 }
         let seen: u32 = rd32(IO + 20u64) | rd32(CMD + 44u64)
