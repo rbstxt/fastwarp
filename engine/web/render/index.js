@@ -1,8 +1,8 @@
 // MPL-2.0. WebGL renderer behaviour ported from TurboWarp scratch-render.
-import {findCover, proveSolid, gridCover, gridSolid, moveBox} from './cover.js';
+import {Batch, PEN, UNITS as TEXTURE_SLOTS} from './batch.js';
 import {tightBounds} from './hull.js';
 import {ortho, Affine, computeDrawableAffine, moveDrawableAffine, aabbFromAffine, Bounds} from './math.js';
-import {convertEffects, tintColor, transformColor, transformPoint} from './effects.js';
+import {convertEffects, transformColor, transformPoint} from './effects.js';
 import {CostumeStore} from './costumes.js';
 import {resetDocumentFonts} from './fonts.js';
 import {BubbleStore} from './bubbles.js';
@@ -18,7 +18,7 @@ const LINE_RING_MIN_BYTES = 1024 * 1024;
 const LINE_RING_MAX_BYTES = 8 * 1024 * 1024;
 const MOST_LINES = Math.floor(LINE_RING_MAX_BYTES / LINE_BYTES);
 const INSTANCE_STRIDE = 32;
-const INSTANCE_CAPACITY = 8192;
+const STAMPS_AT_ONCE = 4096;
 const BG = [1, 1, 1, 1];
 
 // WebGL2 pen line shader: matches reference-shaders.js math exactly, scales by u_penQuality on GPU
@@ -153,9 +153,7 @@ precision mediump float;
 out vec4 color;
 void main() { color = vec4(0.0); }`;
 const SOLID_STRIDE = 12;
-const SOLID_CAPACITY = 4096;
 // Units 0..13 are sticky batch texture slots; units 14..15 are reserved for uploads, diff queries, and quads.
-const TEXTURE_SLOTS = 14;
 const SPARE_A = 14;
 const SPARE_B = 15;
 // Every heavy effect is compiled in only where it is used; BRIGHTNESS is always included behind a
@@ -287,20 +285,11 @@ void main() {
 
 // Draws that begin at this picture or later share one description of the instance buffer.
 const SHARED_PLACE = 256;
-const WHOLE = [0, 0, 1, 1];
 const MOVING_EFFECTS = 6; // fisheye, whirl
 const SCATTERING_EFFECTS = 24; // pixelate, mosaic: any part can show anywhere
-const COLOR_EFFECTS = 33; // color, brightness
-const TINT = 256;
 const FEATURES = ['COLOR', 'FISHEYE', 'WHIRL', 'PIXELATE', 'MOSAIC', 'SINGLE']; // effectMask bits 0..4, plus SINGLE
 const ALL_FEATURES = 31;
 const SINGLE = 32; // every picture of the draw comes from the same texture
-// Past this many changes of program in a frame, one program with everything is quicker.
-const MOST_SPLITS = 64;
-// Above this many characters of SVG shapes, measuring which parts of a drawing show costs more time than
-// cutting empty margins from a whole-frame picture can give back; draw the whole picture instead.
-const MOST_COVER_SVG_LENGTH = 65536;
-
 const maskMatches = (a, b) => (
     a[3] > 0 &&
     (a[0] & 0b11111100) === (b[0] & 0b11111100) &&
@@ -328,7 +317,6 @@ class Renderer {
         this.hq = !!hq;
         this.costumes = new CostumeStore(gl);
         this.costumes.onSpare = () => this._activeTexture(SPARE_B);
-        this.costumes.onDeleteTexture = tex => this._unbindTexture(tex);
         this.bubbles = new BubbleStore(gl);
         this.projection = ortho(-width / 2, width / 2, -height / 2, height / 2, -1, 1);
         this.drawStats = {drawCalls: 0, stamps: 0, lines: 0, totalDrawCalls: 0, totalStamps: 0, totalLines: 0};
@@ -341,34 +329,14 @@ class Renderer {
         this._scene = {layers: [], same: false, target: 0, costumes: null, outlines: 0, penReads: 0, hq: false, age: 0, ages: new Uint32Array(0), colors: new Uint32Array(0), across: 0, middleX: 0, middleY: 0};
         this._queryBox = new Bounds();
         this._ahead = {at: 0, target: 0};
-        this._rawEffects = new Float64Array(7);
-        this._fx = new Float64Array(7);
         this._color = new Uint8ClampedArray(4);
         this._blend = new Uint8ClampedArray(4);
         this._local = [0, 0];
         this.fences = [];
-        this.batchCount = 0;
-        this.batchFeatures = 0;
-        this.splits = 0; // changes of program in this frame
-        this.examined = 0; // costumes looked through in this frame
-        this.covered = false; // a frame has covered the stage enough for the depth pass to be worth it
-        this._tint = [0, 0, 0];
-        this._block = {u: 0, v: 0, uw: 0, vh: 0};
-        this._blockPart = [0, 0, 1, 1];
-        this.unitTex = new Array(TEXTURE_SLOTS).fill(null);
+        this._batch = null; // from bindRuntime to the next project
         this.unitFilter = new Array(TEXTURE_SLOTS).fill(null);
-        this.unitFlush = new Int32Array(TEXTURE_SLOTS);
-        this.unitLru = new Int32Array(TEXTURE_SLOTS);
-        this._flushGen = 1;
-        this._unitTick = 1;
-        this._segUnitCount = 0;
-        this._segUnit0 = -1;
         this._spareSampler = null;
-        this.segments = []; // draws waiting for _flushInstances
-        this.segmentStart = 0;
         this.pointedAt = -1;
-        this.solidCount = 0;
-        this.batchArea = 0;
         // Set when something other than the project changed the picture: a new size, bubble or image.
         this.stale = true;
         // The video sensing preview layer, created only by projects that use the extension.
@@ -388,11 +356,6 @@ class Renderer {
         this._lineWriteAt = 0;
         this._lineAttribOffset = -1;
         this._lineBufferBytes = 0;
-        this._segmentPool = [];
-        this._frameSeq = 0;
-        this._lastBatchTex = null;
-        this._lastBatchFilter = null;
-        this._lastBatchSlot = -1;
         this._placeX = 0;
         this._placeY = 0;
         this._placeOx = 0;
@@ -434,7 +397,6 @@ class Renderer {
             this.penSilDirty = this.penEmpty = true;
             this.penLost = true;
             this._forgetSeen();
-            this._stampState = null;
             this.instancePrograms = [];
             this.instanceVAOs = [];
             this.texelBits = 0;
@@ -484,10 +446,9 @@ class Renderer {
         gl.enableVertexAttribArray(1);
         gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
 
-        this.instanceData = new Float32Array(INSTANCE_CAPACITY * INSTANCE_STRIDE);
         this.instanceBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this.instanceData.byteLength, gl.DYNAMIC_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, 1024 * INSTANCE_STRIDE * 4, gl.DYNAMIC_DRAW);
         // By the first picture of a draw; see _instancesFrom.
         this.instanceVAOs = [];
         gl.bindVertexArray(null);
@@ -499,7 +460,6 @@ class Renderer {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
         gl.enableVertexAttribArray(1);
         gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
-        this.solidData = new Float32Array(SOLID_CAPACITY * SOLID_STRIDE);
         this.solidBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.solidBuffer);
         for (let i = 0; i < 3; i++) {
@@ -697,54 +657,34 @@ class Renderer {
         this.penUsed = false;
     }
 
-    _unbindTexture (tex) {
-        if (!tex) return;
-        const gl = this.gl;
-        const uN = tex._uN;
-        if (uN >= 0 && this.unitTex[uN] === tex) {
-            this._activeTexture(uN);
-            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
-            this.unitTex[uN] = null;
-            this.unitFlush[uN] = 0;
-            this.unitLru[uN] = 0;
-        }
-        const uL = tex._uL;
-        if (uL >= 0 && this.unitTex[uL] === tex) {
-            this._activeTexture(uL);
-            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
-            this.unitTex[uL] = null;
-            this.unitFlush[uL] = 0;
-            this.unitLru[uL] = 0;
-        }
-        tex._uN = tex._uL = -1;
-        if (this._lastBatchTex === tex) {
-            this._lastBatchTex = this._lastBatchFilter = null;
-            this._lastBatchSlot = -1;
-        }
+    // A unit whose texture is about to be deleted, or drawn into, holds the 1x1 one.
+    _clearUnit (unit) {
+        if (this._lost) return;
+        this._activeTexture(unit);
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this._dummyTex);
     }
+
+    // Puts a texture on a unit, as the batch asks for it.
+    _bindUnit (unit, texture, linear) {
+        const {gl} = this, sampler = linear ? this.linearSampler : this.nearestSampler;
+        this._activeTexture(unit);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        if (this.unitFilter[unit] === sampler) return;
+        gl.bindSampler(unit, sampler);
+        this.unitFilter[unit] = sampler;
+    }
+
+    _unbindPen () { if (this._batch) this._batch.unbind(PEN); }
 
     _resetUnits () {
         if (this._lost) return;
         const gl = this.gl;
         for (let u = 0; u < TEXTURE_SLOTS; u++) {
-            const old = this.unitTex[u];
-            if (old) {
-                if (old._uN === u) old._uN = -1;
-                if (old._uL === u) old._uL = -1;
-            }
-            this._activeTexture(u);
-            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
-            if (this.unitFilter[u] !== this.nearestSampler) {
-                gl.bindSampler(u, this.nearestSampler);
-                this.unitFilter[u] = this.nearestSampler;
-            }
-            this.unitTex[u] = null;
-            this.unitFlush[u] = 0;
-            this.unitLru[u] = 0;
+            this._clearUnit(u);
+            if (this.unitFilter[u] === this.nearestSampler) continue;
+            gl.bindSampler(u, this.nearestSampler);
+            this.unitFilter[u] = this.nearestSampler;
         }
-        this._flushGen++;
-        this._lastBatchTex = this._lastBatchFilter = null;
-        this._lastBatchSlot = -1;
         this._spareSampler = null;
     }
 
@@ -758,54 +698,6 @@ class Renderer {
             this._spareSampler = sampler;
         }
         return SPARE_B;
-    }
-
-    // Sticky O(1) GPU texture unit lookup for (tex, filter) on units 0..13.
-    _acquireUnit (tex, filter, isNearest) {
-        let u = isNearest ? tex._uN : tex._uL;
-        const flushGen = this._flushGen;
-        if (u >= 0 && this.unitTex[u] === tex && this.unitFilter[u] === filter) {
-            this.unitFlush[u] = flushGen;
-            this.unitLru[u] = ++this._unitTick;
-            if (this._segUnitCount === 0) { this._segUnitCount = 1; this._segUnit0 = u; }
-            else if (this._segUnitCount === 1 && this._segUnit0 !== u) this._segUnitCount = 2;
-            return u;
-        }
-        let best = -1, bestLru = Infinity;
-        for (let i = 0; i < TEXTURE_SLOTS; i++) {
-            if (this.unitFlush[i] === flushGen) continue;
-            if (this.unitTex[i] === null) { best = i; break; }
-            if (this.unitLru[i] < bestLru) { bestLru = this.unitLru[i]; best = i; }
-        }
-        if (best < 0) {
-            // All 14 sticky units are actively referenced by unflushed instances in this batch.
-            const savedFeatures = this.batchFeatures;
-            this._flushInstances();
-            this.batchFeatures = savedFeatures;
-            best = 0; bestLru = this.unitLru[0];
-            for (let i = 1; i < TEXTURE_SLOTS; i++) {
-                if (this.unitLru[i] < bestLru) { bestLru = this.unitLru[i]; best = i; }
-            }
-        }
-        const old = this.unitTex[best];
-        if (old) {
-            if (old._uN === best) old._uN = -1;
-            if (old._uL === best) old._uL = -1;
-        }
-        const gl = this.gl;
-        this._activeTexture(best);
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        if (this.unitFilter[best] !== filter) {
-            gl.bindSampler(best, filter);
-            this.unitFilter[best] = filter;
-        }
-        this.unitTex[best] = tex;
-        this.unitFlush[best] = this._flushGen;
-        this.unitLru[best] = ++this._unitTick;
-        if (isNearest) tex._uN = best; else tex._uL = best;
-        if (this._segUnitCount === 0) { this._segUnitCount = 1; this._segUnit0 = best; }
-        else if (this._segUnitCount === 1 && this._segUnit0 !== best) this._segUnitCount = 2;
-        return best;
     }
 
     // WebGL state is repeated every frame; a compare is cheaper than the call.
@@ -932,6 +824,7 @@ class Renderer {
             skinUnit: -1,
             px: NaN, py: NaN, ox: NaN, oy: NaN
         };
+        if (this._batch) this._batch.programReady(features);
     }
 
     // The set of effects to draw with: the exact one once the browser has compiled it in the
@@ -973,7 +866,7 @@ class Renderer {
         const gl = this.gl;
         if (!this._lost) {
             if (this.penTexture) {
-                this._unbindTexture(this.penTexture);
+                this._unbindPen();
                 gl.deleteTexture(this.penTexture);
             }
             if (this.penFramebuffer) gl.deleteFramebuffer(this.penFramebuffer);
@@ -1042,7 +935,7 @@ class Renderer {
         const width = Math.round(this.stageWidth * quality);
         const height = Math.round(this.stageHeight * quality);
         if (!initial && oldTexture && (width !== this.penWidth || height !== this.penHeight)) {
-            this._unbindTexture(oldTexture);
+            this._unbindPen();
             this.penTexture = null;
             this.penFramebuffer = null;
             const empty = this.penEmpty;
@@ -1065,6 +958,10 @@ class Renderer {
     // and the views over the old memory must not keep it alive.
     _releaseRuntime () {
         const rt = this.rt;
+        if (this._batch) {
+            this._batch.release();
+            this._batch = null;
+        }
         if (rt) {
             if (this._penPackPtr) rt.rt_free(this._penPackPtr);
             if (this._sprites && this._sprites.at) rt.rt_free(this._sprites.at);
@@ -1097,7 +994,6 @@ class Renderer {
         this.bubbles.dispose();
         this.costumes = new CostumeStore(this.gl, 2048, projectFonts);
         this.costumes.onSpare = () => this._activeTexture(SPARE_B);
-        this.costumes.onDeleteTexture = tex => this._unbindTexture(tex);
         this.costumes.lazy = !!this.lazy;
         this.costumes.eagerSvg = !!this.eagerSvg;
         this.costumes.onOutline = () => this.forgetLook();
@@ -1107,12 +1003,10 @@ class Renderer {
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
-        this._stampState = null;
         this._forgetSeen();
         this._scene.layers.length = 0;
         this._scene.target = 0;
         this._scene.costumes = null;
-        this.covered = false;
         this.stale = true;
         this.setStageSize(width, height);
         this._createPenLayer(Math.round(width * this.penQuality), Math.round(height * this.penQuality));
@@ -1323,7 +1217,7 @@ class Renderer {
         const gl = this.gl;
 
         // Ensure penTexture is never bound to any sticky sampler unit 0..13 while penFramebuffer is active.
-        this._unbindTexture(this.penTexture);
+        this._unbindPen();
         this._bindFramebuffer(this.penFramebuffer);
         this._setViewport(this.penWidth, this.penHeight);
         if (needClear) {
@@ -1364,8 +1258,8 @@ class Renderer {
             } else {
                 this.penEmpty = false;
                 usedStamps = true;
-                this._drawStamps(v, stampsPtr0, first, count);
-                if (this.rt) v = this._memoryViews(this.rt.memory);
+                this._drawStamps(stampsPtr0, first, count);
+                v = this._memoryViews(this.rt.memory);
             }
         }
         // Depth is only of use within one run of stamps: spare the GPU keeping it.
@@ -1452,7 +1346,7 @@ class Renderer {
         return {rawEffects: new Float64Array(7), fx: new Float64Array(7), affine: new Affine(), bounds: new Bounds()};
     }
 
-    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1, drawn = true) {
+    _prepareCostumeState (state, costume, fbScaleX = 1, fbScaleY = 1) {
         let direction = state.direction;
         let sx = state.size, sy = state.size;
         if (state.rotationStyle === 2) direction = 90;
@@ -1475,554 +1369,80 @@ class Renderer {
             costume.width, costume.height, costume.centerX, costume.centerY, this.hq
         );
         aabbFromAffine(state.affine, state.bounds);
-        state.variant = drawn ? this.costumes.variantFor(costume, state.drawableScaleX, state.drawableScaleY) : null;
         state.nearest = this.costumes.useNearest(costume, state.drawableScaleX, state.drawableScaleY, direction, state.mask);
         return state;
     }
 
-    // Adds the visible parts of one picture to the batch.
-    _addInstance (state) {
-        // Too faint to change any 8-bit color, wherever it lands.
-        if (state.fx[6] < 0.0019) return;
-        const {costume, bounds, variant} = state;
-        const area = Math.min(bounds.width, this.stageWidth) * Math.min(bounds.height, this.stageHeight);
-        if (costume._fSeq !== this._frameSeq) { costume._fSeq = this._frameSeq; costume._fUses = 1; costume._fArea = area; }
-        else { costume._fUses++; costume._fArea += area; }
-        const large = bounds.width * bounds.height > 4000;
-        let parts = WHOLE, mask = state.mask;
-        if (large || (mask & COLOR_EFFECTS) !== 0) {
-            if (costume.cover) {
-                if (large && (mask & SCATTERING_EFFECTS) === 0) parts = this._visibleParts(state, costume);
-                const {color} = costume.cover;
-                if (color && (mask & COLOR_EFFECTS) !== 0) {
-                    tintColor(color, state.fx, mask, this._tint);
-                    mask = (mask & ~COLOR_EFFECTS) | TINT;
-                }
-            } else if (!costume.noCover) {
-                // Only pay the findCover raster/readback cost when THIS costume alone covers multiple
-                // stage-areas in a single frame (so cropping or tinting actually earns back the CPU cost).
-                const stageArea = this.stageWidth * this.stageHeight;
-                if (costume._fArea > stageArea * 3) {
-                    if (costume.type === 'svg' && !costume.photo && costume.sourceSize > MOST_COVER_SVG_LENGTH) {
-                        costume.noCover = true;
-                    } else {
-                        const cheapBitmap = costume.type === 'bitmap' && costume.silhouette && !costume.silhouette._lazyData &&
-                            costume.silhouette._colorData && (costume.pixelWidth * costume.pixelHeight <= 65536);
-                        if (cheapBitmap || this.examined < 1) {
-                            if (!cheapBitmap) this.examined++;
-                            costume.cover = findCover(costume);
-                        }
-                    }
-                }
-            }
-        }
-        state.drawMask = mask;
-        // Pixelate so strong that only a few blocks are left: each is a rectangle of one color.
-        if ((mask & 31) === 8 && costume.width / state.fx[3] <= 3 && costume.height / state.fx[3] <= 3) {
-            state.drawMask = mask &= ~8;
-            this._selectProgram(mask & ALL_FEATURES);
-            this._addBlocks(state, costume.width / state.fx[3], costume.height / state.fx[3]);
-            return;
-        }
-        const features = mask & ALL_FEATURES;
-        this._selectProgram(features);
-        // Counted roughly: only to tell whether many pictures lie on top of each other.
-        this.batchArea += area;
-        const order = this.batchCount;
-        for (let i = 0; i < parts.length; i += 4) this._addPart(state, parts, i);
-        // One texel must stay inside the margin that the opaque parts keep.
-        if (large && costume.cover && this.batchCount > order && state.fx[6] === 1 && (mask & 28) === 0 && this._hides(costume) &&
-            (costume.type === 'bitmap' || Math.max(variant.uw * variant.textureWidth, variant.vh * variant.textureHeight) >= 250)) {
-            this._addSolid(state, (mask & 2) !== 0 ? this._solidParts(state, costume) : costume.cover.solid, order);
-        }
-    }
+    /** Draws every picture that waits in the batch. */
+    flush () { if (this._batch) this._batch.draw(); }
 
-    _hides (costume) {
-        // Solid parts only save work when this costume covers the stage many times over in one frame.
-        if (!this.covered) return false;
-        const {cover} = costume;
-        if (cover.unproven && costume._fArea > this.stageWidth * this.stageHeight * 6 && ++cover.wanted > 24 && this.examined < 1 && this.drawStats.lines < 2000) {
-            this.examined++;
-            proveSolid(costume);
-        }
-        return cover.solid.length > 0;
-    }
-
-    _selectProgram (features) {
-        features &= ALL_FEATURES;
-        if (this.batchCount === this.segmentStart) {
-            if (features !== this.batchFeatures) this.batchFeatures = this._programFor(features);
-            return;
-        }
-        // Every compiled feature is guarded by a warp-uniform flat mask check; never split to drop features.
-        if ((features & ~this.batchFeatures) === 0) return;
-        const next = this.splits < 2 ? features : (this.batchFeatures | features);
-        const wanted = this._programFor(next);
-        if (wanted !== this.batchFeatures) {
-            this._endSegment();
-            this.splits++;
-            this.batchFeatures = wanted;
-        }
-    }
-
-    // Where the pixelate effect in the shader is constant, for `across` by `down` blocks per costume.
-    _addBlocks (state, across, down) {
-        const {variant} = state, part = this._blockPart, block = this._block, clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-        block.uw = block.vh = 0;
-        for (let y = 0; y < down; y++) {
-            for (let x = 0; x < across; x++) {
-                part[0] = x / across; part[1] = y / down;
-                part[2] = Math.min(1, (x + 1) / across); part[3] = Math.min(1, (y + 1) / down);
-                // The shader's clamp to the picture.
-                block.u = clamp(variant.u + ((x + 0.5) / across * variant.uw), variant.u0, variant.u1);
-                block.v = clamp(variant.v + ((y + 0.5) / down * variant.vh), variant.v0, variant.v1);
-                this._addPart(state, part, 0, block);
-            }
-        }
-    }
-
-    _visibleParts (state, costume) {
-        const {cover} = costume, moving = (state.mask & MOVING_EFFECTS) !== 0;
-        if (!moving && state.renderDirection % 90 === 0) return cover.cells;
-        const fisheye = moving ? state.fx[1] : 1, whirl = moving ? state.fx[2] : 0;
-        if (fisheye < 0.05) return WHOLE;
-        if (cover.fisheye !== fisheye || cover.whirl !== whirl) {
-            cover.fisheye = fisheye;
-            cover.whirl = whirl;
-            const b = cover.box;
-            if (!moving) cover.moved = b;
-            else if (whirl === 0 && fisheye <= 1 && b.length === 4 && b[0] <= 0.5 && b[2] >= 0.5 && b[1] <= 0.5 && b[3] >= 0.5) cover.moved = b;
-            else cover.moved = moveBox(b, fisheye, whirl !== 0);
-            cover.grid = cover.gridSolid = null;
-            cover.same = 0;
-        }
-        cover.same++;
-        // Many pieces are worth it only for something large.
-        const large = state.bounds.width * state.bounds.height > this.stageWidth * this.stageHeight / 4;
-        // Nor for an effect that changes with every picture.
-        if (whirl !== 0 || !large || cover.same < 4) return cover.moved;
-        return cover.grid ||= gridCover(cover, cover.moved, fisheye);
-    }
-
-    _solidParts (state, costume) {
-        const {cover} = costume;
-        if (cover.fisheye !== state.fx[1] || cover.whirl !== state.fx[2] || cover.same < 12) return [];
-        return cover.gridSolid ||= gridSolid(cover, cover.moved, cover.fisheye);
-    }
-
-    // Pictures from up to TEXTURE_SLOTS sticky textures go out in one draw.
-    _addPart (state, parts, part, place = state.variant) {
-        const {affine, fx, costume, variant} = state;
-        const tex = variant.texture;
-        const isNearest = !!state.nearest;
-        const filter = isNearest ? this.nearestSampler : this.linearSampler;
-        const slot = this._acquireUnit(tex, filter, isNearest);
-        const mask = state.drawMask, tinted = (mask & TINT) !== 0, tint = this._tint;
-        const d = this.instanceData, at = this.batchCount++ * INSTANCE_STRIDE;
-        d[at] = affine.m0; d[at + 1] = affine.m1; d[at + 2] = affine.m4; d[at + 3] = affine.m5;
-        d[at + 4] = affine.m12; d[at + 5] = affine.m13;
-        d[at + 6] = place.u; d[at + 7] = place.v; d[at + 8] = place.uw; d[at + 9] = place.vh;
-        d[at + 10] = tinted ? tint[0] : fx[0]; d[at + 11] = fx[1]; d[at + 12] = fx[2]; d[at + 13] = fx[3];
-        d[at + 14] = fx[4]; d[at + 15] = tinted ? tint[2] : fx[5]; d[at + 16] = fx[6]; d[at + 17] = mask;
-        d[at + 18] = costume.width; d[at + 19] = costume.height;
-        d[at + 20] = slot; d[at + 21] = tint[1]; d[at + 22] = this.batchCount;
-        d[at + 23] = isNearest && variant.inAtlas && place === variant ? variant.textureWidth : 0;
-        d[at + 24] = parts[part]; d[at + 25] = parts[part + 1]; d[at + 26] = parts[part + 2]; d[at + 27] = parts[part + 3];
-        d[at + 28] = variant.u0; d[at + 29] = variant.v0; d[at + 30] = variant.u1; d[at + 31] = variant.v1;
-        if (this.batchCount === INSTANCE_CAPACITY) {
-            const savedFeatures = this.batchFeatures;
-            this._flushInstances();
-            this.batchFeatures = savedFeatures;
-        }
-    }
-
-    // Remembers the opaque parts of the picture added last.
-    _addSolid (state, parts, order) {
-        const {affine} = state;
-        this._addSolidRaw(affine.m0, affine.m1, affine.m4, affine.m5, affine.m12, affine.m13, parts, order);
-    }
-
-    _addSolidRaw (m0, m1, m4, m5, m12, m13, parts, order) {
-        const d = this.solidData;
-        for (let i = 0; i < parts.length; i += 4) {
-            if (this.solidCount === SOLID_CAPACITY) return;
-            const at = this.solidCount++ * SOLID_STRIDE;
-            d[at] = m0; d[at + 1] = m1; d[at + 2] = m4; d[at + 3] = m5;
-            // Half a step behind the first part of the picture itself.
-            d[at + 4] = m12; d[at + 5] = m13; d[at + 6] = order - 0.5;
-            d[at + 8] = parts[i]; d[at + 9] = parts[i + 1]; d[at + 10] = parts[i + 2]; d[at + 11] = parts[i + 3];
-        }
-    }
-
-    // Ends the run of pictures that share a program and textures. They are drawn by _flushInstances.
-    _endSegment () {
-        const first = this.segmentStart, count = this.batchCount - first;
-        if (!count) return;
-        const segment = this._segmentPool.pop() || {first: 0, count: 0, features: 0, singleUnit: -1};
-        segment.first = first;
-        segment.count = count;
-        segment.features = this.batchFeatures;
-        segment.singleUnit = this._segUnitCount === 1 ? this._segUnit0 : -1;
-        this.segments.push(segment);
-        this._segUnitCount = 0;
-        this._segUnit0 = -1;
-        this.segmentStart = this.batchCount;
-    }
-
-    _flushInstances () {
-        this._endSegment();
-        const count = this.batchCount;
-        if (count === 0) return;
+    // Marks in the depth buffer what the pictures of this batch hide.
+    _drawSolids (data, from, count) {
         const gl = this.gl;
-        // Worth it once the pictures cover the stage a few times.
-        const hiding = this.solidCount > 0 && this.batchArea > this.stageWidth * this.stageHeight * 3;
-        if (hiding) {
-            if (this._glFramebuffer === this.penFramebuffer && !this.penDepth) {
-                this.penDepth = gl.createRenderbuffer();
-                gl.bindRenderbuffer(gl.RENDERBUFFER, this.penDepth);
-                gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, this.penWidth, this.penHeight);
-                gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.penDepth);
-            }
-            gl.enable(gl.DEPTH_TEST);
-            gl.depthFunc(gl.LESS);
-            gl.clear(gl.DEPTH_BUFFER_BIT);
-            gl.colorMask(false, false, false, false);
-            this._useProgram(this.solidProgram);
-            if (this._solidPx !== this._placeX || this._solidPy !== this._placeY || this._solidOx !== this._placeOx || this._solidOy !== this._placeOy) {
-                gl.uniform4f(this.solidPlaceLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
-                this._solidPx = this._placeX; this._solidPy = this._placeY; this._solidOx = this._placeOx; this._solidOy = this._placeOy;
-            }
-            this._bindVertexArray(this.solidVAO);
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.solidBuffer);
-            gl.bufferData(gl.ARRAY_BUFFER, this.solidData, gl.STREAM_DRAW, 0, this.solidCount * SOLID_STRIDE);
-            gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.solidCount);
-            gl.colorMask(true, true, true, true);
-            gl.depthMask(false);
-            this.drawStats.drawCalls++;
+        if (this._glFramebuffer === this.penFramebuffer && !this.penDepth) {
+            this.penDepth = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, this.penDepth);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, this.penWidth, this.penHeight);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this.penDepth);
         }
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
-        // Only what this draw uses: a buffer of full size costs megabytes on every call.
-        gl.bufferData(gl.ARRAY_BUFFER, this.instanceData, gl.STREAM_DRAW, 0, count * INSTANCE_STRIDE);
-        for (const segment of this.segments) {
-            this._drawSegment(segment);
-            this._segmentPool.push(segment);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.colorMask(false, false, false, false);
+        this._useProgram(this.solidProgram);
+        if (this._solidPx !== this._placeX || this._solidPy !== this._placeY || this._solidOx !== this._placeOx || this._solidOy !== this._placeOy) {
+            gl.uniform4f(this.solidPlaceLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
+            this._solidPx = this._placeX; this._solidPy = this._placeY; this._solidOx = this._placeOx; this._solidOy = this._placeOy;
         }
-        if (hiding) {
-            gl.depthMask(true);
-            gl.disable(gl.DEPTH_TEST);
-        } else if (this.batchArea > this.stageWidth * this.stageHeight * 3) this.covered = true;
-        this._flushGen++;
-        this.batchFeatures = 0;
-        this.batchCount = this.segmentStart = this.segments.length = this.solidCount = this.batchArea = 0;
-        this._segUnitCount = 0;
-        this._segUnit0 = -1;
+        this._bindVertexArray(this.solidVAO);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.solidBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, from, count * SOLID_STRIDE);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(false);
+        this.drawStats.drawCalls++;
     }
 
-    _drawSegment ({first, count, features, singleUnit}) {
+    _drawInstances (features, unit, first, count) {
         const gl = this.gl;
-        const chosen = singleUnit >= 0 ? this._programFor(features | SINGLE, features) : features;
-        const entry = this.instancePrograms[chosen];
+        let entry = this.instancePrograms[features];
+        if (!entry || !entry.ready) {
+            this._finishProgram(features, this._startProgram(features));
+            entry = this.instancePrograms[features];
+        }
         this._useProgram(entry.program);
         if (entry.px !== this._placeX || entry.py !== this._placeY || entry.ox !== this._placeOx || entry.oy !== this._placeOy) {
             gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
             entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
         }
-        if ((chosen & SINGLE) !== 0 && entry.skinUnit !== singleUnit) {
-            gl.uniform1i(entry.skinLoc, singleUnit);
-            entry.skinUnit = singleUnit;
+        if ((features & SINGLE) !== 0 && entry.skinUnit !== unit) {
+            gl.uniform1i(entry.skinLoc, unit);
+            entry.skinUnit = unit;
         }
         this._instancesFrom(first);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
         this.drawStats.drawCalls++;
     }
 
-    _drawStamps (v, stampsPtr, first, count) {
-        const q = this.penQuality, costumes = this.costumes.costumes;
-        const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
+    _drawStamps (stampsPtr, first, count) {
+        const q = this.penQuality, halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         const invPenW = 1 / this.penWidth, invPenH = 1 / this.penHeight;
         // The stamp viewport + ortho projection algebraically cancels to a single per-run clip transform.
         this._placeX = (2 * q) * invPenW;
         this._placeY = (-2 * q) * invPenH;
         this._placeOx = ((this.stageWidth * q) * invPenW) - 1;
         this._placeOy = ((this.stageHeight * q) * invPenH) - 1;
-        if (count >= 4 && this.rt) {
-            v = this._ensurePenPack(v, count * 80);
-            if (this._penPackPtr) {
-                const kept = this.rt.rt_pen_prep_stamps(stampsPtr, first, count, halfW, halfH, q, this.hq ? 1 : 0, this._penPackPtr);
-                this._emitPrepared(v, this._penPackPtr, 0, kept, 20, halfW, halfH);
-                this.drawStats.stamps += kept;
-                this._flushInstances();
-                this.penSilDirty = true;
-                return;
-            }
+        for (let at = first, end = first + count; at < end; at += STAMPS_AT_ONCE) {
+            const part = Math.min(STAMPS_AT_ONCE, end - at);
+            this._ensurePenPack(null, part * 80);
+            if (!this._penPackPtr) break;
+            const kept = this.rt.rt_pen_prep_stamps(stampsPtr, at, part, halfW, halfH, q, this.hq ? 1 : 0, this._penPackPtr);
+            // Its image is still decoding: look again next frame.
+            if (this._batch.add(this._penPackPtr, 0, kept, 80)) this.penLost = true;
+            this.drawStats.stamps += kept;
         }
-        const state = this._stampState || (this._stampState = this._newTargetState());
-        const f32 = v.f32;
-        const raw = state.rawEffects, fx = state.fx, affine = state.affine, bounds = state.bounds;
-        const exactHalf = ((halfW * q) | 0) === halfW * q && ((halfH * q) | 0) === halfH * q;
-        let lastGid = -1, lastDir = NaN, lastSize = NaN, lastRot = -1, lastCostume = null;
-        let lastVarGid = -1, lastVarSx = NaN, lastVarSy = NaN, lastVariant = null;
-        let lastE0 = NaN, lastE1 = NaN, lastE2 = NaN, lastE3 = NaN, lastE4 = NaN, lastE5 = NaN, lastE6 = NaN;
-        let lastMask = 0;
-        let lastNearGid = -1, lastNearSx = NaN, lastNearSy = NaN, lastNearDir = NaN, lastNearMask = -1, lastNearest = false;
-        const base0 = (stampsPtr >>> 2) + (first * 16);
-        for (let i = 0, baseF = base0; i < count; i++, baseF += 16) {
-            // Skip fully transparent stamps before any matrix/costume work.
-            const e6 = f32[baseF + 12];
-            if (e6 >= 99.81) continue;
-            const gid = Math.round(f32[baseF]);
-            const costume = gid === lastGid ? lastCostume : costumes[gid];
-            if (!costume) continue;
-            const x = f32[baseF + 1], y = f32[baseF + 2];
-            const dir = f32[baseF + 3], size = f32[baseF + 4], rot = f32[baseF + 5] | 0;
-            let rdir, sx, sy;
-            if (gid === lastGid && dir === lastDir && size === lastSize && rot === lastRot) {
-                rdir = state.renderDirection;
-                sx = state.scaleX;
-                sy = state.scaleY;
-                state.x = x; state.y = y;
-                moveDrawableAffine(affine, x, y, this.hq);
-                aabbFromAffine(affine, bounds);
-            } else {
-                rdir = dir; sx = size; sy = size;
-                if (rot === 2) rdir = 90;
-                else if (rot === 1) { rdir = 90; sx = (dir < 0 ? -1 : 1) * size; }
-                state.x = x; state.y = y; state.direction = dir; state.size = size; state.rotationStyle = rot;
-                state.costume = costume;
-                state.stageHQ = this.hq;
-                state.fbScaleX = q; state.fbScaleY = q;
-                state.renderDirection = rdir;
-                state.scaleX = sx; state.scaleY = sy;
-                state.drawableScaleX = sx * q; state.drawableScaleY = sy * q;
-                computeDrawableAffine(affine, x, y, rdir, sx, sy, costume.width, costume.height, costume.centerX, costume.centerY, this.hq);
-                aabbFromAffine(affine, bounds);
-                lastGid = gid; lastDir = dir; lastSize = size; lastRot = rot; lastCostume = costume;
-            }
-            // Cull offscreen stamps BEFORE convertEffects, variantFor, and useNearest.
-            if (exactHalf && (bounds.right <= -halfW || bounds.left >= halfW || bounds.top <= -halfH || bounds.bottom >= halfH)) continue;
-            const bl = bounds.left < -halfW ? -halfW : bounds.left > halfW ? halfW : bounds.left;
-            const br = bounds.right < -halfW ? -halfW : bounds.right > halfW ? halfW : bounds.right;
-            const bb = bounds.bottom < -halfH ? -halfH : bounds.bottom > halfH ? halfH : bounds.bottom;
-            const bt = bounds.top < -halfH ? -halfH : bounds.top > halfH ? halfH : bounds.top;
-            if (Math.ceil(br * q) <= Math.floor(bl * q) || Math.ceil(bt * q) <= Math.floor(bb * q)) continue;
-            bounds.left = bl; bounds.right = br; bounds.bottom = bb; bounds.top = bt;
-
-            // Resolve costume variant (cached by costume + drawable scale, independent of rotation).
-            const dsx = sx * q, dsy = sy * q;
-            let variant;
-            if (gid === lastVarGid && dsx === lastVarSx && dsy === lastVarSy && lastVariant !== null) {
-                variant = lastVariant;
-                variant.holder.lastUse = this.costumes.time;
-            } else {
-                variant = this.costumes.variantFor(costume, dsx, dsy);
-                if (!variant) {
-                    if (costume.imageLoaded === false) this.penLost = true;
-                    lastVarGid = -1; lastVariant = null;
-                    continue;
-                }
-                lastVarGid = gid; lastVarSx = dsx; lastVarSy = dsy; lastVariant = variant;
-            }
-            state.variant = variant;
-
-            const e0 = f32[baseF + 6], e1 = f32[baseF + 7], e2 = f32[baseF + 8], e3 = f32[baseF + 9], e4 = f32[baseF + 10], e5 = f32[baseF + 11];
-            if (e0 !== lastE0 || e1 !== lastE1 || e2 !== lastE2 || e3 !== lastE3 || e4 !== lastE4 || e5 !== lastE5 || e6 !== lastE6) {
-                raw[0] = lastE0 = e0; raw[1] = lastE1 = e1; raw[2] = lastE2 = e2; raw[3] = lastE3 = e3;
-                raw[4] = lastE4 = e4; raw[5] = lastE5 = e5; raw[6] = lastE6 = e6;
-                lastMask = state.mask = convertEffects(raw, fx);
-            } else {
-                state.mask = lastMask;
-            }
-            if (gid === lastNearGid && dsx === lastNearSx && dsy === lastNearSy && rdir === lastNearDir && lastMask === lastNearMask) {
-                state.nearest = lastNearest;
-            } else {
-                lastNearest = state.nearest = this.costumes.useNearest(costume, dsx, dsy, rdir, lastMask);
-                lastNearGid = gid; lastNearSx = dsx; lastNearSy = dsy; lastNearDir = rdir; lastNearMask = lastMask;
-            }
-            this._addInstance(state);
-            this.drawStats.stamps++;
-        }
-        this._flushInstances();
-        if (count) this.penSilDirty = true;
-    }
-
-    // Hands records `from` to `to` of rt_pen_prep_stamps (20 words each) or rt_sprites_prep (24) to the batch.
-    _emitPrepared (v, ptr, from, to, words, halfW, halfH) {
-        const f32 = v.f32, f64 = v.f64, u32 = v.u32, sprites = words === 24, costumes = this.costumes.costumes, store = this.costumes;
-        const time = store.time, frameSeq = this._frameSeq;
-        const stageArea = this.stageWidth * this.stageHeight;
-        const stageArea3 = stageArea * 3, stageAreaQ = stageArea * 0.25;
-        const nearestS = this.nearestSampler, linearS = this.linearSampler;
-        const unitTex = this.unitTex, unitFilter = this.unitFilter, unitFlush = this.unitFlush, unitLru = this.unitLru;
-        const d = this.instanceData, tint = this._tint;
-        const base0 = (ptr >>> 2) + (from * words);
-        let lastTex = null, lastFilter = null, lastSlot = -1;
-        for (let i = from, o = base0; i < to; i++, o += words) {
-            const gid = u32[o + 14];
-            const costume = costumes[gid];
-            if (!costume) continue;
-            const dsx = sprites ? f64[(o >>> 1) + 10] : f32[o + 16], dsy = sprites ? f64[(o >>> 1) + 11] : f32[o + 17];
-            let variant;
-            if (costume.type === 'bitmap') {
-                variant = costume.bitmapVariant;
-                if (variant) variant.holder.lastUse = time;
-                else variant = store.variantFor(costume, dsx, dsy);
-            } else {
-                const varArr = costume.varArr;
-                const ax = dsx < 0 ? -dsx : dsx, ay = dsy < 0 ? -dsy : dsy;
-                const maxS = ax > ay ? ax : ay;
-                const maxLevel = costume.maxLevel;
-                let lvl = -1;
-                if (maxS <= 100) {
-                    if (maxS > 50) lvl = maxLevel < 8 ? maxLevel : 8;
-                    else if (maxS > 25) lvl = maxLevel < 7 ? maxLevel : 7;
-                    else if (maxS > 12.5) lvl = maxLevel < 6 ? maxLevel : 6;
-                    else if (maxS > 6.25) lvl = maxLevel < 5 ? maxLevel : 5;
-                } else if (maxS <= 400) {
-                    lvl = maxS <= 200 ? 9 : 10;
-                    if (lvl > maxLevel) lvl = maxLevel;
-                }
-                variant = (lvl >= 0 && varArr) ? varArr[lvl] : null;
-                if (variant) {
-                    variant.holder.lastUse = time;
-                } else {
-                    variant = store.variantFor(costume, dsx, dsy);
-                }
-            }
-            if (!variant) {
-                // Its image is still decoding: look again next frame.
-                if (costume.imageLoaded === false) { if (sprites) this.stale = true; else this.penLost = true; }
-                continue;
-            }
-            const flags = u32[o + 15];
-            const mask = (flags >>> 4) & 127;
-            const area = f32[o + 18];
-            const isNearest = costume.type === 'bitmap' || ((flags & 5) === 5 && (mask & 30) === 0);
-            if (costume._fSeq !== frameSeq) { costume._fSeq = frameSeq; costume._fUses = 1; costume._fArea = area; }
-            else { costume._fUses++; costume._fArea += area; }
-
-            // Only fall back to _addInstance for extreme pixelate blocks or initial one-time findCover.
-            const cover = costume.cover;
-            const large = (flags & 2) !== 0;
-            const needInitCover = !cover && !costume.noCover && (large || (mask & COLOR_EFFECTS) !== 0) &&
-                costume._fArea > stageArea3;
-            const extremePix = (mask & 31) === 8 && costume.width / f32[o + 9] <= 3 && costume.height / f32[o + 9] <= 3;
-            if (needInitCover || extremePix) {
-                const state = this._stampState || (this._stampState = this._newTargetState());
-                const a = state.affine, b = state.bounds, fx = state.fx;
-                a.m0 = f32[o]; a.m1 = f32[o + 1]; a.m4 = f32[o + 2]; a.m5 = f32[o + 3];
-                a.m12 = f32[o + 4]; a.m13 = f32[o + 5]; a.invDirty = true;
-                aabbFromAffine(a, b);
-                b.left = b.left < -halfW ? -halfW : b.left > halfW ? halfW : b.left;
-                b.right = b.right < -halfW ? -halfW : b.right > halfW ? halfW : b.right;
-                b.bottom = b.bottom < -halfH ? -halfH : b.bottom > halfH ? halfH : b.bottom;
-                b.top = b.top < -halfH ? -halfH : b.top > halfH ? halfH : b.top;
-                fx[0] = f32[o + 6]; fx[1] = f32[o + 7]; fx[2] = f32[o + 8]; fx[3] = f32[o + 9];
-                fx[4] = f32[o + 10]; fx[5] = f32[o + 11]; fx[6] = f32[o + 12];
-                state.costume = costume;
-                state.variant = variant;
-                state.mask = mask;
-                state.nearest = isNearest;
-                state.renderDirection = f32[o + 19];
-                costume._fUses--; costume._fArea -= area;
-                this._addInstance(state);
-                lastTex = null;
-                continue;
-            }
-
-            let parts = WHOLE;
-            let drawMask = mask;
-            let fx0 = f32[o + 6], fx5 = f32[o + 11], tintG = 0;
-            const fx1 = f32[o + 7], fx2 = f32[o + 8], fx3 = f32[o + 9], fx4 = f32[o + 10], fx6 = f32[o + 12];
-            if (cover) {
-                if (large && (mask & SCATTERING_EFFECTS) === 0) {
-                    const moving = (mask & MOVING_EFFECTS) !== 0;
-                    if (!moving && (flags & 1) !== 0) {
-                        parts = cover.cells;
-                    } else {
-                        const fe = moving ? fx1 : 1, wh = moving ? fx2 : 0;
-                        if (fe < 0.05) {
-                            parts = WHOLE;
-                        } else {
-                            if (cover.fisheye !== fe || cover.whirl !== wh) {
-                                cover.fisheye = fe;
-                                cover.whirl = wh;
-                                const b = cover.box;
-                                if (!moving) cover.moved = b;
-                                else if (wh === 0 && fe <= 1 && b.length === 4 && b[0] <= 0.5 && b[2] >= 0.5 && b[1] <= 0.5 && b[3] >= 0.5) cover.moved = b;
-                                else cover.moved = moveBox(b, fe, wh !== 0);
-                                cover.grid = cover.gridSolid = null;
-                                cover.same = 0;
-                            }
-                            cover.same++;
-                            parts = (wh !== 0 || area <= stageAreaQ || cover.same < 4) ? cover.moved : (cover.grid ||= gridCover(cover, cover.moved, fe));
-                        }
-                    }
-                }
-                if (cover.color && (mask & COLOR_EFFECTS) !== 0) {
-                    const tfx = this._fx;
-                    tfx[0] = fx0; tfx[5] = fx5;
-                    tintColor(cover.color, tfx, mask, tint);
-                    fx0 = tint[0]; tintG = tint[1]; fx5 = tint[2];
-                    drawMask = (mask & ~COLOR_EFFECTS) | TINT;
-                }
-            }
-
-            const nParts = parts.length;
-            if (this.batchCount + (nParts >>> 2) > INSTANCE_CAPACITY) {
-                this._flushInstances();
-                lastTex = null;
-            }
-            const features = drawMask & ALL_FEATURES;
-            if (this.batchCount === this.segmentStart ? (features !== this.batchFeatures) : ((features & ~this.batchFeatures) !== 0)) {
-                this._selectProgram(features);
-                lastTex = null;
-            }
-            this.batchArea += area;
-            const tex = variant.texture;
-            const filter = isNearest ? nearestS : linearS;
-            let slot;
-            if (tex === lastTex && filter === lastFilter) {
-                slot = lastSlot;
-            } else {
-                slot = isNearest ? tex._uN : tex._uL;
-                if (slot >= 0 && unitTex[slot] === tex && unitFilter[slot] === filter) {
-                    unitFlush[slot] = this._flushGen;
-                    unitLru[slot] = ++this._unitTick;
-                    if (this._segUnitCount === 0) { this._segUnitCount = 1; this._segUnit0 = slot; }
-                    else if (this._segUnitCount === 1 && this._segUnit0 !== slot) this._segUnitCount = 2;
-                } else {
-                    slot = this._acquireUnit(tex, filter, isNearest);
-                }
-                lastTex = tex; lastFilter = filter; lastSlot = slot;
-            }
-            const m0 = f32[o], m1 = f32[o + 1], m4 = f32[o + 2], m5 = f32[o + 3], m12 = f32[o + 4], m13 = f32[o + 5];
-            const order = this.batchCount;
-            const vu = variant.u, vv = variant.v, vuw = variant.uw, vvh = variant.vh;
-            const vu0 = variant.u0, vv0 = variant.v0, vu1 = variant.u1, vv1 = variant.v1;
-            const cw = costume.width, ch = costume.height, page = isNearest && variant.inAtlas ? variant.textureWidth : 0;
-            for (let p = 0; p < nParts; p += 4) {
-                const at = this.batchCount++ * INSTANCE_STRIDE;
-                d[at] = m0; d[at + 1] = m1; d[at + 2] = m4; d[at + 3] = m5;
-                d[at + 4] = m12; d[at + 5] = m13;
-                d[at + 6] = vu; d[at + 7] = vv; d[at + 8] = vuw; d[at + 9] = vvh;
-                d[at + 10] = fx0; d[at + 11] = fx1; d[at + 12] = fx2; d[at + 13] = fx3;
-                d[at + 14] = fx4; d[at + 15] = fx5; d[at + 16] = fx6; d[at + 17] = drawMask;
-                d[at + 18] = cw; d[at + 19] = ch;
-                d[at + 20] = slot; d[at + 21] = tintG; d[at + 22] = this.batchCount; d[at + 23] = page;
-                d[at + 24] = parts[p]; d[at + 25] = parts[p + 1]; d[at + 26] = parts[p + 2]; d[at + 27] = parts[p + 3];
-                d[at + 28] = vu0; d[at + 29] = vv0; d[at + 30] = vu1; d[at + 31] = vv1;
-            }
-            if (large && cover && this.batchCount > order && fx6 === 1 && (drawMask & 28) === 0 && this._hides(costume) &&
-                (costume.type === 'bitmap' || Math.max(vuw * variant.textureWidth, vvh * variant.textureHeight) >= 250)) {
-                let sp;
-                if ((drawMask & 2) !== 0) {
-                    sp = (cover.fisheye !== fx1 || cover.whirl !== fx2 || cover.same < 12) ? null : (cover.gridSolid ||= gridSolid(cover, cover.moved, cover.fisheye));
-                } else {
-                    sp = cover.solid;
-                }
-                if (sp && sp.length) this._addSolidRaw(m0, m1, m4, m5, m12, m13, sp, order);
-            }
-        }
+        this.flush();
+        this.penSilDirty = true;
     }
 
     _drawQuad (texture, width, height, centerX, centerY, x, y, scaleX, scaleY, nearest = true) {
@@ -2131,9 +1551,8 @@ class Renderer {
         // the dirty marks, so the scripts run on as if the frame had been drawn; stale stays set for
         // the first frame after the restore.
         if (this._lost) return true;
-        this._frameSeq++;
-        this.splits = this.examined = 0;
         this.costumes.nextPass();
+        if (this._batch) this._batch.frame(this.costumes.time);
         this.drawStats.drawCalls = 0;
         this.drawStats.stamps = 0;
         this.drawStats.lines = 0;
@@ -2180,14 +1599,14 @@ class Renderer {
         this._placeY = placeY;
         this._placeOx = 0;
         this._placeOy = 0;
-        if (first < stage) this._emitPrepared(v, records, first, stage, 24, halfW, halfH);
+        if (first < stage && this._batch.add(records, first, stage, 96)) this.stale = true;
         // While the pen layer is empty or hidden there is nothing to draw for it.
         if (first < stage || !covered) {
             if (this.video) this.video.draw(fbScaleX, fbScaleY);
             if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
         }
-        this._emitPrepared(v, records, Math.max(first, stage), count, 24, halfW, halfH);
-        this._flushInstances();
+        if (this._batch && this._batch.add(records, Math.max(first, stage), count, 96)) this.stale = true;
+        this.flush();
         this._drawBubbles(v, targetPtrs, fbScaleX, fbScaleY);
         this.drawStats.totalDrawCalls += this.drawStats.drawCalls;
         this.drawStats.totalStamps += this.drawStats.stamps;
@@ -2196,27 +1615,9 @@ class Renderer {
     }
 
     _drawPenLayer (fbScaleX, fbScaleY) {
-        // Batch the pen layer directly into instanceData so backdrop + pen + sprites share one draw call
-        // and no separate SPRITE_VERT/SPRITE_FRAG program needs to be compiled just for the pen layer.
-        this._selectProgram(0);
-        const tex = this.penTexture;
-        const isNearest = fbScaleX >= 1 && fbScaleY >= 1;
-        const filter = isNearest ? this.nearestSampler : this.linearSampler;
-        const slot = this._acquireUnit(tex, filter, isNearest);
-        const d = this.instanceData, at = this.batchCount++ * INSTANCE_STRIDE;
-        const w = this.stageWidth, h = this.stageHeight;
+        // Together with the backdrop and the sprites, in one draw where possible.
         const hu = 0.5 / this.penWidth, hv = 0.5 / this.penHeight;
-        d[at] = -w; d[at + 1] = 0; d[at + 2] = 0; d[at + 3] = -h;
-        d[at + 4] = 0; d[at + 5] = 0;
-        d[at + 6] = 0; d[at + 7] = 0; d[at + 8] = 1; d[at + 9] = 1;
-        d[at + 10] = 0; d[at + 11] = 1; d[at + 12] = 0; d[at + 13] = 0;
-        d[at + 14] = 1; d[at + 15] = 0; d[at + 16] = 1; d[at + 17] = 0;
-        d[at + 18] = w; d[at + 19] = h;
-        d[at + 20] = slot; d[at + 21] = 0; d[at + 22] = this.batchCount; d[at + 23] = 0;
-        d[at + 24] = 0; d[at + 25] = 0; d[at + 26] = 1; d[at + 27] = 1;
-        d[at + 28] = hu; d[at + 29] = hv; d[at + 30] = 1 - hu; d[at + 31] = 1 - hv;
-        this.batchArea += w * h;
-        if (this.batchCount === INSTANCE_CAPACITY) this._flushInstances();
+        this._batch.addLayer(this.stageWidth, this.stageHeight, hu, hv, fbScaleX >= 1 && fbScaleY >= 1);
     }
 
     _drawBubbles (v, targetPtrs, fbScaleX, fbScaleY) {
@@ -2343,7 +1744,7 @@ class Renderer {
         state.costume = costume;
         if (!costume) return state;
         state.stageHQ = this.hq;
-        this._prepareCostumeState(state, costume, 1, 1, false);
+        this._prepareCostumeState(state, costume, 1, 1);
         state.nearestCPU = this.costumes.useNearest(costume, state.size, state.size, state.renderDirection, state.mask);
         state.snapped.copy(state.bounds).snapToInt();
         state.settled = false;
@@ -2701,6 +2102,7 @@ class Renderer {
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
+        this._batch = new Batch(this, rt);
     }
 
     // What the last frame looked like.
@@ -2781,26 +2183,12 @@ class Renderer {
         this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
         this._emptyVAO = this.nearestSampler = this.linearSampler = this._dummyTex = null;
         this._depthAttachment = null;
-        this.unitTex.fill(null);
         this.unitFilter.fill(null);
-        this.unitFlush.fill(0);
-        this.unitLru.fill(0);
-        this._flushGen = 1;
-        this._unitTick = 1;
-        this._segUnitCount = 0;
-        this._segUnit0 = -1;
         this._spareSampler = null;
-        this.segments.length = 0;
-        this._segmentPool.length = 0;
-        this.segmentStart = 0;
         this.pointedAt = -1;
-        this.solidCount = 0;
-        this.batchCount = 0;
-        this.batchArea = 0;
-        this.batchFeatures = 0;
-        this.splits = this.examined = 0;
         this._programs.clear();
         this._quadUniforms.clear();
+        if (this._batch) this._batch.forgetGL();
         this.instancePrograms = [];
         this.texelBits = 0;
         this._askTexelBits = null;
@@ -2812,9 +2200,6 @@ class Renderer {
         this._glViewportH = -1;
         this._glActiveTexture = 0;
         this._clearR = this._clearG = this._clearB = this._clearA = NaN;
-        this._lastBatchTex = null;
-        this._lastBatchFilter = null;
-        this._lastBatchSlot = -1;
         this._solidPx = this._solidPy = this._solidOx = this._solidOy = NaN;
         this._calm = null;
         this._clearQuery = null;
@@ -2826,7 +2211,6 @@ class Renderer {
         this._penSettled = false;
         this.penWaiting = false;
         this._forgetSeen();
-        this._stampState = null;
         this._queryStates.clear();
         this._scene.layers.length = 0;
         this._scene.same = false;
