@@ -790,8 +790,7 @@ export class HostRuntime {
         if (this.waits.length || this.unsays.length) this._keepPromises();
         this.syncClones();
         // Edge-activated hats are evaluated before every execution pass.
-        if (this.scriptsByHat.has('touching')) this.startHats('touching', null, null, true);
-        if (this.scriptsByHat.has('greater')) this.startHats('greater', null, null, true);
+        if (this.scriptsByHat.has('touching') || this.scriptsByHat.has('greater')) this.scheduler.startEdgeHats();
         // What changed before the scripts run, such as effects cleared by the green flag, is drawn but
         // does not end their first pass.
         if (this.needsDraw()) {
