@@ -141,6 +141,7 @@ function analyzeProfile(profile, maps, frames) {
   const describe = frame => {
     const raw = frame.functionName || '(anonymous)';
     const name = cleanWasmName(raw);
+    if (name === 'run' && /replay-page/.test(frame.url)) return {category:'harness', name:'Replay.run'};
     const generated = sanitizer.generatedKind(raw);
     if (generated) return { category: 'generated', name: generated.label, generated };
     if (/^rt_/.test(name)) return { category: 'runtime', name };
@@ -171,7 +172,7 @@ function analyzeProfile(profile, maps, frames) {
       const frame = nodes.get(q)?.callFrame;
       if (!frame) continue;
       const d = describe(frame);
-      if (d.category === 'ignore' || d.category === 'harness') continue;
+      if (d.category === 'ignore') continue;
       const label = `${d.name} [${d.category}]`;
       if (parts[parts.length - 1] !== label) parts.push(label);
       if (d.category === 'generated' && parts.length > 1) break;
@@ -189,6 +190,10 @@ function analyzeProfile(profile, maps, frames) {
     total += ms;
     categories[d.category] = (categories[d.category] ?? 0) + ms;
     functions[d.name] = (functions[d.name] ?? 0) + ms;
+    if (d.category !== 'browser' && d.category !== 'wasm-other') {
+      const key = d.category + ' | ' + d.name;
+      paths[key] = (paths[key] || 0) + ms;
+    }
     const owner = ownerOf(id);
     if (owner) {
       owners[owner] = (owners[owner] ?? 0) + ms;
@@ -207,10 +212,10 @@ function analyzeProfile(profile, maps, frames) {
     frames,
     sampledMs: round(sampled),
     categories: Object.fromEntries(Object.entries(categories).sort((a, b) => b[1] - a[1]).map(([k, v]) => [k, round(v)])),
-    functions: top(functions),
+    functions: top(functions, 10000),
     owners: top(owners),
     ownersByCategory: top(ownersByCategory, 40),
-    paths: top(paths, 20),
+    paths: top(paths, 10000),
   };
 }
 
@@ -221,7 +226,7 @@ const withTimeout = (promise, ms, label) => new Promise((resolve, reject) => {
 
 async function startProfiler(cdp) {
   await cdp.send('Profiler.enable');
-  await cdp.send('Profiler.setSamplingInterval', { interval: 1000 });
+  await cdp.send('Profiler.setSamplingInterval', { interval: 100 });
   await cdp.send('Profiler.start');
 }
 async function stopProfiler(cdp) {
@@ -272,6 +277,10 @@ async function profileOne(entry, recording, corpusId, opt) {
   page.on('pageerror', e => errors.push(String(e).slice(0, 500)));
   const result = { id: String(entry.id), errors };
   try {
+    let release;
+    const gate = new Promise(resolve => release = resolve);
+    await page.exposeFunction('holdProfile', () => gate);
+    if (opt.count) await page.addInitScript(() => { window.importCounts = {}; });
     await page.goto(`http://127.0.0.1:${server.address().port}/${pagePath('bw')}`);
     await page.addScriptTag({ url: `http://127.0.0.1:${server.address().port}/tools/conform/replay-page.js` });
     await page.evaluate(() => {
@@ -348,6 +357,7 @@ async function profileOne(entry, recording, corpusId, opt) {
       const began = await waitForFrame(steadyStart);
       if (began >= 0) {
         await startProfiler(cdp);
+        release();
         await waitForFrame(steadyEnd);
         if (steadyTrailingMs > 0) await new Promise(resolve => setTimeout(resolve, steadyTrailingMs));
         steadyProfile = await stopProfiler(cdp);
@@ -366,6 +376,7 @@ async function profileOne(entry, recording, corpusId, opt) {
         if (partial) steadyProfile = partial;
       }
     }
+    result.counts = await page.evaluate(() => window.importCounts);
     result.pixelStats = await withTimeout(page.evaluate(() => window.__fwPixelStats), 3_000, 'pixel statistics').catch(() => null);
     console.error(`${entry.id}: replay finished ${run.frames ?? 0}/${total} frames${runError ? ` (${runError})` : ''}`);
 
@@ -423,6 +434,9 @@ async function main() {
     console.error(`${entry.id}: profiling`);
     out.projects[String(entry.id)] = await profileOne(entry, recording, corpusId, opt);
     const p = out.projects[String(entry.id)];
+    process.env.NO_INLINE = '1';
+    p.noInline = (await profileOne(entry, recording, corpusId, opt)).windows?.steady;
+    delete process.env.NO_INLINE;
     console.error(`${entry.id}: run frames ${p.run?.frames}/${p.run?.recorded} script ${p.run?.scriptMs}ms; steady ${p.windows?.steady?.sampledMs ?? '-'}ms`);
     const partial = opt.out ?? 'out/profile-replay.json';
     mkdirSync(dirname(resolve(partial)), { recursive: true });

@@ -1,0 +1,34 @@
+name: prof
+on: { push: { branches: [bench/generated-profile] } }
+permissions: { contents: read, actions: read }
+jobs:
+  prof:
+    runs-on: ubuntu-24.04
+    strategy: { fail-fast: false, matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15] } }
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+        with: { symbols: "true" }
+      - working-directory: engine
+        run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
+      - run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - working-directory: engine
+        env: { PART: "${{ matrix.part }}" }
+        run: |
+          . ../prof.env
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" all.json --ids "$IDS" --part 0/1 > ids.txt
+          mkdir -p out
+          for id in $(awk -v p="$PART" 'NR % 16 == p' ids.txt); do
+            node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" || continue
+            timeout 150 node tools/conform/profile-replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --corpus-root replay --early-end 20 --steady-start 50 --steady-end 1000000 --out "out/profile-$id.json" 2>&1 | tail -3 || echo "$id failed"
+            rm -rf "corpus/replay/$id"
+          done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "prof-${{ matrix.part }}", path: engine/out/*.json, if-no-files-found: ignore, retention-days: 7 }

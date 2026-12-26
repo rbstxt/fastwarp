@@ -612,6 +612,10 @@
       while (frame < total && realNow() - start < budgetMs) {
         ctx.frame = frame;
         console.log(`[REPLAY] frame ${frame} ${scriptMs} ${drawMs} ${drifted}`);
+        if (frame === 50) {
+          await window.holdProfile();
+          if (window.importCounts) window.importCounts = {};
+        }
         this.setTime(EPOCH + frame * ctx.interval);
         if (kind === 'tw') {
           ctx.runtime.currentMSecs = Date.now();
