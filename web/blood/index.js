@@ -293,7 +293,26 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             do left = costumes.prepareNext(false); while (left && deadline?.timeRemaining?.() > 5);
             if (left) idle(examine);
         };
-        idle(more);
+        idle(() => {
+            firstLook(next).catch(error => console.warn('[FastWarp] The first picture was not prepared', error));
+            more();
+        });
+    }
+
+    // Draws the scene as it was saved on the canvas that is still hidden. The first picture is the slow
+    // one: drawings become textures, the canvas gets its size and the driver prepares its pipelines.
+    // Most of that would otherwise happen between the green flag and the first frame. Not in the editor,
+    // where every edit makes a new `next`.
+    async function firstLook(next) {
+        const {twin} = next;
+        const waiting = () => !next.disposed && !session && !contextLost && !flagPreparing && !inEditor();
+        if (!waiting()) return;
+        if (size) renderer.resize(size[0], size[1]);
+        await renderer.missingImages(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
+        if (!waiting()) return;
+        renderer.stale = true;
+        renderer.drawFrame(twin.memory, twin.cmdPtr, twin.targetPointersBackToFront());
+        perfMark('blood-first-look');
     }
 
     // Counts greenFlag calls that are waiting for a compile, opening costumes or attaching. The
