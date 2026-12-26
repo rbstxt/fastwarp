@@ -5303,6 +5303,15 @@ pub fn rt_metrics(count: u32) -> u32 {
     }
 }
 
+// 線を引く太さ。高画質ペンと制限なしでは太さが0やNaNになれて、scratch-render はそれを1として引く
+// (`diameter || 1`)。持っている太さは0のまま(太さを変えるブロックが足す元になる)。
+@overflow(wrap)
+@inline(always)
+priv fn drawn_pen_size(t: u64) -> f64 needs { std.Unsafe, Heap } {
+    let size: f64 = rdf64(t + 128u64)
+    if size > 0.0 { size } else { 1.0 }
+}
+
 // emit_pen_line の40バイト。走の番号づけは呼ぶ側が決める。
 @overflow(wrap)
 @inline(always)
@@ -5399,7 +5408,7 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
     }
     let idx: u32 = rd32(CMD + 4u64)
     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
-    pen_line_words(t, q, x0in, y0in, x1in, y1in, rdf64(t + 128u64))
+    pen_line_words(t, q, x0in, y0in, x1in, y1in, drawn_pen_size(t))
     wr32(CMD + 4u64, idx + 1u32)
     wr32(CMD_SEEN, 1u32)
     cmd_add_run(0u32, idx)
@@ -6034,7 +6043,7 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
                     let ox: f64 = rdf64(t)
                     let oy: f64 = rdf64(t + 8u64)
                     let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
-                    let diameter: f64 = rdf64(t + 128u64)
+                    let diameter: f64 = drawn_pen_size(t)
                     let offset: f64 = if diameter == 1.0 || diameter == 3.0 { 0.5 } else { 0.0 }
                     pen_line_pair_words(t, q, ox, oy, x1, y1, x2, y2, diameter, offset)
                     wrf64(t, x2)

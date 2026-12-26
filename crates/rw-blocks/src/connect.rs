@@ -260,12 +260,7 @@ pub(crate) fn find(
                     .next
                     .as_deref()
                     .and_then(|id| workspace.blocks.get(id));
-                if statement_insert_allowed(
-                    shape,
-                    definitions,
-                    first_statement_empty,
-                    occupant,
-                ) {
+                if statement_insert_allowed(shape, definitions, first_statement_empty, occupant) {
                     consider(Dock::At(socket, true), target_next, local);
                 }
             }
@@ -291,12 +286,7 @@ pub(crate) fn find(
                     .get(name)
                     .and_then(|input| input.visible())
                     .and_then(|id| workspace.blocks.get(id));
-                if statement_insert_allowed(
-                    shape,
-                    definitions,
-                    first_statement_empty,
-                    occupant,
-                ) {
+                if statement_insert_allowed(shape, definitions, first_statement_empty, occupant) {
                     consider(
                         Dock::At(port.socket.clone(), true),
                         target.at + port.at.to_vec2(),
@@ -578,10 +568,7 @@ pub(crate) fn bump_neighbours(
                 continue;
             }
             if let Some(within) = within
-                && !block
-                    .bounds
-                    .expand(SNAP_RADIUS + 4.0)
-                    .intersects(within)
+                && !block.bounds.expand(SNAP_RADIUS + 4.0).intersects(within)
             {
                 continue;
             }
@@ -1220,7 +1207,9 @@ mod tests {
         );
         assert_eq!(branch.roots, ["branch"]);
         assert_eq!(
-            branch.blocks["branch"].inputs["SUBSTACK2"].active.as_deref(),
+            branch.blocks["branch"].inputs["SUBSTACK2"]
+                .active
+                .as_deref(),
             Some("move")
         );
         assert_eq!(
