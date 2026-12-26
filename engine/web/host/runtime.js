@@ -89,6 +89,7 @@ export class HostRuntime {
         this._ioFencing = this.fencing ? 1 : 0;
         this._ioMiscLimits = this.miscLimits ? 1 : 0;
         this._ioListLimit = 0;
+        this._ioHQ = this.config.hq ? 1 : 0;
         this._ioChance = 0;
         this._ioTurbo = this.turboMode ? 1 : 0;
         this.initializeIO();
@@ -270,7 +271,7 @@ export class HostRuntime {
 
     updateFrameIO () {
         const fencing = this.fencing ? 1 : 0, miscLimits = this.miscLimits ? 1 : 0, turbo = this.turboMode ? 1 : 0;
-        const listLimit = this.listLimit ? 200000 : 0xffffffff;
+        const hq = this.config.hq ? 1 : 0, listLimit = this.listLimit ? 200000 : 0xffffffff;
         const chance = plainRandom() && (this.env.random === pageRandom || this.env.random === Math.random) ? 1 : 0;
         if (chance !== this._ioChance) {
             this._ioChance = chance;
@@ -282,16 +283,18 @@ export class HostRuntime {
             this._ioMaxClones = maxClones;
             this.scheduler.i32[this.scheduler.s + S_MAX_CLONES] = maxClones;
         }
-        if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && listLimit === this._ioListLimit) return;
+        if (fencing === this._ioFencing && miscLimits === this._ioMiscLimits && turbo === this._ioTurbo && hq === this._ioHQ && listLimit === this._ioListLimit) return;
         const listLimitChanged = listLimit !== this._ioListLimit;
         this._ioFencing = fencing;
         this._ioMiscLimits = miscLimits;
         this._ioTurbo = turbo;
+        this._ioHQ = hq;
         this._ioListLimit = listLimit;
         this.values.refresh();
         const i32 = this.values.i32, io = this.ioPtr >>> 2;
         i32[io + 12] = fencing;
         i32[io + 13] = miscLimits;
+        i32[io + 14] = hq; // pens thinner than 1
         i32[io + 15] = turbo;
         i32[io + 26] = listLimit;
         if (listLimitChanged && listLimit !== 0xffffffff) this.clampListCaps(listLimit);
