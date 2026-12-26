@@ -128,10 +128,14 @@ if(info.records){
  if(flags&16){
  const L=get(h),V=get(h+56),v=runtime.values.readValue(V)
  const xs=runtime.values.listItems(L,0,get(L+4))
- console.log('STAMP',id,get(d+28),addr[V]||0,addr[L]||0,+Number.isFinite(v),+(typeof v==='string'),xs.length,xs.filter(x=>typeof x==='string'&&x!=='').length,get(h+60))
+ console.log('STAMP',id,get(d+28),addr[V]||0,addr[L]||0,+Number.isFinite(v),+(typeof v==='string'),xs.length,xs.filter(x=>typeof x==='string'&&x!=='').length,get(h+60),+Number.isFinite(Number(v)),xs.filter(x=>typeof x==='string'&&x!==''&&Number.isFinite(Number(x))).length)
  }
 }
-console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
+let total=0
+ const bank=get(d+56)
+ if(bank)for(let k=1;k<16;k++){const slot=get(bank+k*4);if(slot)total+=get(slot+24)}
+ console.log('HITS',id,get(d+28),get(d+24),total,get(d+24)+total)
+ console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
  }
 }
 }
