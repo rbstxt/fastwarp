@@ -132,6 +132,9 @@ export class Player {
         this.runtime.monitors = this.monitors;
         this.monitors.install(this.info.monitors || []);
         this.runtime.onAsk = question => this.showAsk(question);
+        // As TurboWarp's renderer prepares its skins on load: put the first pictures on the GPU
+        // before the first frame asks for them.
+        if (this.renderer.costumes && this.renderer.costumes.prepare) this.renderer.costumes.prepare();
         if (this.headless) return;
         this.fitStage();
         this.setInterpolation(!!config.interpolation);
@@ -182,7 +185,10 @@ export class Player {
                 await new Promise(resolve => idle(resolve, calm ? undefined : {timeout: 50}));
                 await costumes.openSome(calm ? 1 : 16);
             }
-            if (this.runtime === runtime) await costumes.openAll();
+            if (this.runtime === runtime) {
+                await costumes.openAll();
+                if (this.runtime === runtime && costumes.prepare) costumes.prepare();
+            }
         })();
         this.picturesReady = needed ? script : null;
         if (needed) script.then(() => { if (this.runtime === runtime) this.picturesReady = null; });

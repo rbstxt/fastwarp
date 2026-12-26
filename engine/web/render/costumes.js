@@ -15,6 +15,14 @@ const PAD = 0;
 // raycaster strips (e.g. 40x1076) don't fragment into dozens of standalone WebGL textures.
 const SHARED_SIZE = 512;
 const SHARED_MAX_AREA = 262144;
+// Texels of a variant kept whole instead of measuring its cover first, of a small bitmap, and of the
+// worn drawings made before the first frame. Drawings with more text than this are not measured for
+// cover inside a frame (as batch.js) and are not made ahead of their first use.
+const WHOLE_VARIANT = 4 << 20;
+const MEASURE_SVG_LENGTH = 65536;
+const SMALL_BITMAP = 65536;
+const PREPARE_SVG_COSTUME = 1 << 20;
+const PREPARE_SVG_PIXELS = 4 << 20;
 // Video memory for costume images. Movies can need gigabytes in total but little at a time, so
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
@@ -568,6 +576,18 @@ export class CostumeStore {
         return costume;
     }
 
+    _atlasCanvas () {
+        if (!this.atlasCanvas) {
+            this.atlasCanvas = document.createElement('canvas');
+            this.atlasCanvas.width = SHARED_SIZE;
+            this.atlasCanvas.height = SHARED_SIZE;
+            // Kept off the GPU: there every kind of drawing first needs a pipeline of its own, which
+            // can take a hundred milliseconds for a picture of 30 pixels.
+            this.atlasCtx = this.atlasCanvas.getContext('2d', {willReadFrequently: true});
+        }
+        return this.atlasCanvas;
+    }
+
     // Draws the whole costume, or only the texels of `region`. The canvas is shared: use the picture
     // before the next call.
     _rasterizeSvgMIP (costume, mipScale, region = null, forAtlas = false) {
@@ -576,15 +596,7 @@ export class CostumeStore {
         if (w <= 0 || h <= 0 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
         let canvas, context;
         if (forAtlas && w <= SHARED_SIZE && h <= SHARED_SIZE) {
-            if (!this.atlasCanvas) {
-                this.atlasCanvas = document.createElement('canvas');
-                this.atlasCanvas.width = SHARED_SIZE;
-                this.atlasCanvas.height = SHARED_SIZE;
-                // Kept off the GPU: there every kind of drawing first needs a pipeline of its own, which
-                // can take a hundred milliseconds for a picture of 30 pixels.
-                this.atlasCtx = this.atlasCanvas.getContext('2d', {willReadFrequently: true});
-            }
-            canvas = this.atlasCanvas;
+            canvas = this._atlasCanvas();
             context = this.atlasCtx;
             context.setTransform(1, 0, 0, 1, 0, 0);
             context.clearRect(0, 0, w, h);
@@ -604,9 +616,15 @@ export class CostumeStore {
     _visibleRegion (costume, mipScale) {
         const width = Math.floor(costume.width * mipScale), height = Math.floor(costume.height * mipScale);
         if (width * height < 200000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return null;
-        // Finding the part that shows draws the drawing a second time. While there is room, a texture
-        // of at most a megapixel is cheaper to keep whole than to measure first.
-        if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
+        // Finding the part that shows draws the drawing a second time, on the CPU canvas, where a
+        // photograph or a long vector drawing costs far more than the texture it saves. While there
+        // is room, a texture of at most a megapixel, or of a few megapixels for a short drawing, is
+        // cheaper to keep whole than to measure first. A huge mostly-empty drawing is still cropped.
+        if (!costume.cover) {
+            const pixels = width * height, room = this.bytes < TEXTURE_BUDGET / 2;
+            if (pixels <= 1048576 && room) return null;
+            if (pixels <= WHOLE_VARIANT && room && costume.sourceSize > MEASURE_SVG_LENGTH) return null;
+        }
         const {box} = costume.cover || this._cover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
@@ -635,6 +653,26 @@ export class CostumeStore {
             return true;
         }
         return false;
+    }
+
+    // Makes the first pictures ready before they are asked for, as TurboWarp's renderer does when a
+    // project loads: the shared rasterizing canvas is made, and the pictures worn at the start and
+    // the small bitmaps are put on the GPU while there is room. A drawing too large or long to make
+    // cheaply waits for its first use. Returns how many variants were made.
+    prepare () {
+        if (this.lost || this.disposed) return 0;
+        if (!this.atlasCanvas && this.costumes.some(costume => costume && costume.type === 'svg' && costume.imageLoaded &&
+            costume.width <= SHARED_SIZE && costume.height <= SHARED_SIZE)) this._atlasCanvas();
+        let made = 0;
+        const room = TEXTURE_BUDGET / 2;
+        for (const costume of this.costumes) {
+            if (!costume || !costume.imageLoaded || this.bytes >= room) continue;
+            if (costume.type === 'bitmap') {
+                if (costume.bitmapVariant || !(costume.worn || costume.pixelWidth * costume.pixelHeight <= SMALL_BITMAP)) continue;
+                if (this.variantFor(costume, 100, 100)) made++;
+            }
+        }
+        return made;
     }
 
     // Does one more piece of slow work ahead of its first use. False when none is left. Making `photos`
