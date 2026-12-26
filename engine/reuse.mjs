@@ -152,7 +152,7 @@ for(const t of project.targets){
 const stack=[],args=[],bits=new Float64Array(1),u=new BigUint64Array(bits.buffer)
 function val(x){if(typeof x!=='number')return x;bits[0]=x;return u[0]}
 let keyMs=0;let total=0,start,save=0,calls=0
-function tick();const mark=performance.now(){let dt=performance.now()-start;total+=dt;if(stack.at(-1)?.hit)save+=dt}
+function tick(){let dt=performance.now()-start;total+=dt;if(stack.at(-1)?.hit)save+=dt}
 function log(level,x,t){
  tick();const mark=performance.now()
  if(level==='warn')args.push(val(x))
