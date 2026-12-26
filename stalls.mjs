@@ -123,6 +123,13 @@ const spy = () => {
         wrap(proto, 'drawElements', args => drawInfo('drawElements', args));
         wrap(proto, 'drawArraysInstanced', args => drawInfo('drawArraysInstanced', args));
         wrap(proto, 'drawElementsInstanced', args => drawInfo('drawElementsInstanced', args));
+        wrap(proto, 'getQueryParameter');
+        wrap(proto, 'renderbufferStorage', args => ({px: Math.round((args[1] || 0) * (args[2] || 0))}));
+        wrap(proto, 'bindRenderbuffer');
+        wrap(proto, 'checkFramebufferStatus');
+        wrap(proto, 'createQuery');
+        wrap(proto, 'beginQuery');
+        wrap(proto, 'endQuery');
         wrap(proto, 'fenceSync');
         wrap(proto, 'clientWaitSync');
         wrap(proto, 'flush');
@@ -192,6 +199,21 @@ const engines = {
                     '_flushInstances', '_drawPenLayer', '_isFullSolid', '_visibleParts', '_drawBubbles', '_drawStamps'
                 ]) window.__wrapOwn(renderer, name);
                 window.__wrapOwn(renderer, '_drawLines', args => ({lines: args[0] || 0}));
+                window.__wrapOwn(renderer, '_uploadLines', args => {
+                    const [v, ptr, count] = args;
+                    if (!v || !v.buffer || !count) return {lines: count || 0};
+                    const f32 = new Float32Array(v.buffer, ptr, count * 10), samples = Math.min(count, 500), stride = Math.max(1, Math.floor(count / samples));
+                    let zero = 0, length = 0, longest = 0, thick = 0, thickest = 0, seen = 0;
+                    for (let i = 0; i < count; i += stride) {
+                        const at = i * 10, width = f32[at + 4], len = f32[at + 5];
+                        seen++;
+                        if (len < 0.01) zero++;
+                        length += len; thick += width;
+                        if (len > longest) longest = len;
+                        if (width > thickest) thickest = width;
+                    }
+                    return {lines: count, zero: Math.round(zero * count / seen), avgLen: +(length / seen).toFixed(1), maxLen: +longest.toFixed(1), avgWide: +(thick / seen).toFixed(1), maxWide: +thickest.toFixed(1)};
+                });
                 const costumes = renderer.costumes;
                 for (const name of [
                     'variantFor', '_store', '_rasterizeSvgMIP', '_visibleRegion', '_outline', 'silhouetteFor',
