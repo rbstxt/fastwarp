@@ -1,0 +1,19 @@
+name: Flag
+on: { push: { branches: ["bench/flag"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  flag:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, macos-15], ids: ["486632504 821524636 899032011 839537501", "1240409773 743194173 1248526359 481420453"] } }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
+      - run: |
+          . ./runs
+          gh run download $NEW -R ${{ github.repository }} -n web-dist -D new
+          PORT=8124 node serve.mjs new & sleep 4
+          node flag.mjs http://localhost:8124 ${{ matrix.ids }}
