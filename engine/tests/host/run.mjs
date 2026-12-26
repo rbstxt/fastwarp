@@ -12,6 +12,31 @@ import {compileProject} from '../../web/host/loader.js';
 import {TargetOffset, LEGACY_PEN_MARK} from '../../web/host/targets.js';
 import {ProjectBuilder, S} from '../projects/builder.mjs';
 
+// A clean frame skips target scans and missing edge hats. Both can change on the next step.
+{
+    const {runtime, renderer, targets} = makeRuntime({scriptSpecs: [], behaviors: {}});
+    renderer.stale = false;
+    const hats = [];
+    runtime.startHats = hat => hats.push(hat);
+    runtime.step();
+    const sprite = targets[1], word = sprite.dirtyWord;
+    let reads = 0;
+    Object.defineProperty(sprite, 'dirtyWord', {get () { reads++; return word; }});
+    runtime.step();
+    assert.equal(reads, 0);
+    assert.deepEqual(hats, []);
+    assert.equal(renderer.drawLog.length, 1);
+    runtime.scriptsByHat.set('greater', []);
+    runtime.scriptsByHat.set('touching', []);
+    const {i32} = runtime.values;
+    i32[(sprite.ptr + TargetOffset.visible) >>> 2] = 0;
+    i32[word] = i32[(runtime.cmdPtr >>> 2) + 11] = 1;
+    runtime.step();
+    assert.deepEqual(hats, ['touching', 'greater']);
+    assert.equal(renderer.drawLog.length, 2);
+    assert.equal(i32[word], 0);
+}
+
 function* hostProgram (thread, runtime, script, log) {
     const waitThreads = function* (threads) {
         while (true) {

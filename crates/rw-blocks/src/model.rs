@@ -9,6 +9,331 @@ use crate::definitions::{Definitions, Shape, definition};
 
 pub type Id = String;
 
+#[cfg(test)]
+thread_local! {
+    static INGEST_REPAIR_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Small ordered map from field/input names to values.
+///
+/// A block has a handful of fields and inputs at most, and a large workspace has tens of
+/// thousands of blocks; a `BTreeMap` would allocate a full node per map. Entries stay sorted by
+/// key, so iteration order, equality and lookups match the `BTreeMap` it replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StringMap<V> {
+    entries: Vec<(String, V)>,
+}
+
+impl<V> Default for StringMap<V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<V> StringMap<V> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    fn position(&self, key: &str) -> Result<usize, usize> {
+        self.entries.binary_search_by(|(name, _)| name.as_str().cmp(key))
+    }
+
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.position(key).ok().map(|index| &self.entries[index].1)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.position(key)
+            .ok()
+            .map(move |index| &mut self.entries[index].1)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.position(key).is_ok()
+    }
+
+    pub fn insert(&mut self, key: String, value: V) -> Option<V> {
+        match self.position(&key) {
+            Ok(index) => Some(std::mem::replace(&mut self.entries[index].1, value)),
+            Err(index) => {
+                self.entries.insert(index, (key, value));
+                None
+            }
+        }
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        self.position(key)
+            .ok()
+            .map(|index| self.entries.remove(index).1)
+    }
+
+    pub fn entry(&mut self, key: String) -> StringMapEntry<'_, V> {
+        match self.position(&key) {
+            Ok(index) => StringMapEntry::Occupied(StringMapOccupied { map: self, index }),
+            Err(index) => StringMapEntry::Vacant(StringMapVacant {
+                map: self,
+                index,
+                key,
+            }),
+        }
+    }
+
+    pub fn keys(&self) -> StringMapKeys<'_, V> {
+        StringMapKeys(self.entries.iter())
+    }
+
+    pub fn values(&self) -> StringMapValues<'_, V> {
+        StringMapValues(self.entries.iter())
+    }
+
+    pub fn values_mut(&mut self) -> StringMapValuesMut<'_, V> {
+        StringMapValuesMut(self.entries.iter_mut())
+    }
+
+    pub fn iter(&self) -> StringMapIter<'_, V> {
+        StringMapIter(self.entries.iter())
+    }
+
+    pub fn iter_mut(&mut self) -> StringMapIterMut<'_, V> {
+        StringMapIterMut(self.entries.iter_mut())
+    }
+}
+
+impl<V, const N: usize> From<[(String, V); N]> for StringMap<V> {
+    fn from(entries: [(String, V); N]) -> Self {
+        let mut entries: Vec<(String, V)> = entries.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Self { entries }
+    }
+}
+
+impl<V> std::ops::Index<&str> for StringMap<V> {
+    type Output = V;
+
+    fn index(&self, key: &str) -> &V {
+        self.get(key)
+            .unwrap_or_else(|| panic!("no entry found for key {key}"))
+    }
+}
+
+impl<V> std::ops::Index<&String> for StringMap<V> {
+    type Output = V;
+
+    fn index(&self, key: &String) -> &V {
+        self.index(key.as_str())
+    }
+}
+
+pub enum StringMapEntry<'a, V> {
+    Occupied(StringMapOccupied<'a, V>),
+    Vacant(StringMapVacant<'a, V>),
+}
+
+pub struct StringMapOccupied<'a, V> {
+    map: &'a mut StringMap<V>,
+    index: usize,
+}
+
+pub struct StringMapVacant<'a, V> {
+    map: &'a mut StringMap<V>,
+    index: usize,
+    key: String,
+}
+
+impl<'a, V> StringMapOccupied<'a, V> {
+    pub fn into_mut(self) -> &'a mut V {
+        let map = self.map;
+        &mut map.entries[self.index].1
+    }
+}
+
+impl<'a, V> StringMapVacant<'a, V> {
+    pub fn insert(self, value: V) -> &'a mut V {
+        let map = self.map;
+        map.entries.insert(self.index, (self.key, value));
+        &mut map.entries[self.index].1
+    }
+}
+
+impl<'a, V> StringMapEntry<'a, V> {
+    pub fn or_insert(self, default: V) -> &'a mut V {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => entry.insert(default),
+        }
+    }
+
+    pub fn or_insert_with(self, default: impl FnOnce() -> V) -> &'a mut V {
+        match self {
+            Self::Occupied(entry) => entry.into_mut(),
+            Self::Vacant(entry) => entry.insert(default()),
+        }
+    }
+
+    pub fn or_default(self) -> &'a mut V
+    where
+        V: Default,
+    {
+        self.or_insert_with(V::default)
+    }
+}
+
+#[derive(Clone)]
+pub struct StringMapIter<'a, V>(std::slice::Iter<'a, (String, V)>);
+
+impl<'a, V> Iterator for StringMapIter<'a, V> {
+    type Item = (&'a String, &'a V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(key, value)| (key, value))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<V> DoubleEndedIterator for StringMapIter<'_, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(key, value)| (key, value))
+    }
+}
+
+impl<V> ExactSizeIterator for StringMapIter<'_, V> {}
+
+pub struct StringMapIterMut<'a, V>(std::slice::IterMut<'a, (String, V)>);
+
+impl<'a, V> Iterator for StringMapIterMut<'a, V> {
+    type Item = (&'a String, &'a mut V);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(key, value)| (&*key, value))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<V> DoubleEndedIterator for StringMapIterMut<'_, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(key, value)| (&*key, value))
+    }
+}
+
+impl<V> ExactSizeIterator for StringMapIterMut<'_, V> {}
+
+#[derive(Clone)]
+pub struct StringMapKeys<'a, V>(std::slice::Iter<'a, (String, V)>);
+
+impl<'a, V> Iterator for StringMapKeys<'a, V> {
+    type Item = &'a String;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(key, _)| key)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<V> DoubleEndedIterator for StringMapKeys<'_, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(key, _)| key)
+    }
+}
+
+impl<V> ExactSizeIterator for StringMapKeys<'_, V> {}
+
+#[derive(Clone)]
+pub struct StringMapValues<'a, V>(std::slice::Iter<'a, (String, V)>);
+
+impl<'a, V> Iterator for StringMapValues<'a, V> {
+    type Item = &'a V;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(_, value)| value)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<V> DoubleEndedIterator for StringMapValues<'_, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(_, value)| value)
+    }
+}
+
+impl<V> ExactSizeIterator for StringMapValues<'_, V> {}
+
+pub struct StringMapValuesMut<'a, V>(std::slice::IterMut<'a, (String, V)>);
+
+impl<'a, V> Iterator for StringMapValuesMut<'a, V> {
+    type Item = &'a mut V;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next().map(|(_, value)| value)
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl<V> DoubleEndedIterator for StringMapValuesMut<'_, V> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(_, value)| value)
+    }
+}
+
+impl<V> ExactSizeIterator for StringMapValuesMut<'_, V> {}
+
+impl<'a, V> IntoIterator for &'a StringMap<V> {
+    type Item = (&'a String, &'a V);
+    type IntoIter = StringMapIter<'a, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a, V> IntoIterator for &'a mut StringMap<V> {
+    type Item = (&'a String, &'a mut V);
+    type IntoIter = StringMapIterMut<'a, V>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+impl<V> IntoIterator for StringMap<V> {
+    type Item = (String, V);
+    type IntoIter = std::vec::IntoIter<(String, V)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
 /// What an ingestion pass had to repair, so the UI can tell the user once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IngestReport {
@@ -84,8 +409,8 @@ pub struct Block {
     pub opcode: String,
     pub at: Pos2,
     pub shadow: bool,
-    pub fields: BTreeMap<String, Field>,
-    pub inputs: BTreeMap<String, Input>,
+    pub fields: StringMap<Field>,
+    pub inputs: StringMap<Input>,
     pub next: Option<Id>,
     pub mutation: Option<Xml>,
     pub attrs: BTreeMap<String, String>,
@@ -444,7 +769,7 @@ mod workspace_xml {
     use quick_xml::reader::Reader;
 
     use super::{
-        Block, Comment, Field, Id, IngestReport, Input, Variable, Workspace, Xml,
+        Block, Comment, Field, Id, IngestReport, Input, StringMap, Variable, Workspace, Xml,
     };
 
     struct BlockFrame {
@@ -453,8 +778,8 @@ mod workspace_xml {
         x: f32,
         y: f32,
         shadow: bool,
-        fields: BTreeMap<String, Field>,
-        inputs: BTreeMap<String, Input>,
+        fields: StringMap<Field>,
+        inputs: StringMap<Input>,
         next: Option<Id>,
         mutation: Option<Xml>,
         attrs: BTreeMap<String, String>,
@@ -752,8 +1077,8 @@ mod workspace_xml {
                         x,
                         y,
                         shadow: tag == "shadow",
-                        fields: BTreeMap::new(),
-                        inputs: BTreeMap::new(),
+                        fields: StringMap::new(),
+                        inputs: StringMap::new(),
                         next: None,
                         mutation: None,
                         attrs,
@@ -974,6 +1299,60 @@ impl Workspace {
         workspace_xml::parse(xml)
     }
 
+    /// Whether the payload is already a clean forest rooted at `self.roots`: every declared root
+    /// exists and is unique, every edge names an existing block, every block is reached exactly
+    /// once from the roots, and every attached comment names an existing block. The repairing walk
+    /// below would leave such a workspace untouched, so the caller can skip it.
+    fn ingest_is_clean_forest(&self) -> bool {
+        let mut roots: rustc_hash::FxHashSet<&str> =
+            rustc_hash::FxHashSet::with_capacity_and_hasher(self.roots.len(), Default::default());
+        for root in &self.roots {
+            if !self.blocks.contains_key(root) || !roots.insert(root.as_str()) {
+                return false;
+            }
+        }
+        for comment in self.comments.values() {
+            if comment
+                .block
+                .as_deref()
+                .is_some_and(|id| !self.blocks.contains_key(id))
+            {
+                return false;
+            }
+        }
+        let mut visited: rustc_hash::FxHashSet<&str> =
+            rustc_hash::FxHashSet::with_capacity_and_hasher(self.blocks.len(), Default::default());
+        let mut stack: Vec<&str> = self.roots.iter().map(String::as_str).collect();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                return false;
+            }
+            let Some(block) = self.blocks.get(id) else {
+                return false;
+            };
+            for input in block.inputs.values() {
+                for child in input.active.iter().chain(input.shadow.iter()) {
+                    if !self.blocks.contains_key(child) {
+                        return false;
+                    }
+                    stack.push(child.as_str());
+                }
+            }
+            if let Some(next) = &block.next {
+                if !self.blocks.contains_key(next) {
+                    return false;
+                }
+                stack.push(next.as_str());
+            }
+        }
+        visited.len() == self.blocks.len()
+    }
+
+    #[cfg(test)]
+    fn repair_walks() -> usize {
+        INGEST_REPAIR_WALKS.with(|count| count.get())
+    }
+
     /// Enforce the invariants the rest of the editor relies on and record what had to change.
     ///
     /// A block may have at most one parent (the reference block model is a forest of stacks), the
@@ -982,6 +1361,12 @@ impl Workspace {
     /// the graph without re-checking and without risking an infinite loop, an unbounded expansion,
     /// or a stack overflow.
     pub fn finish_ingest(&mut self, report: &mut IngestReport) {
+        if self.ingest_is_clean_forest() {
+            report.blocks = self.blocks.len();
+            return;
+        }
+        #[cfg(test)]
+        INGEST_REPAIR_WALKS.with(|count| count.set(count.get() + 1));
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
         for block in self.blocks.values_mut() {
@@ -1204,7 +1589,7 @@ impl Workspace {
                     Block {
                         opcode: "text".into(),
                         shadow: true,
-                        fields: BTreeMap::from([(
+                        fields: StringMap::from([(
                             "TEXT".into(),
                             Field {
                                 text: value,
@@ -1512,7 +1897,7 @@ impl Workspace {
             let next = if has_next { Some(get_str(r.u32()?)?) } else { None };
 
             let field_count = r.u16()? as usize;
-            let mut fields = BTreeMap::new();
+            let mut fields = StringMap::new();
             for _ in 0..field_count {
                 let name = get_str(r.u32()?)?;
                 let text = get_str(r.u32()?)?;
@@ -1529,7 +1914,7 @@ impl Workspace {
             }
 
             let input_count = r.u16()? as usize;
-            let mut inputs = BTreeMap::new();
+            let mut inputs = StringMap::new();
             for _ in 0..input_count {
                 let name = get_str(r.u32()?)?;
                 let active = get_opt_str(r.u32()?)?;
@@ -2098,10 +2483,51 @@ fn coordinates(at: Pos2) -> String {
     format!("{},{}", rounded(at.x), rounded(at.y))
 }
 
+/// Borrowed parent connection used while diffing two workspaces; [`Socket`] owns its ids and
+/// input names, which would clone two strings for every edge of a large workspace.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParentRef<'a> {
+    Next(&'a str),
+    Input(&'a str, &'a str),
+}
+
+impl<'a> ParentRef<'a> {
+    fn parent(self) -> &'a str {
+        match self {
+            Self::Next(id) | Self::Input(id, _) => id,
+        }
+    }
+
+    fn event(self, event: &mut Value, parent_key: &str, input_key: &str) {
+        event[parent_key] = json!(self.parent());
+        if let Self::Input(_, name) = self {
+            event[input_key] = json!(name);
+        }
+    }
+}
+
+fn parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_>> {
+    let mut parents = rustc_hash::FxHashMap::with_capacity_and_hasher(
+        workspace.blocks.len(),
+        Default::default(),
+    );
+    for (id, block) in &workspace.blocks {
+        if let Some(next) = &block.next {
+            parents.insert(next.as_str(), ParentRef::Next(id.as_str()));
+        }
+        for (name, input) in &block.inputs {
+            for child in input.active.iter().chain(input.shadow.iter()) {
+                parents.insert(child.as_str(), ParentRef::Input(id.as_str(), name.as_str()));
+            }
+        }
+    }
+    parents
+}
+
 pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     let mut events = Vec::new();
-    let old_parents = before.parents();
-    let new_parents = after.parents();
+    let old_parents = parent_map(before);
+    let new_parents = parent_map(after);
     for (id, var) in &after.variables {
         if let Some(old) = before.variables.get(id) {
             if old.name != var.name {
@@ -2163,11 +2589,16 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             events.push(json!({"type":"create","blockId":id,"ids":ids,"xml":xml}));
         }
     }
-    for (id, parent) in &new_parents {
-        if old_parents.get(id) == Some(parent) {
-            continue;
+    // Emit reparenting moves in child-id order, as the sorted parent map used to.
+    let mut reparented: Vec<(&str, ParentRef<'_>)> = Vec::new();
+    for (&id, &parent) in &new_parents {
+        if old_parents.get(id) != Some(&parent) {
+            reparented.push((id, parent));
         }
-        if before.blocks.contains_key(*id) || before.blocks.contains_key(parent.parent()) {
+    }
+    reparented.sort_unstable_by(|a, b| a.0.cmp(b.0));
+    for (id, parent) in reparented {
+        if before.blocks.contains_key(id) || before.blocks.contains_key(parent.parent()) {
             let mut event = json!({"type":"move","blockId":id});
             parent.event(&mut event, "newParentId", "newInputName");
             events.push(event);
@@ -2452,7 +2883,7 @@ mod tests {
         workspace.roots.push("e0".into());
         let depth = 600;
         for index in 0..=depth {
-            let mut inputs = BTreeMap::new();
+            let mut inputs = StringMap::new();
             if index < depth {
                 inputs.insert(
                     "INPUT".to_owned(),
@@ -2551,9 +2982,157 @@ mod tests {
     }
 
     #[test]
+    fn string_map_stays_sorted_and_matches_map_semantics() {
+        let mut map: StringMap<i32> = StringMap::new();
+        assert!(map.is_empty());
+        assert_eq!(map.insert("ZED".into(), 1), None);
+        assert_eq!(map.insert("ALPHA".into(), 2), None);
+        assert_eq!(map.insert("MID".into(), 3), None);
+        assert_eq!(map.insert("ALPHA".into(), 4), Some(2));
+        let keys: Vec<&str> = map.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["ALPHA", "MID", "ZED"]);
+        assert_eq!(map["ALPHA"], 4);
+        assert_eq!(map.get("MID"), Some(&3));
+        assert_eq!(map.get("missing"), None);
+        assert!(map.contains_key("ZED"));
+        *map.entry("MID".into()).or_insert(0) += 5;
+        *map.entry("BETA".into()).or_default() += 7;
+        let pairs: Vec<(&str, i32)> = map.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        assert_eq!(
+            pairs,
+            vec![("ALPHA", 4), ("BETA", 7), ("MID", 8), ("ZED", 1)]
+        );
+        for value in map.values_mut() {
+            *value *= 2;
+        }
+        assert_eq!(map.remove("BETA"), Some(14));
+        assert_eq!(map.remove("BETA"), None);
+        assert_eq!(map.len(), 3);
+        let reversed: Vec<&str> = map.iter().rev().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(reversed, vec!["ZED", "MID", "ALPHA"]);
+        let same: StringMap<i32> = StringMap::from([
+            ("ZED".into(), 2),
+            ("ALPHA".into(), 8),
+            ("MID".into(), 16),
+        ]);
+        assert_eq!(map, same);
+        map.clear();
+        assert!(map.is_empty());
+    }
+
+    #[test]
     fn report_notice_is_silent_for_clean_workspaces() {
         let (_, report) = Workspace::parse_reported(&chain(50)).expect("chain parses");
         assert_eq!(report.notice(), None);
+    }
+
+    #[test]
+    fn clean_forests_skip_the_repair_walk_and_dirty_ones_take_it() {
+        let before = Workspace::repair_walks();
+        let (clean, report) = Workspace::parse_reported(&chain(50)).expect("chain parses");
+        assert!(report.is_clean());
+        assert_eq!(Workspace::repair_walks(), before);
+        assert_eq!(clean.blocks.len(), 50);
+
+        // Every kind of damage must still go through the repairing walk.
+        let finish = |workspace: &mut Workspace| -> IngestReport {
+            let before = Workspace::repair_walks();
+            let mut report = IngestReport::default();
+            workspace.finish_ingest(&mut report);
+            assert_eq!(Workspace::repair_walks(), before + 1);
+            report
+        };
+        let dirty = |workspace: &mut Workspace| {
+            assert!(!finish(workspace).is_clean());
+        };
+
+        // Dangling edge.
+        let mut workspace = Workspace::default();
+        workspace.roots.push("a".into());
+        workspace.blocks.insert(
+            "a".into(),
+            Block {
+                opcode: "event_whenflagclicked".into(),
+                next: Some("gone".into()),
+                ..Block::default()
+            },
+        );
+        dirty(&mut workspace);
+        assert_eq!(workspace.blocks["a"].next, None);
+
+        // Shared child: both roots point at the same next block.
+        let mut workspace = Workspace::default();
+        workspace.roots.extend(["a".into(), "c".into()]);
+        for (id, next) in [("a", "b"), ("c", "b")] {
+            workspace.blocks.insert(
+                id.into(),
+                Block {
+                    opcode: "event_whenflagclicked".into(),
+                    next: Some(next.into()),
+                    ..Block::default()
+                },
+            );
+        }
+        workspace.blocks.insert(
+            "b".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                ..Block::default()
+            },
+        );
+        dirty(&mut workspace);
+        assert_eq!(workspace.blocks.len(), 3);
+
+        // Cycle.
+        let mut workspace = Workspace::default();
+        workspace.roots.push("a".into());
+        for (id, next) in [("a", "b"), ("b", "a")] {
+            workspace.blocks.insert(
+                id.into(),
+                Block {
+                    opcode: "event_whenflagclicked".into(),
+                    next: Some(next.into()),
+                    ..Block::default()
+                },
+            );
+        }
+        dirty(&mut workspace);
+
+        // Declared root that names no block, and a comment attached to a missing block.
+        let mut workspace = Workspace::default();
+        workspace.roots.push("a".into());
+        workspace.blocks.insert(
+            "a".into(),
+            Block {
+                opcode: "event_whenflagclicked".into(),
+                ..Block::default()
+            },
+        );
+        workspace.comments.insert(
+            "note".into(),
+            Comment {
+                block: Some("gone".into()),
+                text: String::new(),
+                at: Pos2::ZERO,
+                size: Vec2::ZERO,
+                minimized: false,
+            },
+        );
+        // A comment attached to a missing block is dropped without a repair count.
+        finish(&mut workspace);
+        assert!(!workspace.comments.contains_key("note"));
+
+        let mut workspace = Workspace::default();
+        workspace.roots.extend(["a".into(), "missing".into()]);
+        workspace.blocks.insert(
+            "a".into(),
+            Block {
+                opcode: "event_whenflagclicked".into(),
+                ..Block::default()
+            },
+        );
+        dirty(&mut workspace);
+        assert_eq!(workspace.roots, vec!["a".to_owned()]);
     }
 
     /// The mutation depth cap and the native workspace depth cap that this parser replaces.
@@ -2826,7 +3405,7 @@ mod tests {
         let mut workspace = Workspace::default();
         workspace.roots.push("n0".into());
         for index in 0..=depth {
-            let mut inputs = BTreeMap::new();
+            let mut inputs = StringMap::new();
             if index < depth {
                 inputs.insert(
                     input.to_owned(),
