@@ -4,7 +4,8 @@ permissions: { contents: read, actions: read }
 jobs:
   hang:
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 8
+    strategy: { fail-fast: false, matrix: { ids: ["743194173 1080709866", "821524636 1240409773", "871320560 899032011"] } }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -13,6 +14,7 @@ jobs:
       - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
       - run: |
           . ./runs
+          gh run download $OLD -R ${{ github.repository }} -n web-dist -D old
           gh run download $NEW -R ${{ github.repository }} -n web-dist -D new
-          PORT=8124 node serve.mjs new & sleep 3
-          timeout 150 node hang.mjs http://localhost:8124 743194173
+          PORT=8124 node serve.mjs new & PORT=8125 node serve.mjs old & sleep 4
+          for i in ${{ matrix.ids }}; do for p in 8125 8124; do echo "ROW port $p"; node gate.mjs http://localhost:$p $i; done; done
