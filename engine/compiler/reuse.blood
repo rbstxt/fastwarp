@@ -2,11 +2,35 @@
 namespace bwc
 
 pub struct Replay { base: u64 }
-struct Scan { visited: Vec<bool>, drawing: bool, loops: bool, mouse: bool, lists: Vec<bool> }
+struct Scan { visited: Vec<bool>, drawing: bool, loops: bool, mouse: bool, lists: Vec<bool>, other: Vec<bool>, pair: Vec<u64>, compared: Vec<bool>, marked: Vec<bool> }
+
+/// 比較と書き込みの相手が一つに決まらない場合は普通の入力として残す。
+fn stamp_pair(mut a: Scan, l: u64, v: u64, write: bool) {
+    if (a.pair[l] != NONE && a.pair[l] != v) || (a.pair[v] != NONE && a.pair[v] != l) {
+        a.other[l] = true
+        a.other[v] = true
+        return
+    }
+    a.pair[l] = v
+    a.pair[v] = l
+    if write { a.marked[l] = true } else { a.compared[l] = true }
+}
 
 fn record_expr(c: C, i: u64, mut a: Scan) -> bool {
     if i == NONE { return true }
     let n = c.ns[i]
+    if n.op == Op.Eq {
+        for k in 0..2u64 {
+            let x = c.ns[if k == 0 { n.a } else { n.b }]
+            let y = c.ns[if k == 0 { n.b } else { n.a }]
+            if x.op == Op.Get && y.op == Op.Var && !c.vs[y.a].list {
+                stamp_pair(mut a, x.a, y.a, false)
+                a.lists[x.a] = true
+                return record_expr(c, x.b, mut a)
+            }
+        }
+    }
+    if n.op is .Get | .Len | .Has | .Find | .Contents | .Var { a.other[n.a] = true }
     match n.op {
         .Num | .Str | .Arg | .True | .Var | .Len => true,
         .X | .Y | .Dir | .Size => { a.drawing = true
@@ -28,6 +52,13 @@ fn record_body(c: C, first: u64, mut a: Scan) -> bool {
     while i != 0 {
         let s = c.ss[i]
         if s.y { return false }
+        if s.op == Sp.Replace && c.ns[s.c].op == Op.Var && !c.vs[c.ns[s.c].a].list {
+            stamp_pair(mut a, s.a, c.ns[s.c].a, true)
+            if !record_expr(c, s.b, mut a) { return false }
+            i = s.nx
+            continue
+        }
+        if s.op is .Set | .For | .Replace | .Insert | .Push | .Del | .DelAll { a.other[s.a] = true }
         let ok = match s.op {
             .Set | .Push | .Del => record_expr(c, s.b, mut a),
             .DelAll => true,
@@ -92,7 +123,7 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     let skip = Replay { base: 0 }
     if !c.replay || c.p == NONE || !c.units[c.p] || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return skip }
     let p = c.ps[c.p]
-    let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false) }
+    let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false), other: Vec.filled<bool>(c.vs.len(), false), pair: Vec.filled<u64>(c.vs.len(), NONE), compared: Vec.filled<bool>(c.vs.len(), false), marked: Vec.filled<bool>(c.vs.len(), false) }
     let m = Vec.filled<u64>(c.vs.len() + 1, 0)
     if single {
         let s = c.ss[first]
@@ -144,7 +175,19 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
         let x = c.vs[v]
         let write = (m[v] & 38) != 0
         let read = a.lists[v] || m[v] != 2 || single
-        let flags = (if read { 1 } else { 0 }) + (if write { 2 } else { 0 }) + (if x.list { 4 } else { 0 })
+        let flags: u64 = (if read { 1 } else { 0 }) + (if write { 2 } else { 0 }) + (if x.list { 4 } else { 0 })
+        let q = a.pair[v]
+        if q != NONE && !a.other[v] && !a.other[q] {
+            let l = if x.list { v } else { q }
+            if a.compared[l] && a.marked[l] {
+                if x.list {
+                    flags |= 16
+                    c.addr(at + 56)
+                    laddr(mut c, q)
+                    c.mem(I32ST, 0)
+                } else { flags |= 8 }
+            }
+        }
         put32(mut c, at + 4, flags)
         if x.list { putrel(mut c, at + 28, c.records - 8 * (c.vs.len() - v)) }
         if x.t == c.t && c.ts[x.t].clonable {
