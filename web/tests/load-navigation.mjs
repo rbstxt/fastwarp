@@ -396,4 +396,62 @@ export async function addLoadNavigationTests({add, context, origin, projectBytes
             assert.ok(trace.indexOf('connect', installed) > installed,
                 `the new project reconnects once it owns the stage: ${detail}`);
         }));
+
+    // Like scratch-gui, which starts the VM of a player with the first green flag and that of an editor at once.
+    const timerProject = name => {
+        const made = scratchProject(name);
+        const block = (opcode, more) => ({opcode, next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false, ...more});
+        const set = (id, value) => ({inputs: {VALUE: [1, [10, value]]}, fields: {VARIABLE: [id, id]}});
+        made.targets[0] = {...made.targets[0], variables: {timed: ['timed', 'no'], keyed: ['keyed', 'no']}, blocks: {
+            timer: block('event_whengreaterthan', {next: 'timed', topLevel: true, x: 0, y: 0, inputs: {VALUE: [1, [4, '0.1']]}, fields: {WHENGREATERTHANMENU: ['TIMER', null]}}),
+            timed: block('data_setvariableto', {parent: 'timer', ...set('timed', 'yes')}),
+            key: block('event_whenkeypressed', {next: 'keyed', topLevel: true, x: 0, y: 200, fields: {KEY_OPTION: ['space', null]}}),
+            keyed: block('data_setvariableto', {parent: 'key', ...set('keyed', 'yes')}),
+        }};
+        return made;
+    };
+    const variable = (page, id) => page.evaluate(id => {
+        window.vm.blood?.pull?.(true);
+        return window.vm.runtime.getTargetForStage().variables[id].value;
+    }, id);
+    const becomes = async (page, id, wanted) => {
+        for (const end = Date.now() + timeout; Date.now() < end; await page.waitForTimeout(50)) if (await variable(page, id) === wanted) return;
+        assert.fail(`${id} is still not ${wanted}`);
+    };
+    const pressSpace = page => page.evaluate(() => {
+        for (const isDown of [true, false]) window.vm.postIOData('keyboard', {key: ' ', isDown});
+    });
+
+    await add('Player', 'nothing_runs_before_the_flag', 'Timer and key hats of a player wait for the first green flag',
+        () => withPage('/100', async ({page, go, project, waitForProject, load}) => {
+            await project('100', timerProject('Project100'));
+            await project('200', timerProject('Project200'));
+            await go();
+            const waits = async () => {
+                await pressSpace(page);
+                await page.waitForTimeout(1000);
+                assert.deepEqual([await variable(page, 'timed'), await variable(page, 'keyed')], ['no', 'no']);
+                assert.equal(await page.evaluate(() => window.vm.runtime.threads.length), 0);
+            };
+            await waitForProject('/100', 'Project100');
+            await waits();
+            await page.evaluate(() => { window.vm.greenFlag(); });
+            await becomes(page, 'timed', 'yes');
+            await pressSpace(page);
+            await becomes(page, 'keyed', 'yes');
+            // The next project waits for its own flag, or for the editor.
+            await load('200');
+            await waitForProject('/200', 'Project200');
+            await waits();
+            await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({type: 'raw', method: 'tw.setInEditor', args_json: '[true]'})));
+            await becomes(page, 'timed', 'yes');
+        }));
+
+    await add('Player', 'editor_runs_at_once', 'Timer hats of an editor run without a green flag',
+        () => withPage('/editor#100', async ({page, go, project, waitForProject}) => {
+            await project('100', timerProject('Project100'));
+            await go();
+            await waitForProject('/100/editor', 'Project100');
+            await becomes(page, 'timed', 'yes');
+        }));
 }
