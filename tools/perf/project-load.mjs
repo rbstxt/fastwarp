@@ -300,24 +300,23 @@ function installProbe() {
     LB.startFrameCapture = count => {
         const state = LB.frameCapture = {result: null, done: null};
         state.done = (async () => {
+            const runtime = currentVm?.runtime;
+            if (!runtime || typeof runtime._step !== 'function') throw new Error('no runtime step to capture');
             const frames = [];
+            const digests = [];
             let copy = null;
             let context = null;
             let width = 0;
             let height = 0;
-            let lastFrame = -1;
-            let captureDeadline = null;
-            const globalDeadline = performance.now() + 180000;
             const hex = buffer => [...new Uint8Array(buffer)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-            while (frames.length < count && performance.now() < globalDeadline) {
-                await LB.nextFrames(1);
+            let finish;
+            let fail;
+            const finished = new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+            const capture = frame => {
+                if (frames.length >= count) return;
                 const blood = currentVm?.blood;
-                const session = blood?.session?.();
                 const canvas = blood?.canvas;
-                const frame = session?.frame || 0;
-                if (!session || !canvas || !frame || frame === lastFrame) continue;
-                if (captureDeadline === null) captureDeadline = performance.now() + 30000;
-                if (performance.now() > captureDeadline) break;
+                if (!canvas) throw new Error('no running BloodWarp canvas to capture');
                 if (!copy || canvas.width !== width || canvas.height !== height) {
                     width = canvas.width;
                     height = canvas.height;
@@ -338,17 +337,43 @@ function installProbe() {
                     if (light < minimum) minimum = light;
                     if (light > maximum) maximum = light;
                 }
-                const digest = await crypto.subtle.digest('SHA-256', pixels.buffer);
-                frames.push({
+                const entry = {
                     frame,
-                    hash: hex(digest),
+                    hash: '',
                     mean: +(sum / (pixels.length / 4)).toFixed(3),
                     minimum: +minimum.toFixed(1),
                     maximum: +maximum.toFixed(1),
-                });
-                lastFrame = frame;
+                };
+                frames.push(entry);
+                digests.push(crypto.subtle.digest('SHA-256', pixels.buffer).then(digest => {
+                    entry.hash = hex(digest);
+                }));
+                if (frames.length === count) finish();
+            };
+            const originalStep = runtime._step;
+            const wrappedStep = function (...args) {
+                const before = currentVm?.blood?.session?.()?.frame || 0;
+                try {
+                    return originalStep.apply(this, args);
+                } finally {
+                    try {
+                        const frame = currentVm?.blood?.session?.()?.frame || 0;
+                        if (frame && frame !== before) capture(frame);
+                    } catch (error) {
+                        fail(error);
+                    }
+                    if (frames.length >= count && runtime._step === wrappedStep) runtime._step = originalStep;
+                }
+            };
+            runtime._step = wrappedStep;
+            const timeout = setTimeout(() => fail(new Error(`captured only ${frames.length}/${count} Blood frames`)), 120000);
+            try {
+                await finished;
+            } finally {
+                clearTimeout(timeout);
+                if (runtime._step === wrappedStep) runtime._step = originalStep;
             }
-            if (frames.length < count) throw new Error(`captured only ${frames.length}/${count} Blood frames`);
+            await Promise.all(digests);
             if (!(width > 0 && height > 0)) throw new Error(`bad capture canvas size ${width}x${height}`);
             if (frames.every(frame => frame.mean === 0 && frame.maximum === 0)) {
                 throw new Error('every captured frame was black; copying the WebGL canvas failed');
@@ -443,6 +468,13 @@ async function newContext(browser, synthetic, seedRandom = false) {
                 state ^= state >>> 17;
                 state ^= state << 5;
                 return (state >>> 0) / 4294967296;
+            };
+            // Frame copies are only for comparison. Keeping the WebGL drawing buffer lets the
+            // probe copy a frame that drew nothing new; timed samples use the normal context.
+            const originalGetContext = HTMLCanvasElement.prototype.getContext;
+            HTMLCanvasElement.prototype.getContext = function (type, options) {
+                if (type === 'webgl2') return originalGetContext.call(this, type, {...(options || {}), preserveDrawingBuffer: true});
+                return originalGetContext.call(this, type, options);
             };
         });
     }
