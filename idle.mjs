@@ -129,9 +129,6 @@ const probeReadbackFloor = async () => {
         });
         const variants = {
             exact: {alpha: false, depth: true, antialias: false},
-            nodepth: {alpha: false, depth: false, antialias: false},
-            alpha: {alpha: true, depth: true, antialias: false},
-            desynchronized: {alpha: false, depth: true, antialias: false, desynchronized: true},
         };
         const out = {};
         for (const [name, attributes] of Object.entries(variants)) out[name] = await measure(attributes, false);
@@ -336,10 +333,17 @@ const aggregate = frames => {
     return Object.fromEntries(Object.entries(parts).sort((a, b) => b[1].median - a[1].median));
 };
 
-for (const name of ORDER) {
+const sequence = ORDER.concat([...ORDER].reverse());
+let floorDone = false;
+const profiled = new Set();
+for (let round = 0; round < sequence.length; round++) {
+    const name = sequence[round];
     try {
         browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
-        console.log('FLOOR', JSON.stringify({id, name, ...(await probeReadbackFloor())}));
+        if (!floorDone) {
+            floorDone = true;
+            console.log('FLOOR', JSON.stringify({id, ...(await probeReadbackFloor())}));
+        }
         const began = performance.now();
         const page = await engines[name]();
         const load = Math.round(performance.now() - began - 2500);
@@ -350,14 +354,17 @@ for (const name of ORDER) {
         await page.waitForTimeout(MEASURE_MS);
         const {frames, size} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(0, 300), size: window.size}));
         const after = await usage();
-        const profile = await profilePage(page);
-        console.log('PROFILE', JSON.stringify({id, name, profile}));
+        if (!profiled.has(name)) {
+            profiled.add(name);
+            const profile = await profilePage(page);
+            console.log('PROFILE', JSON.stringify({id, name, profile}));
+        }
         const total = frames.map(f => f.total);
         const script = frames.map(f => f.script);
         const readback = frames.map(f => f.readback);
         const sorted = [...total].sort((a, b) => a - b);
         console.log('ROW', JSON.stringify({
-            id, name, size: size?.join('x'), load,
+            id, name, round, size: size?.join('x'), load,
             frames: frames.length,
             script: +mean(script).toFixed(3),
             scriptMedian: +med(script).toFixed(3),
@@ -376,7 +383,7 @@ for (const name of ORDER) {
             parts: aggregate(frames)
         }));
     } catch (error) {
-        console.log('ROW', JSON.stringify({id, name, error: String(error).slice(0, 240)}));
+        console.log('ROW', JSON.stringify({id, name, round, error: String(error).slice(0, 240)}));
     }
     await browser?.close();
 }
