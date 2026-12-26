@@ -41,11 +41,38 @@ test('binary85 loader emits a self-contained blob URL with exact bytes', async (
         return 'blob:test';
     };
     try {
-        new Function('module', 'exports', source)(module, module.exports);
+        new Function('module', 'exports', 'require', source)(module, module.exports, require);
     } finally {
         URL.createObjectURL = originalCreate;
     }
     assert.equal(module.exports, 'blob:test');
     assert.equal(blobs[0].type, 'application/wasm');
+    assert.deepEqual([...new Uint8Array(await blobs[0].arrayBuffer())], [...input]);
+});
+
+test('binary85 loader compresses compressible binaries and restores exact bytes', async () => {
+    const {createRequire} = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const loader = require('../packager/build/binary85-loader.cjs');
+    const input = Buffer.alloc(4096);
+    for (let i = 0; i < input.length; i++) input[i] = i & 7;
+    const source = loader.call({
+        cacheable() {},
+        resourcePath: '/engine/dist/rt.wasm',
+    }, input);
+    assert.equal(source.includes("require('pako').inflate"), true);
+    const module = {exports: {}};
+    const blobs = [];
+    const originalCreate = URL.createObjectURL;
+    URL.createObjectURL = blob => {
+        blobs.push(blob);
+        return 'blob:test';
+    };
+    try {
+        new Function('module', 'exports', 'require', source)(module, module.exports, require);
+    } finally {
+        URL.createObjectURL = originalCreate;
+    }
+    assert.equal(module.exports, 'blob:test');
     assert.deepEqual([...new Uint8Array(await blobs[0].arrayBuffer())], [...input]);
 });

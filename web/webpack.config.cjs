@@ -356,6 +356,7 @@ const scaffoldingAliases = {
     'scratch-translate-extension-languages$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-translate-extension-languages', 'languages.json'),
     'scratch-parser$': path.join(__dirname, 'packager', 'scaffolding', 'scratch-parser'),
     'scratch-render-fonts$': path.join(__dirname, 'render-fonts.js'),
+    'pako$': require.resolve('pako'),
     [path.join(__dirname, 'blood', 'engine.js')]: path.join(__dirname, 'packager', 'scaffolding', 'engine.js'),
     [path.join(__dirname, 'render-fonts-data.js')]: path.join(__dirname, 'packager', 'scaffolding', 'render-fonts-data.js'),
     [require.resolve('scratch-vm/src/extensions/scratch3_music/manifest.js')]: path.join(__dirname, 'packager', 'scaffolding', 'music-manifest.js'),
