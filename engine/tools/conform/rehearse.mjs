@@ -113,6 +113,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             const end = performance.now();
             return {
                 loadMs: end - start,
+                openedAt: end,
                 compileMs: result.timing.compile,
                 instantiateMs: result.timing.instantiate,
                 assetsMs: result.timing.assets,
@@ -228,11 +229,13 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
         const result = {
             ok: frames.length >= Math.min(frameCount, 20) && first,
             id, variant, delay,
-            loadMs: round(opened.loadMs), compileMs: round(opened.compileMs), instantiateMs: round(opened.instantiateMs), assetsMs: round(opened.assetsMs),
+            loadMs: round(opened.loadMs), openedAt: round(opened.openedAt), compileMs: round(opened.compileMs), instantiateMs: round(opened.instantiateMs), assetsMs: round(opened.assetsMs),
             warmupBeforeFlag: beforeFlag.warmupStarts,
             warmupActiveAtFlag: beforeFlag.warmupActive,
             warmupOutcomes: stepped.warmupOutcomes,
             warmupCancels: stepped.warmupCancels,
+            clickedAt: stepped.clickedAt == null ? null : round(stepped.clickedAt),
+            flagAt: stepped.flagAt == null ? null : round(stepped.flagAt),
             flagToFirstMs: first ? round(first.end - stepped.flagAt, 3) : null,
             firstClickMs: first ? round(first.end - stepped.clickedAt, 3) : null,
             firstFrameCpuMs: first ? round(first.cpu, 3) : null,
