@@ -272,11 +272,12 @@ const runRestartAfterDetach = async (url, name) => {
         window.vm.setVariableValue(stage.id, 'items', ['persisted']);
         window.vm.setVariableValue(red.id, 'hp', 'kept');
         const canvas = window.vm.blood.canvas;
+        window.__engineCanvas = canvas;
         canvas.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
     });
     await page.waitForFunction(() => window.vm.blood.running === false && window.vm.blood.status === 'graphics lost');
     await page.evaluate(() => {
-        window.vm.blood.canvas.dispatchEvent(new Event('webglcontextrestored'));
+        window.__engineCanvas.dispatchEvent(new Event('webglcontextrestored'));
     });
     await page.waitForTimeout(50);
     await page.evaluate(() => window.scaffolding.greenFlag());
