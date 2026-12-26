@@ -35,6 +35,23 @@ function pageUrl(server, variant) {
     return `http://127.0.0.1:${server.address().port}/${dir}/index.html`;
 }
 
+
+async function chromiumPid(browser) {
+    if (browser.__chromiumPid) return browser.__chromiumPid;
+    let session = null;
+    try {
+        session = await browser.newBrowserCDPSession();
+        const {processInfo} = await session.send('SystemInfo.getProcessInfo');
+        const browserProcess = (processInfo || []).find(process => process.type === 'browser');
+        browser.__chromiumPid = browserProcess && browserProcess.id > 0 ? browserProcess.id : null;
+    } catch (_) {
+        browser.__chromiumPid = null;
+    } finally {
+        if (session) await session.detach().catch(() => {});
+    }
+    return browser.__chromiumPid;
+}
+
 async function sampleMemory(page, browser) {
     const pageMemory = await page.evaluate(async () => {
         const out = {jsHeap: performance.memory ? performance.memory.usedJSHeapSize : null, measureMemory: null};
@@ -49,7 +66,7 @@ async function sampleMemory(page, browser) {
     }).catch(() => ({jsHeap: null, measureMemory: null}));
     pageMemory.processRss = null;
     try {
-        const rootPid = browser.process()?.pid;
+        const rootPid = await chromiumPid(browser);
         if (rootPid) {
             const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], {encoding: 'utf8'});
             const children = new Map(), rss = new Map();
