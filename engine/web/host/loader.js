@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 import HostRuntime from './runtime.js';
 import createHostImports from './imports.js';
 import HostAudio from './audio.js';

@@ -604,7 +604,7 @@ fn held(mut c: C, h: (u64, bool)) {
 fn drop_held(mut c: C, h: (u64, bool)) { free(mut c, if h.1 { TD } else { TL }, h.0) }
 
 /// 数値でない値を入れたら、リストの「全部数値」の印を消す
-fn unmark(mut c: C, l: u64, h: (u64, bool), m: u64) {
+pub fn unmark(mut c: C, l: u64, h: (u64, bool), m: u64) {
     if h.1 || (m & 60) == 0 || is_pure_list(c, l) { return }
     c.get_(h.0)
     c.b(0xBF)
@@ -783,7 +783,9 @@ fn replace(mut c: C, l: u64, i: u64, x: u64) {
     let was_loc = c.idx_loc
     let was_list = c.idx_list
     if share { c.idx_src = i; c.idx_loc = t; c.idx_list = l }
-    let h = hold(mut c, x, c.sens[l])
+    // 範囲内の演算結果なら、再計算したときだけ数値の印を調べる
+    let checked = direct && is_arith(c.ns[x].op) && (m & 60) != 0 && !is_pure_list(c, l) && !c.imp[x] && effect_free(c, x)
+    let h = if checked { checked_result(mut c, x, l) } else { hold(mut c, x, c.sens[l]) }
     c.idx_src = was_src
     c.idx_loc = was_loc
     c.idx_list = was_list
