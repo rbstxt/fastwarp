@@ -229,6 +229,20 @@ const fastEngine = port => async () => {
                     };
                 } catch (_) {}
                 window.__wrapOwn(vm.runtime, 'updateThreadMap', 'iface:updateThreadMap');
+                if (!vm.runtime.__idleMonitorWrites) {
+                    vm.runtime.__idleMonitorWrites = true;
+                    const requestMonitor = vm.runtime.requestUpdateMonitor;
+                    vm.runtime.requestUpdateMonitor = function (delta) {
+                        if (window.__stats) {
+                            const writes = window.__stats.monitorWrites ||= {};
+                            const id = delta?.id ?? '?';
+                            const entry = writes[id] ||= {n: 0, first: delta?.value, last: delta?.value};
+                            entry.n++;
+                            entry.last = delta?.value;
+                        }
+                        return requestMonitor.apply(this, arguments);
+                    };
+                }
                 const runtimeEmit = vm.runtime.emit;
                 vm.runtime.emit = function (event, ...args) {
                     const start = performance.now();
@@ -264,7 +278,7 @@ const fastEngine = port => async () => {
             window.reset = () => {
                 window.frameRows = [];
                 window.t0 = performance.now();
-                window.__stats = {hostDraw: 0, renderDraw: 0, drew: 0, unchanged: 0, same: 0, penHeld: 0};
+                window.__stats = {hostDraw: 0, renderDraw: 0, drew: 0, unchanged: 0, same: 0, penHeld: 0, monitorWrites: {}};
                 window.__webgpu = {getCurrentTexture: 0, submit: 0, submits: 0};
             };
             vm.runtime._step = function () {
