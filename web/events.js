@@ -1,6 +1,7 @@
 import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
 import {ProjectRejected} from './project-guard.js';
 import {perfMark, perfSpan} from './perf-marks.js';
+import {monitorStructureVersion} from './monitor-structure.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
@@ -701,39 +702,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     });
     let lastVisibleMonitorsKey = null;
     let lastMonitorVisibility = null;
-    let monitorStructureVersion = 0;
     let monitorCacheState = null;
     let monitorCacheVersion = -1;
     let monitorCacheSize = -1;
     let monitorVisibleRecords = null;
-    const wrappedMonitorStates = new WeakSet();
-    const wrapMonitorState = state => {
-        if (!state || wrappedMonitorStates.has(state)) return;
-        wrappedMonitorStates.add(state);
-        const set = state.set.bind(state);
-        state.set = (id, delta) => {
-            const before = state.map.get(id);
-            const beforeVisible = before?.visible;
-            const result = set(id, delta);
-            const after = state.map.get(id);
-            if (!before || !after || beforeVisible !== after.visible) monitorStructureVersion++;
-            return result;
-        };
-        const remove = state.delete.bind(state);
-        state.delete = id => {
-            const size = state.map.size;
-            const result = remove(id);
-            if (state.map.size !== size) monitorStructureVersion++;
-            return result;
-        };
-        const filter = state.filter.bind(state);
-        state.filter = callback => {
-            const size = state.map.size;
-            const result = filter(callback);
-            if (state.map.size !== size) monitorStructureVersion++;
-            return result;
-        };
-    };
     runtime.on('PROJECT_LOADED', () => {
         invalidateBlocksJsonCache();
         lastSentBlocksJsonGeneration = -1;
@@ -756,15 +728,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         const state = runtime._monitorState;
         const stateMap = state?.map instanceof Map ? state.map : null;
         let monitors = null;
-        if (stateMap) {
-            wrapMonitorState(state);
-        } else {
-            monitors = monitorMap.values();
-        }
+        if (!stateMap) monitors = monitorMap.values();
         const size = stateMap ? stateMap.size : monitors.length;
+        const structureVersion = monitorStructureVersion(state);
         const unchangedStructure = stateMap &&
             state === monitorCacheState &&
-            monitorCacheVersion === monitorStructureVersion &&
+            monitorCacheVersion === structureVersion &&
             monitorCacheSize === size &&
             monitorVisibleRecords;
         if (unchangedStructure) {
@@ -778,7 +747,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
         if (stateMap) {
             monitorCacheState = state;
-            monitorCacheVersion = monitorStructureVersion;
+            monitorCacheVersion = structureVersion;
             monitorCacheSize = size;
             monitorVisibleRecords = visible;
         }

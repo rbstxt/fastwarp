@@ -14,6 +14,7 @@
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
 import {sameMonitorText} from '../monitor-format.js';
+import {monitorStructureVersion} from '../monitor-structure.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -701,9 +702,17 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             return items;
         };
         let visibleEntries = null;
+        let visibleState = null;
+        let visibleVersion = -1;
+        let visibleSize = -1;
         const entries = () => {
             const state = runtime._monitorState;
-            if (visibleEntries && !state.dirty) return visibleEntries;
+            const version = monitorStructureVersion(state);
+            const size = state.map.size;
+            if (visibleEntries && visibleState === state && visibleVersion === version && visibleSize === size) return visibleEntries;
+            visibleState = state;
+            visibleVersion = version;
+            visibleSize = size;
             visibleEntries = [];
             for (const record of state.map.values()) {
                 if (!record.visible) continue;
