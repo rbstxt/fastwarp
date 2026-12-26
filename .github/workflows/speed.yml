@@ -147,4 +147,4 @@ jobs:
           node tools/conform/rehearse-tier.mjs "$first" --out out/rehearse/tier.json
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: rehearse-numbers-${{ matrix.part }}, path: engine/out/rehearse/*.json, if-no-files-found: ignore }
+        with: { name: "rehearse-numbers-${{ matrix.part }}", path: engine/out/rehearse/*.json, if-no-files-found: ignore }
