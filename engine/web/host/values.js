@@ -133,14 +133,9 @@ export class Values {
 
     bitsToJS (bits) {
         bits = normalizeBits(bits);
-        // Decode once, including signed i64 arguments from wasm.
-        if (bits >= NUMBER_TAG_LIMIT) {
-            const tag = bits & TAG_MASK;
-            if (tag === STRING_TAG) return this.readString(Number(bits & PAYLOAD_MASK) >>> 0);
-            if (tag === BOOL_TAG) return (bits & 1n) !== 0n;
-        }
-        convU64[0] = bits;
-        return convF64[0];
+        if (isStringBits(bits)) return this.readString(stringPointer(bits));
+        if (isBoolBits(bits)) return (bits & 1n) !== 0n;
+        return bitsToNumber(bits);
     }
 
     jsToBits (value) {

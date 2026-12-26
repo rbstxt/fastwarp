@@ -917,15 +917,17 @@ export class Scheduler {
         const {runtime, s} = this, WORK_TIME = 0.75 * runtime.currentStepTime, limit = this.passLimit;
         runtime.updateCurrentMSecs();
         this.timer.start();
-        let words = this.i32;
-        words[s + S_FIRST] = words[s + S_AGAIN] = words[s + S_PASSES] = words[s + S_LEFT] = words[s + S_SAME] = 0;
-        runtime.values.f64[(s + S_LAST) >>> 1] = this.timer.startTime;
+        {
+            const {i32} = this;
+            i32[s + S_FIRST] = i32[s + S_AGAIN] = i32[s + S_PASSES] = i32[s + S_LEFT] = i32[s + S_SAME] = 0;
+            runtime.values.f64[(s + S_LAST) >>> 1] = this.timer.startTime;
+        }
         // Measurements that count the passes replace timeElapsed, and see every one.
         const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
         const {threads} = runtime.projectExports;
         let active = Infinity;
-        while (words[s + S_COUNT] > 0 && active > 0 && words[s + S_LEFT] !== -1 &&
-               (limit ? words[s + S_PASSES] < limit : this.timer.timeElapsed() < WORK_TIME &&
+        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 &&
+               (limit ? this.i32[s + S_PASSES] < limit : this.timer.timeElapsed() < WORK_TIME &&
                (runtime.turboMode || !runtime.redrawRequested))) {
             let failed = false;
             if (threads) {
@@ -947,29 +949,22 @@ export class Scheduler {
             active = failed ? 1 : i32[s + S_ACTIVE];
             const changed = i32[s + S_STOPPED] !== 0;
             runtime.syncVisualRedraw();
-            // A normal pass leaves no places to release and no stopped thread to remove.
-            words = this.i32;
-            if (words[s + S_DETACHED] || (words[s + S_STOPPED] & 1)) {
-                this._settle();
-                words = this.i32;
-            }
+            this._settle();
             // Neither the time, the input nor any variable is different in the next pass, so it would
             // go the same way. scratch-vm repeats it until the time for this frame has run out.
-            if (!changed && active === words[s + S_IDLE]) {
-                words[s + S_PASSES] = Math.max(words[s + S_PASSES], limit);
+            if (!changed && active === i32[s + S_IDLE]) {
+                this.i32[s + S_PASSES] = Math.max(this.i32[s + S_PASSES], limit);
                 break;
             }
         }
-        // A user-supplied clock can grow memory even on the last time check.
-        words = this.i32;
-        this.passes = words[s + S_PASSES];
-        if (words[s + S_UNMAT]) runtime.syncClones();
+        this.passes = this.i32[s + S_PASSES];
+        runtime.syncClones();
         if (this.loose.length) this.loose = this.loose.filter(place => {
             if (this.i32[place.at + T_PLACE] !== NOWHERE) return true;
             this._release(place);
             return false;
         });
-        return this.i32[s + S_ENDED] === 1 ? NOTHING : this._takeEnded();
+        return this._takeEnded();
     }
 }
 

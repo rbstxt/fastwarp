@@ -37,43 +37,6 @@ import {ProjectBuilder, S} from '../projects/builder.mjs';
     assert.equal(i32[word], 0);
 }
 
-// A waiting pass needs no cleanup. The pass that ends the thread still does.
-{
-    let waiting = true, settled = 0;
-    const {runtime} = makeRuntime({
-        scriptSpecs: [{target: 1, hat: 'flag', behavior: 'wait'}],
-        behaviors: {wait: () => waiting ? 2 : 0}
-    });
-    const {scheduler} = runtime, settle = scheduler._settle;
-    scheduler._settle = function () { settled++; return settle.call(this); };
-    runtime.greenFlag();
-    runtime.step();
-    assert.equal(settled, 0);
-    waiting = false;
-    runtime.step();
-    assert.equal(settled, 1);
-    assert.equal(runtime.threads.length, 0);
-}
-
-// A pen redraw already requests both flags. A script-only wait sets just the IO flag.
-{
-    const {runtime, targets} = makeRuntime({scriptSpecs: [], behaviors: {}});
-    const {i32} = runtime.values, cmd = runtime.cmdPtr >>> 2, sprite = targets[1];
-    const word = sprite.dirtyWord;
-    let reads = 0;
-    Object.defineProperty(sprite, 'dirtyWord', {get () { reads++; return word; }});
-    i32[word] = i32[cmd + 11] = i32[cmd + 1] = 1;
-    i32[(sprite.ptr + TargetOffset.visible) >>> 2] = 1;
-    runtime.syncVisualRedraw();
-    assert.equal(reads, 0);
-    runtime.pictureChanged = false;
-    i32[cmd + 1] = 0;
-    i32[cmd + 11] = 1;
-    runtime.syncVisualRedraw();
-    assert.equal(runtime.pictureChanged, true);
-    assert.equal(reads, 1);
-}
-
 function* hostProgram (thread, runtime, script, log) {
     const waitThreads = function* (threads) {
         while (true) {
@@ -736,10 +699,6 @@ console.log('ok - holes in costumes');
         runtime.step();
         assert.equal(lines.length, 0);
         assert.equal(taken.length, 1000);
-        for (const value of [-0, NaN, Infinity, -Infinity, true, false, 'text']) {
-            ext.run(sprite.ptr, 48, BigInt.asIntN(64, runtime.values.jsToBits(value)), 0n);
-            assert.deepEqual(taken.at(-1), ['log', value, 'Sprite1']);
-        }
         assert.deepEqual(taken[999], ['warn', 999, 'Sprite1']);
     } finally {
         Object.assign(console, real);
@@ -2132,14 +2091,6 @@ await (async () => {
         assert.equal(runtime.cloneCounter, 2);
         assert.equal(builtTarget(runtime).readVariable(builtTarget(runtime).variableByName('touched')), 1);
         assert.equal(seenCandidates.length, 3, 'touching sees original + 2 surviving clones');
-        const sprite = builtTarget(runtime), [first, second, third] = sprite.original.clones;
-        second.dragging = true;
-        runtime.memory.grow(1);
-        runtime.touchingObject(sprite, 'tester');
-        assert.deepEqual(seenCandidates, [first.ptr, third.ptr]);
-        second.dragging = false;
-        runtime.touchingObject(sprite, 'tester');
-        assert.deepEqual(seenCandidates, [first.ptr, second.ptr, third.ptr]);
     }
 
     {

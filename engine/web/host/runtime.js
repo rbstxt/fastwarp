@@ -642,12 +642,7 @@ export class HostRuntime {
         const first = this.getSpriteTargetByName(object);
         if (!first || !this.renderer.touchingTargets) return false;
         this.syncClones();
-        // No wasm runs while collecting candidates. Read the same drag bit as HostTarget.dragging.
-        const candidates = [], clones = first.original.clones, i32 = this.values.i32;
-        for (let i = 0; i < clones.length; i++) {
-            const clone = clones[i];
-            if (!clone.disposed && !(i32[(clone.ptr + TargetOffset.draggable) >>> 2] & 2)) candidates.push(clone.ptr);
-        }
+        const candidates = first.original.clones.filter(clone => !clone.dragging && !clone.disposed).map(clone => clone.ptr);
         return !!this.renderer.touchingTargets(this.memory, target.ptr, candidates);
     }
 
@@ -712,10 +707,8 @@ export class HostRuntime {
 
     _syncTargets (i32, cmd) {
         this.targetsClean = false;
-        if (i32[this.scheduler.s + S_UNMAT]) {
-            this.syncClones();
-            i32 = this.values.i32;
-        }
+        this.syncClones();
+        i32 = this.values.i32;
         i32[cmd + 11] = 0;
         // Hiding a sprite asks for no redraw, but its bubble goes with it and comes back with it.
         for (const target of this.speakers) {
@@ -724,8 +717,6 @@ export class HostRuntime {
             target.bubble.shown = visible;
             this._setRedraw(true, i32);
         }
-        // Once both flags are set, no dirty sprite can request anything more.
-        if (this.pictureChanged && i32[(this.ioPtr + 20) >>> 2]) return;
         for (const target of this.targets) {
             if (target.disposed) continue;
             if (i32[target.dirtyWord] && (i32[(target.ptr + TargetOffset.visible) >>> 2] || target.isStage)) {
@@ -787,12 +778,11 @@ export class HostRuntime {
 
     _step () {
         // Remove threads killed outside the previous sequencer pass, mirroring runtime._step.
-        const scheduler = this.scheduler;
-        if (scheduler.stopped) scheduler.sweep();
+        this.scheduler.sweep();
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
         if (this.waits.length || this.unsays.length) this._keepPromises();
-        if (scheduler.i32[scheduler.s + S_UNMAT]) this.syncClones();
+        this.syncClones();
         // Edge-activated hats are evaluated before every execution pass.
         if (this.scriptsByHat.has('touching')) this.startHats('touching', null, null, true);
         if (this.scriptsByHat.has('greater')) this.startHats('greater', null, null, true);
@@ -803,7 +793,7 @@ export class HostRuntime {
             this.clearTargetDirty();
         }
         this.redrawRequested = false;
-        const doneScripts = scheduler.stepThreads();
+        const doneScripts = this.scheduler.stepThreads();
         if (this.extensions.lines) this.extensions.endFrame();
         this.flushPendingMemoryFrees();
         if (this.monitors && this.monitors.update) this.monitors.update();
