@@ -968,18 +968,7 @@ impl Editor {
                             let label = self
                                 .layout
                                 .block(&script.root)
-                                .map(|b| {
-                                    if b.measure.decorations.is_empty() {
-                                        layout::block_label_without_measure(
-                                            &self.definitions,
-                                            &self.workspace,
-                                            root_block,
-                                        )
-                                        .unwrap_or_else(|| block_label(b, &root_block.opcode))
-                                    } else {
-                                        block_label(b, &root_block.opcode)
-                                    }
-                                })
+                                .map(|b| block_label(b, &root_block.opcode))
                                 .unwrap_or_else(|| root_block.opcode.replace('_', " "));
                             hat_groups.entry(label).or_default().push(Location::Block {
                                 target: target_id.to_owned(),
