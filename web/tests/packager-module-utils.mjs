@@ -22,6 +22,9 @@ export const makePackagerModuleCopy = async testContext => {
     for (const entry of ['escape-inline.js', 'options-codec.js']) {
         fs.copyFileSync(path.join(webRoot, 'packager', entry), path.join(copyRoot, 'web', 'packager', entry));
     }
+    fs.mkdirSync(path.join(copyRoot, 'web', 'packager', 'scaffolding'), {recursive: true});
+    fs.copyFileSync(path.join(webRoot, 'packager', 'scaffolding', 'packaged-values.js'),
+        path.join(copyRoot, 'web', 'packager', 'scaffolding', 'packaged-values.js'));
     fs.cpSync(path.join(webRoot, '..', 'engine', 'web'), path.join(copyRoot, 'engine', 'web'), {
         recursive: true,
         filter: source => !source.endsWith('music.pack'),

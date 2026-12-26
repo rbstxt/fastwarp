@@ -20,7 +20,7 @@ import {Adapter} from './adapter.js';
 import encodeBigString from './encode-big-string.js';
 import pako from 'pako';
 import {escapeInlineScriptSource, escapeInlineStyleSource, stringifyForInlineScript} from '../escape-inline.js';
-import {precompileProject} from './precompile.js';
+import {precompileProject, compressEmbeddedBinary} from './precompile.js';
 import {analyzePackagedFonts, BUILT_IN_FONTS} from './analyze-fonts.js';
 
 const PROGRESS_LOADED_SCRIPTS = 0.1;
@@ -120,15 +120,6 @@ for (const embeddedFontName of Object.keys(embeddedFontData)) {
   });
 }
 `;
-
-const compressEmbeddedBinary = bytes => {
-  const compressed = pako.deflate(bytes, {level: 9});
-  // Base85 expands bytes by 25%. Only compressed data that stays smaller after that
-  // expansion is worth inflating when the export starts.
-  return compressed.length * 5 + 256 < bytes.length * 4
-    ? {data: compressed, inflatedLength: bytes.length}
-    : {data: bytes, inflatedLength: 0};
-};
 
 const embeddedBinaryObject = bytes => {
   const embedded = compressEmbeddedBinary(bytes);
@@ -443,11 +434,27 @@ class Packager extends EventTarget {
       texts.push(await this.fetchLargeAsset('addons', 'text'));
     }
     const [precompiled, music, fonts] = await Promise.all([precompiledPromise, musicPromise, fontsPromise]);
+    if (precompiled && precompiled.projectJson) {
+      await this.replaceProjectJson(precompiled.projectJson);
+    }
     if (precompiled || music || fonts.length) texts.push(decodeBase85ForEmbeddedAsset);
     if (precompiled) texts.push(generatePrecompiledScript(precompiled));
     if (music) texts.push(generateLazyMusicScript(music));
     if (fonts.length) texts.push(generatePackagedFontsScript(fonts));
     this.script = escapeInlineScriptSource(texts.join('\n'));
+  }
+
+  async replaceProjectJson (projectJson) {
+    const JSZip = await getJSZip();
+    const zip = await JSZip.loadAsync(this.project.arrayBuffer);
+    const file = zip.file('project.json') || zip.file(/^([^/]*\/)?project\.json$/)[0];
+    if (!file) return;
+    zip.file(file.name, projectJson);
+    // Keep the archive deterministic and otherwise identical to the one sbdl produced.
+    const date = new Date('Fri, 31 Dec 2021 00:00:00 GMT');
+    for (const entry of Object.values(zip.files)) entry.date = date;
+    const bytes = await zip.generateAsync({type: 'uint8array', compression: 'DEFLATE'});
+    this.project.arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
   computeWindowSize () {

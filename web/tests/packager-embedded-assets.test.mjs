@@ -21,15 +21,24 @@ const costume = (id, name, cx = 20, cy = 20) => ({
 const RED = '22222222222222222222222222222222';
 const WHITE = '11111111111111111111111111111111';
 
-const makeSb3 = async (JSZip, {svg = '<rect width="40" height="40" fill="#f00"/>', blocks = {}, extensions = []} = {}) => {
+const makeSb3 = async (JSZip, {
+    svg = '<rect width="40" height="40" fill="#f00"/>',
+    blocks = {},
+    extensions = [],
+    stageVariables = {},
+    stageLists = {},
+    spriteVariables = {},
+    spriteLists = {},
+    monitors = [],
+} = {}) => {
     const redSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">${svg}</svg>`;
     const whiteSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect width="480" height="360" fill="white"/></svg>';
     const project = {
         targets: [
-            {isStage: true, name: 'Stage', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume(WHITE, 'white', 240, 180)], sounds: [], volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null},
-            {isStage: false, name: 'Sprite1', variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume(RED, 'red')], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
+            {isStage: true, name: 'Stage', variables: stageVariables, lists: stageLists, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume(WHITE, 'white', 240, 180)], sounds: [], volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on', textToSpeechLanguage: null},
+            {isStage: false, name: 'Sprite1', variables: spriteVariables, lists: spriteLists, broadcasts: {}, blocks, comments: {}, currentCostume: 0, costumes: [costume(RED, 'red')], sounds: [], volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'},
         ],
-        monitors: [], extensions, meta: {semver: '3.0.0', vm: '0.2.0', agent: 'packager asset test'},
+        monitors, extensions, meta: {semver: '3.0.0', vm: '0.2.0', agent: 'packager asset test'},
     };
     const zip = new JSZip();
     zip.file('project.json', JSON.stringify(project));
@@ -61,7 +70,7 @@ const packageSb3Detailed = async (t, arrayBuffer, analysis = {}) => {
     };
     packager.options = Packager.DEFAULT_OPTIONS();
     const result = await packager.package();
-    return {html: decode(result.data), adapter};
+    return {html: decode(result.data), adapter, packager};
 };
 const packageSb3 = async (t, arrayBuffer, usesMusic = false) =>
     (await packageSb3Detailed(t, arrayBuffer, {usesMusic})).html;
@@ -172,6 +181,91 @@ test('a precompiled artifact starts the same project as a fresh compile', {skip:
     assert.equal(x(packaged.runtime), x(fresh.runtime));
 });
 
+
+test('stripInitialValues blanks only values the static image can restore', async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {stripInitialValues} = await modules.import('packager/precompile.js');
+    const encode = value => new TextEncoder().encode(JSON.stringify(value));
+    const project = {targets: [
+        {isStage: true, variables: {a: ['alpha', 12], b: ['beta', 'kept']}, lists: {l: ['items', [1, 2]], empty: ['empty', []]}},
+        {isStage: false, variables: {c: ['c', true]}, lists: {}},
+    ]};
+    const info = {targets: [
+        {isStage: true, variables: [{id: 'a', name: 'alpha'}], lists: [{id: 'l', name: 'items'}]},
+        {isStage: false, variables: [], lists: []},
+    ]};
+    const stripped = stripInitialValues(encode(project), JSON.stringify(info));
+    assert.ok(stripped);
+    const out = JSON.parse(stripped);
+    assert.deepEqual(out.targets[0].variables.a, ['alpha', '']);
+    assert.deepEqual(out.targets[0].variables.b, ['beta', 'kept']);
+    assert.deepEqual(out.targets[0].lists.l, ['items', []]);
+    assert.deepEqual(out.targets[0].lists.empty, ['empty', []]);
+    assert.deepEqual(out.targets[1].variables.c, ['c', true]);
+    assert.equal(stripInitialValues(encode(project), JSON.stringify({targets: [
+        {isStage: false, variables: [], lists: []},
+        {isStage: true, variables: [], lists: []},
+    ]})), null);
+    assert.equal(stripInitialValues(encode({targets: [{isStage: true, variables: {a: ['a', '']}, lists: {}}]}), JSON.stringify({targets: [
+        {isStage: true, variables: [{id: 'a'}], lists: []},
+    ]})), null);
+});
+
+test('precompiled exports strip initial values and their image restores them', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const monitors = [{id: 'score', mode: 'default', opcode: 'data_variable', params: {VARIABLE: 'score'}, spriteName: null, value: 12.5, width: 0, height: 0, x: 5, y: 5, visible: true}];
+    const arrayBuffer = await makeSb3(JSZip, {
+        blocks: {
+            flag: block('event_whenflagclicked', {next: 'move', topLevel: true, x: 0, y: 0}),
+            move: block('motion_changexby', {parent: 'flag', inputs: {DX: [1, [4, '10']]}}),
+        },
+        stageVariables: {
+            score: ['score', 12.5],
+            text: ['text', 'hello 🌍 "quoted"'],
+            flag: ['flag', true],
+            typed: ['typed', '007'],
+        },
+        stageLists: {
+            words: ['words', ['a', 'b', 'c']],
+            nums: ['nums', [1, 2, 3]],
+            zeros: ['zeros', [0, 0, 0]],
+            empty: ['empty', []],
+        },
+        spriteVariables: {hp: ['hp', 42]},
+        spriteLists: {path: ['path', ['up', 'left']]},
+        monitors,
+    });
+    const originalZip = await JSZip.loadAsync(arrayBuffer);
+    const projectBytes = await originalZip.file('project.json').async('uint8array');
+    const {html, packager} = await packageSb3Detailed(t, arrayBuffer);
+    assert.equal(html.includes('FASTWARP_PRECOMPILED_PROJECT'), true);
+    const exported = JSON.parse(await (await JSZip.loadAsync(packager.project.arrayBuffer)).file('project.json').async('text'));
+    assert.deepEqual(exported.targets[0].variables.score, ['score', '']);
+    assert.deepEqual(exported.targets[0].variables.text, ['text', '']);
+    assert.deepEqual(exported.targets[0].lists.words, ['words', []]);
+    assert.deepEqual(exported.targets[0].lists.empty, ['empty', []]);
+    assert.deepEqual(exported.targets[1].variables.hp, ['hp', '']);
+    assert.deepEqual(exported.monitors, monitors);
+
+    const loader = await import(pathToFileURL(path.join(modules.root, 'engine', 'web', 'host', 'loader.js')).href);
+    const readBinary = name => fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
+    const compiled = await loader.compileProjectArtifacts({
+        projectBytes, rtBytes: readBinary('rt.wasm'), bwcBytes: readBinary('bwc.wasm'), env: {now: () => 0, random: () => 0.5}, featureFlags: 0,
+    });
+    const {readPrecompiledValues} = await modules.import('scaffolding/packaged-values.js');
+    const restored = readPrecompiledValues({image: compiled.output.image, info: compiled.output.info, base: compiled.base});
+    assert.equal(restored[0].variables.score, 12.5);
+    assert.equal(restored[0].variables.text, 'hello 🌍 "quoted"');
+    assert.equal(restored[0].variables.flag, true);
+    assert.equal(restored[0].variables.typed, '007');
+    assert.deepEqual(restored[0].lists.words, ['a', 'b', 'c']);
+    assert.deepEqual(restored[0].lists.nums, [1, 2, 3]);
+    assert.deepEqual(restored[0].lists.zeros, [0, 0, 0]);
+    assert.deepEqual(restored[0].lists.empty, []);
+    assert.equal(restored[1].variables.hp, 42);
+    assert.deepEqual(restored[1].lists.path, ['up', 'left']);
+});
 
 test('the generated precompiled artifact script inflates back to the exact compiled bytes', {skip: !canRun}, async t => {
     const modules = await makePackagerModuleCopy(t);

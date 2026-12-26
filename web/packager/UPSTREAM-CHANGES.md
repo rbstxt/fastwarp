@@ -18,6 +18,7 @@ FastWarp changes in this branch:
   unavailable instead of downloading them from TurboWarp's server;
 - adapts webpack asset, CSS-module and extension-worker loading so exported single-file HTML works offline;
 - compiles sb3 project data while packaging and embeds the resulting wasm and static image compressed when deflate wins, so supported exports start without the compiler wasm;
+- blanks initial variable and list values in the exported project.json when the compiled static image carries them, and restores them into scratch-vm from that image before the project starts;
 - builds a reduced scaffolding without custom-extension workers, unused large extensions or duplicate instrument mp3s, selecting the full scaffolding whenever analysis cannot prove those parts absent;
 - embeds only the instrument sample pack and built-in SVG fonts that the serialized project can reach;
 - replaces scratch-storage in packaged scaffolding with a small asset store: exported projects never use its fetch worker, upload machinery or retrying proxy tools;

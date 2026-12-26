@@ -18,6 +18,7 @@ import {isValidListValue, isValidVariableValue} from './verify-value.js';
 import defaultMessages from './messages.json';
 import styles from './style.css';
 import {connectBlood} from '../../blood/index.js';
+import {readPrecompiledValues} from './packaged-values.js';
 
 const getEventXY = (e) => {
   if (e.touches && e.touches[0]) {
@@ -483,10 +484,39 @@ class Scaffolding extends EventTarget {
     }
   }
 
+  _restorePrecompiledValues () {
+    const precompiled = globalThis.FASTWARP_PRECOMPILED_PROJECT;
+    if (!precompiled || this._precompiledValuesRestored) return;
+    this._precompiledValuesRestored = true;
+    try {
+      const restored = readPrecompiledValues(precompiled);
+      const targets = this.vm.runtime.targets.filter(target => target.isOriginal);
+      // scratch-vm replaces XML-unsafe characters in variable ids while loading.
+      const safeId = id => id.replace(/[<>&'"]/g, c => ({'<': 'lt', '>': 'gt', '&': 'amp', "'": 'apos', '"': 'quot'}[c]));
+      for (let i = 0; i < restored.length && i < targets.length; i++) {
+        const target = targets[i], values = restored[i];
+        for (const [id, value] of Object.entries(values.variables)) {
+          const variable = target.variables[id] || target.variables[safeId(id)];
+          if (variable) variable.value = value;
+        }
+        for (const [id, items] of Object.entries(values.lists)) {
+          const list = target.variables[id] || target.variables[safeId(id)];
+          if (list) {
+            list.value = items;
+            list._monitorUpToDate = false;
+          }
+        }
+      }
+    } catch (error) {
+      console.warn('[FastWarp] could not restore initial values from the compiled artifact', error);
+    }
+  }
+
   loadProject (data) {
     return loadFonts()
       .then(() => this.vm.loadProject(data))
       .then(() => {
+        this._restorePrecompiledValues();
         this.renderer.draw();
         // Render again after a short delay because some costumes are loaded async
         setTimeout(() => {

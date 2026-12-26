@@ -14,8 +14,8 @@ const block = (opcode, more = {}) => ({opcode, next: null, parent: null, inputs:
 const costume = (id, name, cx, cy) => ({name, bitmapResolution: 1, dataFormat: 'svg', assetId: id, md5ext: `${id}.svg`, rotationCenterX: cx, rotationCenterY: cy});
 const project = {
     targets: [
-        {isStage: true, name: 'Stage', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume(WHITE, 'white', 240, 180)], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
-        {isStage: false, name: 'Red', variables: {}, lists: {}, broadcasts: {}, blocks: {
+        {isStage: true, name: 'Stage', variables: {score: ['score', 7]}, lists: {items: ['items', ['alpha', 'beta']]}, broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0, costumes: [costume(WHITE, 'white', 240, 180)], sounds: [], volume: 100, layerOrder: 0, tempo: 60},
+        {isStage: false, name: 'Red', variables: {hp: ['hp', 3]}, lists: {}, broadcasts: {}, blocks: {
             flag: block('event_whenflagclicked', {next: 'go', topLevel: true, x: 0, y: 0}),
             go: block('motion_gotoxy', {parent: 'flag', next: 'move', inputs: {X: [1, [4, '0']], Y: [1, [4, '0']]}, fields: {}}),
             move: block('motion_changexby', {parent: 'go', inputs: {DX: [1, [4, '20']]}, fields: {}}),

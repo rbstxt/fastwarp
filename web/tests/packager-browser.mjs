@@ -73,6 +73,14 @@ const runExported = async (url, name, localOnly) => {
     await page.goto(url);
     await page.waitForSelector('#launch:not([hidden])');
     assert.equal(await page.evaluate(() => Boolean(window.FASTWARP_PRECOMPILED_PROJECT?.wasm)), true, `${name}: precompiled project embedded`);
+    const restored = await page.evaluate(() => ({
+        score: window.scaffolding.getVariable('score'),
+        items: window.scaffolding.getList('items'),
+        hp: window.vm.runtime.getSpriteTargetByName('Red').variables.hp.value,
+    }));
+    assert.equal(restored.score, 7, `${name}: initial variable restored from the image`);
+    assert.deepEqual(restored.items, ['alpha', 'beta'], `${name}: initial list restored from the image`);
+    assert.equal(restored.hp, 3, `${name}: initial sprite variable restored from the image`);
     await page.click('#launch');
     try {
         await page.waitForFunction(() => window.vm?.blood?.running === true);
@@ -113,6 +121,22 @@ const runExported = async (url, name, localOnly) => {
     await page.close();
 };
 
+// Runs an exported page with the engine switched off, so scratch-vm is the fallback path.
+const runFallback = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    assert.equal(await page.evaluate(() => window.scaffolding.getVariable('score')), 7, `${name}: variable restored`);
+    assert.deepEqual(await page.evaluate(() => window.scaffolding.getList('items')), ['alpha', 'beta'], `${name}: list restored`);
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm.runtime.targets.find(target => target.name === 'Red')?.x === 20);
+    assert.equal(await page.evaluate(() => window.vm.blood?.status), 'switched off', `${name}: scratch-vm ran`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
 try {
     const errors = [];
     const page = await browser.newPage({viewport: {width: 900, height: 600}, locale: 'en-US'});
@@ -137,10 +161,15 @@ try {
     assert.match(await pack('html', html), /\.html$/);
     assert.ok(fs.readFileSync(html, 'utf8').includes('FastWarp packager browser test'));
     await runExported(pathToFileURL(html).href, 'html', true);
+    await runFallback(`${pathToFileURL(html).href}?engine=vm`, 'html-vm');
 
     const zipFile = path.join(outDir, 'packaged-project.zip');
     assert.match(await pack('zip', zipFile), /\.zip$/);
     const unpacked = path.resolve('web/dist/packaged-zip');
+    const exportedProject = JSON.parse(await (await JSZip.loadAsync(fs.readFileSync(zipFile))).file('assets/project.json').async('text'));
+    assert.deepEqual(exportedProject.targets[0].variables.score, ['score', ''], 'zip export strips initial values');
+    assert.deepEqual(exportedProject.targets[0].lists.items, ['items', []], 'zip export strips initial lists');
+    assert.equal(exportedProject.targets[1].variables.hp[1], '', 'zip export strips sprite initial values');
     const zip = await JSZip.loadAsync(fs.readFileSync(zipFile));
     for (const entry of Object.values(zip.files)) {
         if (entry.dir) continue;
