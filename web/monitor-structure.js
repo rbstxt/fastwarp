@@ -5,15 +5,24 @@ function revisionsFor(state) {
     if (!state || !(state.map instanceof Map)) return null;
     const existing = versions.get(state);
     if (existing) return existing;
-    const version = {value: 0, tick: 0, records: new WeakMap()};
+    const version = {value: 0, tick: 0, records: new WeakMap(), patched: new WeakSet()};
     versions.set(state, version);
     const set = state.set.bind(state);
     state.set = (id, delta) => {
         const before = state.map.get(id);
         const beforeVisible = before?.visible;
+        if (before && typeof before.merge === 'function' && !version.patched.has(before)) {
+            version.patched.add(before);
+            const merge = before.merge.bind(before);
+            before.merge = change => {
+                const changed = merge(change);
+                if (changed) version.records.set(before, ++version.tick);
+                return changed;
+            };
+        }
         const result = set(id, delta);
         const after = state.map.get(id);
-        if (after) version.records.set(after, ++version.tick);
+        if (!before && after) version.records.set(after, ++version.tick);
         if (!before || !after || beforeVisible !== after.visible) version.value++;
         return result;
     };
