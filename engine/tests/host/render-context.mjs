@@ -147,6 +147,12 @@ function openRuntime () {
     return {rt, e, freed};
 }
 
+// The loader tells the runtime every costume's size.
+function tellSizes (e, renderer) {
+    const {costumes} = renderer.costumes, at = e.rt_metrics(costumes.length) >>> 3, d = new Float64Array(e.memory.buffer);
+    costumes.forEach((c, i) => d.set([c.width, c.height, c.centerX, c.centerY], at + (i * 4)));
+}
+
 // A sprite as the compiler lays it out: at (x, y), facing 90, size 100, visible, wearing costume `costume`.
 function sprite (e, x, y, costume = 0, color = 0) {
     const ptr = e.rt_alloc(272) >>> 0;
@@ -186,6 +192,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const large = bitmapCostume(600, 500, [220, 90, 40, 255]); // a texture of its own
     renderer.costumes.costumes[0] = small;
     renderer.costumes.costumes[1] = large;
+    tellSizes(e, renderer);
     const t0 = sprite(e, 0, 0, 0), t1 = sprite(e, 60, 20, 1, 80); // t1 has a color effect
     renderer.setBubble(t0, 'hello', false);
     const video = new VideoLayer(renderer);
@@ -279,7 +286,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     assert.equal(renderer.penSilDirty, true);
     assert.equal(renderer.texelBits, 16, 'texel answer asked again');
     assert.equal(renderer._calm, null);
-    assert.equal(renderer._clearQuery, null);
+    assert.ok(renderer._clearQuery && renderer._clearQuery.program.generation === fake.generation, 'solid-check program made again on restore');
     assert.equal(renderer.costumes.holders.size, 0, 'costume textures rebuilt on demand');
     assert.ok([...renderer._programs.values()].every(program => program.generation === fake.generation), 'no old sprite program kept');
     assert.equal(renderer.instancePrograms.length, 64);
@@ -304,7 +311,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     assert.ok(large.bitmapVariant._solidQuery && large.bitmapVariant._solidQuery.generation === fake.generation);
     assert.equal(renderer._penAgain(2), 2);
     renderer._penSettle();
-    assert.ok(renderer._calm && renderer._calm.program.generation === fake.generation);
+    assert.ok(renderer._calm && renderer._diffProgram.generation === fake.generation);
     renderer.drew = true; renderer.submit();
     assert.equal(renderer.fences.length, 1);
     renderer.dispose();
@@ -326,6 +333,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     renderer.costumes.costumes[0] = gone;
     renderer.costumes.costumes[1] = closed;
     renderer.costumes.costumes[2] = kept;
+    tellSizes(e, renderer);
     fake.lose();
     canvas.dispatch('webglcontextlost');
     fake.restore();
@@ -340,6 +348,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const t = sprite(e, 0, 0, 0);
     e.rt_pen_stamp(t);
     renderer.costumes.costumes[0] = gone;
+    tellSizes(e, renderer);
     renderer.drawFrame(e.memory, e.rt_cmd(), [t]);
     assert.ok(gone.bitmapVariant && gone.bitmapVariant.texture.generation === fake.generation, 'drawn from the reopened picture');
     renderer.dispose();
@@ -353,6 +362,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const {rt, e} = openRuntime();
     renderer.bindRuntime(rt);
     renderer.costumes.costumes[0] = bitmapCostume(40, 30);
+    tellSizes(e, renderer);
     const t = sprite(e, 0, 0, 0);
     e.rt_pen_stamp(t);
     renderer.drawFrame(e.memory, e.rt_cmd(), [t]);

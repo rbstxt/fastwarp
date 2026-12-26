@@ -219,3 +219,19 @@ console.log('stamp sets and call positions passed');
     assert.deepEqual(runs[2], runs[0]);
 }
 console.log('pen command streams passed');
+
+// A text that grows in place: the kept input must stay as it was when the procedure began.
+for (const mode of ['reuse', 'checkReuse']) {
+    const b = new ProjectBuilder();
+    const grow = (name, n, piece) => b.stmt('control_repeat', {TIMES: n, SUBSTACK: b.setVar(name, b.expr('operator_join', {STRING1: b.variableExpr(name), STRING2: piece}))});
+    const p = b.procedure('grow', [], [grow('text', 40, 'ab'), b.changeVar('total', 1)], {warp: true});
+    const start = b.procedure('start', [], [b.setVar('text', 'begin'), grow('text', 30, 'xy')], {warp: true});
+    const body = [];
+    for (let k = 0; k < 6; k++) body.push(b.callProc(start, []), b.setVar('total', 0), b.callProc(p, []), b.setVar(`out${k}`, b.variableExpr('text')), grow('text', 3, 'z'), b.setVar(`more${k}`, b.variableExpr('text')));
+    b.flag(body);
+    const bytes = Buffer.from(JSON.stringify(b.json()));
+    const off = await run(bytes, {}), on = await run(bytes, {[mode]: true});
+    assert.deepEqual(on.vars, off.vars);
+    assert.ok(on.hits > 0n, 'the growing text is used again');
+}
+console.log('reuse PASS');

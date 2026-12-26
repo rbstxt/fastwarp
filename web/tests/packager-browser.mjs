@@ -7,7 +7,7 @@ import {createRequire} from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {JSZip, projectName} from './packager-fixture.mjs';
+import {JSZip, cloudProjectName, fixtureProject, projectName} from './packager-fixture.mjs';
 
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? '../../tools/pixeldiff/node_modules/playwright');
@@ -24,7 +24,10 @@ const browser = await chromium.launch({
 
 const watch = (page, name, errors) => {
     page.setDefaultTimeout(timeout);
-    page.on('pageerror', error => errors.push(`${name}: ${error.stack ?? error.message}`));
+    page.on('pageerror', error => {
+        console.log(`[${name}:pageerror] ${error.stack ?? error.message}`);
+        errors.push(`${name}: ${error.stack ?? error.message}`);
+    });
     page.on('console', message => {
         console.log(`[${name}:${message.type()}] ${message.text()}`);
         if (message.type() === 'error') errors.push(`${name}: ${message.text()}`);
@@ -72,6 +75,15 @@ const runExported = async (url, name, localOnly) => {
     });
     await page.goto(url);
     await page.waitForSelector('#launch:not([hidden])');
+    assert.equal(await page.evaluate(() => Boolean(window.FASTWARP_PRECOMPILED_PROJECT?.wasm)), true, `${name}: precompiled project embedded`);
+    const restored = await page.evaluate(() => ({
+        score: window.scaffolding.getVariable('score'),
+        items: window.scaffolding.getList('items'),
+        hp: window.vm.runtime.getSpriteTargetByName('Red').variables.hp.value,
+    }));
+    assert.equal(restored.score, 7, `${name}: initial variable restored from the image`);
+    assert.deepEqual(restored.items, ['alpha', 'beta'], `${name}: initial list restored from the image`);
+    assert.equal(restored.hp, 3, `${name}: initial sprite variable restored from the image`);
     await page.click('#launch');
     try {
         await page.waitForFunction(() => window.vm?.blood?.running === true);
@@ -112,6 +124,260 @@ const runExported = async (url, name, localOnly) => {
     await page.close();
 };
 
+// Runs an exported page with the engine switched off, so scratch-vm is the fallback path.
+const runFallback = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    assert.equal(await page.evaluate(() => window.scaffolding.getVariable('score')), 7, `${name}: variable restored`);
+    assert.deepEqual(await page.evaluate(() => window.scaffolding.getList('items')), ['alpha', 'beta'], `${name}: list restored`);
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm.runtime.getSpriteTargetByName('Red')?.x === 20);
+    assert.equal(await page.evaluate(() => window.vm.blood?.status), 'switched off', `${name}: scratch-vm ran`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
+// A project whose scratch-vm state changes before the green flag must start the engine with that state.
+const runPreStartState = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    await page.evaluate(() => {
+        const runtime = window.vm.runtime;
+        const stage = runtime.getTargetForStage();
+        const red = runtime.getSpriteTargetByName('Red');
+        const blue = runtime.getSpriteTargetByName('Blue');
+        const set = (target, id, value) => { target.lookupVariableById(id).value = value; };
+        set(stage, 'score', 99.5);
+        set(stage, 'label', 'changed');
+        set(stage, 'flag', true);
+        set(stage, 'blank', 'not blank');
+        set(stage, 'items', ['x']);
+        set(stage, 'empty', ['a', 'b', 'c']);
+        set(red, 'hp', 'many');
+        set(red, 'path', ['down', 'left', 'right']);
+        stage.tempo = 123;
+        stage.volume = 55;
+        red.direction = 45; red.size = 150; red.visible = false;
+        red.draggable = true; red.rotationStyle = 'left-right'; red.currentCostume = 1; red.volume = 35;
+        red.setEffect('ghost', 25);
+        blue.x = -80; blue.y = 60; blue.direction = -90; blue.size = 50; blue.visible = true;
+        blue.draggable = true; blue.rotationStyle = "don't rotate"; blue.volume = 20;
+        red.goToFront();
+    });
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm?.blood?.running === true);
+    const state = await page.evaluate(() => {
+        const session = window.vm.blood.session();
+        const runtime = window.vm.runtime;
+        const read = (target, twin) => {
+            const variables = {};
+            for (const entry of twin.info.variables) variables[entry.id] = twin.readVariable(entry);
+            const lists = {};
+            for (const entry of twin.info.lists) lists[entry.id] = twin.readListItems(entry, 0, twin.listLength(entry));
+            return {
+                name: twin.name, variables, lists,
+                x: twin.x, y: twin.y, direction: twin.direction, size: twin.size, volume: twin.volume,
+                visible: twin.visible, draggable: twin.draggable, rotationStyle: twin.rotationStyle,
+                costume: twin.costumeIndex,
+            };
+        };
+        const pairs = {};
+        for (const pair of session.pairs) pairs[pair.twin.name] = read(pair.target, pair.twin);
+        return {
+            pairs,
+            order: session.twin.executableTargets.map(target => target.name),
+            scratchOrder: runtime.executableTargets.filter(target => target.isOriginal).map(target => target.getName()),
+            tempo: session.twin.extensions.tempo,
+            stageTempo: session.twin.info.targets[0].tempo,
+        };
+    });
+    assert.deepEqual(state.pairs.Stage.variables, {score: 99.5, label: 'changed', flag: true, blank: 'not blank'});
+    assert.deepEqual(state.pairs.Stage.lists, {items: ['x'], empty: ['a', 'b', 'c']});
+    assert.deepEqual(state.pairs.Red.variables, {hp: 'many'});
+    assert.deepEqual(state.pairs.Red.lists, {path: ['down', 'left', 'right']});
+    assert.deepEqual(
+        [state.pairs.Red.direction, state.pairs.Red.size, state.pairs.Red.volume,
+            state.pairs.Red.visible, state.pairs.Red.draggable, state.pairs.Red.rotationStyle, state.pairs.Red.costume],
+        [45, 150, 35, false, true, 1, 1],
+        `${name}: Red look and costume`,
+    );
+    assert.deepEqual(
+        [state.pairs.Blue.x, state.pairs.Blue.y, state.pairs.Blue.direction, state.pairs.Blue.size, state.pairs.Blue.volume,
+            state.pairs.Blue.visible, state.pairs.Blue.draggable, state.pairs.Blue.rotationStyle],
+        [-80, 60, -90, 50, 20, true, true, 2],
+        `${name}: Blue look`,
+    );
+    assert.deepEqual(state.scratchOrder, ['Stage', 'Blue', 'Red'], `${name}: scratch-vm layer order`);
+    assert.deepEqual(state.order, state.scratchOrder, `${name}: engine layer order`);
+    assert.equal(state.tempo, 123, `${name}: tempo`);
+    assert.equal(state.stageTempo, 123, `${name}: stage tempo info`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
+// Values received from a cloud server before the green flag must win over the packaged initial value.
+const runCloudUpdate = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    await page.evaluate(() => {
+        window.__cloudUpdates = [];
+        const manager = window.scaffolding.cloudManager;
+        const updateVariable = manager.updateVariable.bind(manager);
+        manager.updateVariable = (name, value) => {
+            window.__cloudUpdates.push([name, value]);
+            return updateVariable(name, value);
+        };
+        window.vm.postIOData('cloud', {varUpdate: {name: 'cloud', value: 42}});
+    });
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm?.blood?.running === true);
+    await page.waitForTimeout(200);
+    const state = await page.evaluate(() => {
+        const session = window.vm.blood.session();
+        const stage = session.pairs.find(pair => pair.target.isStage);
+        const entry = stage.twin.info.variables.find(variable => variable.id === 'cloud');
+        return {
+            engine: stage.twin.readVariable(entry),
+            scratch: window.vm.runtime.getTargetForStage().variables.cloud.value,
+            updates: window.__cloudUpdates,
+        };
+    });
+    assert.equal(state.engine, 42, `${name}: engine starts with the value received before the green flag`);
+    assert.equal(state.scratch, 42, `${name}: scratch-vm keeps the received value`);
+    assert.deepEqual(state.updates, [], `${name}: the old initial value is not sent back`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
+// After the engine detaches, scratch-vm keeps the values and the next green flag must not reset them.
+const runRestartAfterDetach = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm?.blood?.running === true);
+    await page.evaluate(() => {
+        const runtime = window.vm.runtime;
+        const stage = runtime.getTargetForStage();
+        const red = runtime.getSpriteTargetByName('Red');
+        window.vm.setVariableValue(stage.id, 'score', 321);
+        window.vm.setVariableValue(stage.id, 'items', ['persisted']);
+        window.vm.setVariableValue(red.id, 'hp', 'kept');
+        const canvas = window.vm.blood.canvas;
+        window.__engineCanvas = canvas;
+        canvas.dispatchEvent(new Event('webglcontextlost', {cancelable: true}));
+    });
+    await page.waitForFunction(() => window.vm.blood.running === false && window.vm.blood.status === 'graphics lost');
+    await page.evaluate(() => {
+        window.__engineCanvas.dispatchEvent(new Event('webglcontextrestored'));
+    });
+    await page.waitForTimeout(50);
+    await page.evaluate(() => window.scaffolding.greenFlag());
+    try {
+        await page.waitForFunction(() => window.vm?.blood?.running === true);
+    } catch (error) {
+        console.error('restart engine state', JSON.stringify(await page.evaluate(() => ({
+            debug: window.vm?.blood?.debug?.(),
+            deferred: window.scaffolding?._deferredCostumes ? {
+                deferring: window.scaffolding._deferredCostumes.deferring,
+                tasks: window.scaffolding._deferredCostumes.tasks.size,
+                materializing: Boolean(window.scaffolding._deferredCostumes.materializing),
+                materialized: window.scaffolding._deferredCostumes.materialized,
+            } : null,
+            error: document.getElementById('error-message')?.textContent,
+            stack: document.getElementById('error-stack')?.textContent,
+        })).catch(String)));
+        throw error;
+    }
+    const state = await page.evaluate(() => {
+        const session = window.vm.blood.session();
+        const read = name => {
+            const pair = session.pairs.find(item => item.twin.name === name);
+            const variables = {};
+            for (const entry of pair.twin.info.variables) variables[entry.id] = pair.twin.readVariable(entry);
+            const lists = {};
+            for (const entry of pair.twin.info.lists) lists[entry.id] = pair.twin.readListItems(entry, 0, pair.twin.listLength(entry));
+            return {variables, lists};
+        };
+        return {stage: read('Stage'), red: read('Red')};
+    });
+    assert.equal(state.stage.variables.score, 321, `${name}: variable kept across the detach`);
+    assert.deepEqual(state.stage.lists.items, ['persisted'], `${name}: list kept across the detach`);
+    assert.equal(state.red.variables.hp, 'kept', `${name}: sprite variable kept across the detach`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
+// A different project loaded with vm.loadProject must not run the old precompiled artifact.
+const runOtherProject = async (url, name) => {
+    const errors = [];
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, errors);
+    await page.goto(url);
+    await page.waitForSelector('#launch:not([hidden])');
+    const other = structuredClone(fixtureProject);
+    other.targets[1].blocks.move.inputs.DX = [1, [4, '50']];
+    await page.evaluate(async project => {
+        await window.vm.loadProject(JSON.stringify(project));
+    }, other);
+    await page.click('#launch');
+    await page.waitForFunction(() => window.vm.runtime.getSpriteTargetByName('Red')?.x === 50);
+    const state = await page.evaluate(() => ({running: window.vm.blood.running, status: window.vm.blood.status}));
+    assert.equal(state.running, false, `${name}: engine does not run another project`);
+    assert.equal(state.status, 'compiler not available', `${name}: scratch-vm runs it instead`);
+    assert.deepEqual(errors, []);
+    await page.close();
+};
+
+// A broken precompiled image must fail the load visibly instead of starting with blank initial values.
+const runCorruptImage = async (url, name) => {
+    const page = await browser.newPage({viewport: {width: 640, height: 480}, locale: 'en-US'});
+    watch(page, name, []);
+    await page.addInitScript(() => {
+        let stored;
+        Object.defineProperty(globalThis, 'FASTWARP_PRECOMPILED_PROJECT', {
+            configurable: true,
+            get() { return stored; },
+            set(value) {
+                stored = new Proxy(value, {
+                    get(target, property, receiver) {
+                        if (property === 'image') throw new Error('broken image');
+                        return Reflect.get(target, property, receiver);
+                    },
+                });
+            },
+        });
+    });
+    await page.goto(url);
+    await page.waitForSelector('#error:not([hidden])');
+    const message = await page.evaluate(() => document.getElementById('error-message')?.textContent || '');
+    assert.match(message, /restore initial values/i, `${name}: error message`);
+    assert.equal(await page.evaluate(() => document.getElementById('launch')?.hidden), true, `${name}: launch stays hidden`);
+    await page.close();
+};
+
+const packProject = async (packagerPage, target, file, extra = {}) => {
+    const [download] = await Promise.all([
+        packagerPage.waitForEvent('download'),
+        packagerPage.evaluate(({target, extra}) => window.fastwarpPackager.pack(JSON.stringify({
+            target, app: {windowTitle: 'FastWarp packager browser test', packageName: 'fastwarp-packager-browser-test'}, ...extra,
+        })), {target, extra}),
+    ]);
+    await download.saveAs(file);
+    return download.suggestedFilename();
+};
+
 try {
     const errors = [];
     const page = await browser.newPage({viewport: {width: 900, height: 600}, locale: 'en-US'});
@@ -121,25 +387,36 @@ try {
     await page.evaluate(url => window.fastwarpPackager.load('url', url), new URL(`${projectName}.sb3`, site).href);
     await projectLoaded(page);
 
-    const pack = async (target, file) => {
-        const [download] = await Promise.all([
-            page.waitForEvent('download'),
-            page.evaluate(target => window.fastwarpPackager.pack(JSON.stringify({
-                target, app: {windowTitle: 'FastWarp packager browser test', packageName: 'fastwarp-packager-browser-test'},
-            })), target),
-        ]);
-        await download.saveAs(file);
-        return download.suggestedFilename();
-    };
+    const pack = (target, file, extra) => packProject(page, target, file, extra);
 
     const html = path.join(outDir, 'packaged-project.html');
     assert.match(await pack('html', html), /\.html$/);
     assert.ok(fs.readFileSync(html, 'utf8').includes('FastWarp packager browser test'));
     await runExported(pathToFileURL(html).href, 'html', true);
+    await runFallback(`${pathToFileURL(html).href}?engine=vm`, 'html-vm');
+    await runPreStartState(pathToFileURL(html).href, 'state');
+    await runRestartAfterDetach(pathToFileURL(html).href, 'restart');
+    await runOtherProject(pathToFileURL(html).href, 'other-project');
+    await runCorruptImage(pathToFileURL(html).href, 'corrupt-image');
+
+    const cloudPage = await browser.newPage({viewport: {width: 900, height: 600}, locale: 'en-US'});
+    watch(cloudPage, 'packager-cloud', errors);
+    await cloudPage.goto(new URL('packager.html', site).href);
+    await cloudPage.waitForFunction(() => window.__fastwarpPackagerReady);
+    await cloudPage.evaluate(url => window.fastwarpPackager.load('url', url), new URL(`${cloudProjectName}.sb3`, site).href);
+    await projectLoaded(cloudPage);
+    const cloudHtml = path.join(outDir, 'packaged-cloud.html');
+    assert.match(await packProject(cloudPage, 'html', cloudHtml, {cloudVariables: {mode: 'none'}}), /\.html$/);
+    await runCloudUpdate(pathToFileURL(cloudHtml).href, 'cloud');
+    await cloudPage.close();
 
     const zipFile = path.join(outDir, 'packaged-project.zip');
     assert.match(await pack('zip', zipFile), /\.zip$/);
     const unpacked = path.resolve('web/dist/packaged-zip');
+    const exportedProject = JSON.parse(await (await JSZip.loadAsync(fs.readFileSync(zipFile))).file('assets/project.json').async('text'));
+    assert.deepEqual(exportedProject.targets[0].variables.score, ['score', ''], 'zip export strips initial values');
+    assert.deepEqual(exportedProject.targets[0].lists.items, ['items', []], 'zip export strips initial lists');
+    assert.equal(exportedProject.targets[1].variables.hp[1], '', 'zip export strips sprite initial values');
     const zip = await JSZip.loadAsync(fs.readFileSync(zipFile));
     for (const entry of Object.values(zip.files)) {
         if (entry.dir) continue;

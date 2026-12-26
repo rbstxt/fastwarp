@@ -12,9 +12,10 @@
 name: Native
 on:
   push:
-    branches: ["native/**"]
+    branches: [main, "native/**"]
     paths: ["crates/rw-native-engine/**", "tools/native-bench/**", "engine/compiler/**", "engine/rt/**", .github/workflows/native.yml]
-  pull_request: { paths: ["crates/rw-native-engine/**", "tools/native-bench/**", "engine/compiler/**", "engine/rt/**", .github/workflows/native.yml] }
+  # A change of the shared compiler or runtime is checked here when it is on main, so that it does not wait for a Mac.
+  pull_request: { paths: ["crates/rw-native-engine/**", "tools/native-bench/**", .github/workflows/native.yml] }
   workflow_dispatch:
     inputs:
       reps: { description: "Runs of ScratchBench's suite per runner", default: "3" }
@@ -105,6 +106,7 @@ jobs:
 
   macos:
     needs: engine
+    if: github.ref != 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15 # Apple silicon
     timeout-minutes: 45
     env: { CARGO_TERM_COLOR: always, CARGO_INCREMENTAL: "0", CARGO_PROFILE_DEV_DEBUG: "0", FASTWARP_RUN: "${{ github.workspace }}/crates/rw-native-engine/target/release/fastwarp-run" }

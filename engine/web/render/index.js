@@ -13,8 +13,10 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
-const LINE_CAP_FLOATS = 65536;
-const MOST_LINES = 262144;
+const LINE_BYTES = FLOATS_PER_LINE * 4;
+const LINE_RING_MIN_BYTES = 1024 * 1024;
+const LINE_RING_MAX_BYTES = 8 * 1024 * 1024;
+const MOST_LINES = Math.floor(LINE_RING_MAX_BYTES / LINE_BYTES);
 const INSTANCE_STRIDE = 32;
 const INSTANCE_CAPACITY = 8192;
 const BG = [1, 1, 1, 1];
@@ -282,8 +284,7 @@ void main() {
 }`;
 // Words of a target that decide its picture: x, y, direction, size, effects, costume, visible,
 // rotation style, costume base and count.
-const SEEN = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 27, 47, 48];
-const SEEN_WORDS = SEEN.length;
+
 // Draws that begin at this picture or later share one description of the instance buffer.
 const SHARED_PLACE = 256;
 const WHOLE = [0, 0, 1, 1];
@@ -334,7 +335,6 @@ class Renderer {
         this._affine = new Affine();
         this._bounds = new Bounds();
         this._queryStates = new Map();
-        this._targetStateMap = new Map();
         this._position = [0, 0];
         this.penReads = 0;
         this._penColumns = [];
@@ -385,6 +385,9 @@ class Renderer {
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
         this._lineView = null;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
+        this._lineBufferBytes = 0;
         this._segmentPool = [];
         this._frameSeq = 0;
         this._lastBatchTex = null;
@@ -430,9 +433,7 @@ class Renderer {
             this.penPixels = new Uint8ClampedArray(this.penWidth * this.penHeight * 4);
             this.penSilDirty = this.penEmpty = true;
             this.penLost = true;
-            this._seen = null;
-            this._seenLength = -1;
-            this._targetStates = null;
+            this._forgetSeen();
             this._stampState = null;
             this.instancePrograms = [];
             this.instanceVAOs = [];
@@ -536,6 +537,86 @@ class Renderer {
         this.texelBits = this._askTexelBits().bits;
         this._askTexelBits = null;
         for (const [features, program] of started) this._finishProgram(features, program);
+        this._initQueries();
+    }
+
+    // What the occlusion queries share: whether anything passed is the whole answer, so the memory
+    // behind it is never read. One largest-size target fits every costume variant and the pen layer,
+    // which means it can be made and validated here instead of inside a frame. A pixel is drawn
+    // through both programs as well, so the driver builds their pipelines before the first frame.
+    _initQueries () {
+        const gl = this.gl;
+        const size = Math.min(2048, gl.getParameter(gl.MAX_RENDERBUFFER_SIZE));
+        const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+        gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, size, size);
+        this._bindFramebuffer(fb);
+        gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+        const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        this._querySize = complete ? size : 0;
+        this._queryFB = fb;
+        this._queryRB = rb;
+        const clearProgram = createProgram(gl, FULL_VERT, CLEAR_FRAG);
+        this._useProgram(clearProgram);
+        gl.uniform1i(gl.getUniformLocation(clearProgram, 'u_tex'), 15);
+        this._clearQuery = {program: clearProgram, originLoc: gl.getUniformLocation(clearProgram, 'u_origin')};
+        this._diffProgram = createProgram(gl, FULL_VERT, DIFF_FRAG);
+        this._useProgram(this._diffProgram);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_a'), 14);
+        gl.uniform1i(gl.getUniformLocation(this._diffProgram, 'u_b'), 15);
+        if (complete) {
+            this._setViewport(1, 1);
+            this._bindVertexArray(this._emptyVAO);
+            this._activeTexture(SPARE_A);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._activeTexture(SPARE_B);
+            gl.bindTexture(gl.TEXTURE_2D, this._dummyTex);
+            this._useProgram(clearProgram);
+            gl.uniform2i(this._clearQuery.originLoc, 0, 0);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            this._useProgram(this._diffProgram);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.flush();
+        }
+        this._bindFramebuffer(null);
+    }
+
+    // Drivers build a program's pipeline at its first real draw, inside whatever frame that is.
+    // Draw one instance of nothing with each of them here instead: a zeroed instance lands every
+    // vertex on the same point, so nothing is rasterized, but the pipeline is there before the
+    // first frame. Sprites are drawn to the canvas and stamped into the pen layer, so both of
+    // those targets see a draw.
+    _warmPrograms () {
+        if (this._lost || !this.penFramebuffer) return;
+        const gl = this.gl;
+        const entries = [];
+        for (const entry of this.instancePrograms) if (entry && entry.ready) entries.push(entry);
+        if (!entries.length) return;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(INSTANCE_STRIDE));
+        this._instancesFrom(0);
+        for (const fb of [null, this.penFramebuffer]) {
+            this._bindFramebuffer(fb);
+            for (const entry of entries) {
+                this._useProgram(entry.program);
+                gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
+                entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
+                gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+            }
+            this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
+        }
+        // Lines are only ever drawn into the pen layer, and its pixel format is not the canvas's:
+        // this draw has to happen there or the pipeline the lines use is never built.
+        if (this.lineProgram && this.lineVAO) {
+            this._bindFramebuffer(this.penFramebuffer);
+            this._useProgram(this.lineProgram);
+            gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
+            gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+            this._bindVertexArray(this.lineVAO);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+        }
+        this._bindFramebuffer(null);
+        gl.flush();
     }
 
     // The pen's line program and buffers. Made while a project with the pen loads, or when a line
@@ -556,7 +637,10 @@ class Renderer {
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
         this.lineDataBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, LINE_CAP_FLOATS * 4, gl.STREAM_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, LINE_RING_MIN_BYTES, gl.STREAM_DRAW);
+        this._lineBufferBytes = LINE_RING_MIN_BYTES;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
         gl.enableVertexAttribArray(2);
         gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
         gl.vertexAttribDivisor(2, 1);
@@ -566,6 +650,7 @@ class Renderer {
         gl.enableVertexAttribArray(4);
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(FLOATS_PER_LINE));
     }
 
     _dropLine () {
@@ -593,6 +678,7 @@ class Renderer {
             this.penUsed = true;
             if (!this._lost) this._initLine();
         }
+        this._warmPrograms();
     }
 
     // A replaced project starts over: shaders only it needed are dropped (setNeeds makes them again).
@@ -916,11 +1002,9 @@ class Renderer {
         if (this._calm && this._calm.tex) {
             if (!this._lost) {
                 gl.deleteTexture(this._calm.tex);
-                gl.deleteFramebuffer(this._calm.fb);
-                gl.deleteRenderbuffer(this._calm.rb);
                 if (this._calm.query) gl.deleteQuery(this._calm.query);
             }
-            this._calm.tex = this._calm.fb = this._calm.rb = this._calm.query = null;
+            this._calm.tex = this._calm.query = null;
             this._calm.busy = this._calm.armed = false;
             this._calm.next = 0;
         }
@@ -983,6 +1067,7 @@ class Renderer {
         const rt = this.rt;
         if (rt) {
             if (this._penPackPtr) rt.rt_free(this._penPackPtr);
+            if (this._sprites && this._sprites.at) rt.rt_free(this._sprites.at);
             if (this._ahead && this._ahead.at) rt.rt_free(this._ahead.at);
             if (this._look) {
                 if (this._look.list) rt.rt_free(this._look.list);
@@ -990,6 +1075,7 @@ class Renderer {
             }
         }
         this.rt = null;
+        this._sprites = null;
         this._cmdAddr = -1;
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
@@ -1021,11 +1107,8 @@ class Renderer {
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
-        this._targetStateMap.clear();
-        this._targetStates = null;
         this._stampState = null;
-        this._seen = null;
-        this._seenLength = -1;
+        this._forgetSeen();
         this._scene.layers.length = 0;
         this._scene.target = 0;
         this._scene.costumes = null;
@@ -1094,16 +1177,10 @@ class Renderer {
     // Async GPU occlusion query for repeated non-clearing pen draws (zero CPU stall).
     // Returns 1 if settled (skip draw), 2 if armed (call _penSettle after draw), 0 otherwise.
     _penAgain (k) {
-        if (this._lost) return 0;
+        if (this._lost || !this._diffProgram) return 0;
         const gl = this.gl;
         let c = this._calm;
-        if (!c) {
-            const program = createProgram(gl, FULL_VERT, DIFF_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_a'), 14);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_b'), 15);
-            c = this._calm = {program, tex: null, fb: null, rb: null, query: null, busy: false, armed: false, next: 2};
-        }
+        if (!c) c = this._calm = {tex: null, query: null, busy: false, armed: false, next: 2};
         if (k <= 1) {
             c.busy = c.armed = false;
             c.next = 2;
@@ -1118,17 +1195,12 @@ class Renderer {
             c.next = k * 2;
         }
         if (k < c.next) return 0;
+        // Clipping would miss the rows outside the target, which would read as unchanged.
+        if (this.penWidth > this._querySize || this.penHeight > this._querySize) return 0;
         if (!c.tex) {
             this._activeTexture(SPARE_A);
             c.tex = createTexture(gl, this.penWidth, this.penHeight, gl.NEAREST);
-            c.fb = gl.createFramebuffer();
-            c.rb = gl.createRenderbuffer();
             c.query = gl.createQuery();
-            gl.bindRenderbuffer(gl.RENDERBUFFER, c.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, this.penWidth, this.penHeight);
-            this._bindFramebuffer(c.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, c.rb);
-            this._bindFramebuffer(null);
         }
         this._bindFramebuffer(this.penFramebuffer);
         this._activeTexture(SPARE_A);
@@ -1144,8 +1216,8 @@ class Renderer {
         const gl = this.gl;
         c.armed = false;
         c.busy = true;
-        this._useProgram(c.program);
-        this._bindFramebuffer(c.fb);
+        this._useProgram(this._diffProgram);
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(this.penWidth, this.penHeight);
         this._activeTexture(SPARE_A);
         gl.bindTexture(gl.TEXTURE_2D, c.tex);
@@ -1280,14 +1352,14 @@ class Renderer {
                             const kept = scanned >>> 1;
                             if (!kept) continue;
                             this.penEmpty = false;
-                            this._uploadLines(v, this._penPackPtr, kept);
-                            this._drawLines(kept);
+                            const byteOffset = this._uploadLines(v, this._penPackPtr, kept);
+                            this._drawLines(kept, byteOffset);
                             continue;
                         }
                     }
                     this.penEmpty = false;
-                    this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(part);
+                    const byteOffset = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
+                    this._drawLines(part, byteOffset);
                 }
             } else {
                 this.penEmpty = false;
@@ -1314,17 +1386,39 @@ class Renderer {
     }
 
     _uploadLines (v, linesPtr, lineCount) {
-        if (!lineCount) return;
+        if (!lineCount) return 0;
         if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
+        const bytes = floats * 4;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this._lineFloats(v, linesPtr, floats), gl.STREAM_DRAW);
+        const wanted = Math.min(LINE_RING_MAX_BYTES, Math.max(LINE_RING_MIN_BYTES, bytes * 4));
+        if (this._lineBufferBytes < wanted) {
+            let size = LINE_RING_MIN_BYTES;
+            while (size < bytes * 4 && size < LINE_RING_MAX_BYTES) size *= 2;
+            gl.bufferData(gl.ARRAY_BUFFER, size, gl.STREAM_DRAW);
+            this._lineBufferBytes = size;
+            this._lineWriteAt = 0;
+        }
+        const capacity = this._lineBufferBytes;
+        let at = this._lineWriteAt;
+        if (at + bytes > capacity) at = 0;
+        this._lineWriteAt = at + bytes;
+        gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
+        return at;
     }
 
-    _drawLines (count) {
+    _drawLines (count, byteOffset = 0) {
         const gl = this.gl;
         if (!this.lineProgram) this._initLine();
+        if (this._lineAttribOffset !== byteOffset) {
+            this._bindVertexArray(this.lineVAO);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, byteOffset);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, byteOffset + 16);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, byteOffset + 24);
+            this._lineAttribOffset = byteOffset;
+        }
         this._useProgram(this.lineProgram);
         gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
         gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
@@ -1352,33 +1446,6 @@ class Renderer {
         out.costumeCount = i32[ii + 48];
         out.globalCostume = out.costumeBase + out.costumeIndex;
         return out;
-    }
-
-    // Whether what was worked out for this place in the order last time still holds, once moved. Most
-    // sprites of most pictures stand still or only move.
-    _stillReady (v, ptr, state, fbScaleX, fbScaleY) {
-        const f = v.f64, n = v.i32, fi = ptr >>> 3, ii = ptr >>> 2, e = state.rawEffects, {costume, variant} = state;
-        const gid = n[ii + 47] + n[ii + 24];
-        if (!variant || state.direction !== f[fi + 2] || state.size !== f[fi + 3] || state.rotationStyle !== n[ii + 27] ||
-            state.globalCostume !== gid || costume !== this.costumes.costumes[gid] ||
-            state.stageHQ !== this.hq || state.fbScaleX !== fbScaleX || state.fbScaleY !== fbScaleY ||
-            (costume.varArr ? (variant.level < 16 ? costume.varArr[variant.level] : costume.variants.get(variant.level)) : costume.bitmapVariant) !== variant) return false;
-        variant.holder.lastUse = this.costumes.time;
-        state.visible = !!n[ii + 25];
-        state.isStage = !!n[ii + 31];
-        const x = f[fi], y = f[fi + 1];
-        if (state.x !== x || state.y !== y) {
-            state.x = x; state.y = y;
-            moveDrawableAffine(state.affine, x, y, this.hq);
-            aabbFromAffine(state.affine, state.bounds);
-        }
-        let same = true;
-        for (let k = 0; k < 7; k++) if (e[k] !== f[fi + 5 + k]) { e[k] = f[fi + 5 + k]; same = false; }
-        if (!same) {
-            state.mask = convertEffects(e, state.fx);
-            state.nearest = this.costumes.useNearest(costume, state.drawableScaleX, state.drawableScaleY, state.renderDirection, state.mask);
-        }
-        return true;
     }
 
     _newTargetState () {
@@ -1682,7 +1749,8 @@ class Renderer {
             v = this._ensurePenPack(v, count * 80);
             if (this._penPackPtr) {
                 const kept = this.rt.rt_pen_prep_stamps(stampsPtr, first, count, halfW, halfH, q, this.hq ? 1 : 0, this._penPackPtr);
-                if (kept > 0) this._emitPreparedStamps(v, this._penPackPtr, kept, halfW, halfH);
+                this._emitPrepared(v, this._penPackPtr, 0, kept, 20, halfW, halfH);
+                this.drawStats.stamps += kept;
                 this._flushInstances();
                 this.penSilDirty = true;
                 return;
@@ -1777,21 +1845,22 @@ class Renderer {
         if (count) this.penSilDirty = true;
     }
 
-    _emitPreparedStamps (v, ptr, kept, halfW, halfH) {
-        const f32 = v.f32, u32 = v.u32, costumes = this.costumes.costumes, store = this.costumes;
+    // Hands records `from` to `to` of rt_pen_prep_stamps (20 words each) or rt_sprites_prep (24) to the batch.
+    _emitPrepared (v, ptr, from, to, words, halfW, halfH) {
+        const f32 = v.f32, f64 = v.f64, u32 = v.u32, sprites = words === 24, costumes = this.costumes.costumes, store = this.costumes;
         const time = store.time, frameSeq = this._frameSeq;
         const stageArea = this.stageWidth * this.stageHeight;
         const stageArea3 = stageArea * 3, stageAreaQ = stageArea * 0.25;
         const nearestS = this.nearestSampler, linearS = this.linearSampler;
         const unitTex = this.unitTex, unitFilter = this.unitFilter, unitFlush = this.unitFlush, unitLru = this.unitLru;
         const d = this.instanceData, tint = this._tint;
-        const base0 = ptr >>> 2;
+        const base0 = (ptr >>> 2) + (from * words);
         let lastTex = null, lastFilter = null, lastSlot = -1;
-        for (let i = 0, o = base0; i < kept; i++, o += 20) {
+        for (let i = from, o = base0; i < to; i++, o += words) {
             const gid = u32[o + 14];
             const costume = costumes[gid];
             if (!costume) continue;
-            const dsx = f32[o + 16], dsy = f32[o + 17];
+            const dsx = sprites ? f64[(o >>> 1) + 10] : f32[o + 16], dsy = sprites ? f64[(o >>> 1) + 11] : f32[o + 17];
             let variant;
             if (costume.type === 'bitmap') {
                 variant = costume.bitmapVariant;
@@ -1820,11 +1889,12 @@ class Renderer {
                 }
             }
             if (!variant) {
-                if (costume.imageLoaded === false) this.penLost = true;
+                // Its image is still decoding: look again next frame.
+                if (costume.imageLoaded === false) { if (sprites) this.stale = true; else this.penLost = true; }
                 continue;
             }
             const flags = u32[o + 15];
-            const mask = flags >>> 4;
+            const mask = (flags >>> 4) & 127;
             const area = f32[o + 18];
             const isNearest = costume.type === 'bitmap' || ((flags & 5) === 5 && (mask & 30) === 0);
             if (costume._fSeq !== frameSeq) { costume._fSeq = frameSeq; costume._fUses = 1; costume._fArea = area; }
@@ -1856,7 +1926,6 @@ class Renderer {
                 costume._fUses--; costume._fArea -= area;
                 this._addInstance(state);
                 lastTex = null;
-                this.drawStats.stamps++;
                 continue;
             }
 
@@ -1953,7 +2022,6 @@ class Renderer {
                 }
                 if (sp && sp.length) this._addSolidRaw(m0, m1, m4, m5, m12, m13, sp, order);
             }
-            this.drawStats.stamps++;
         }
     }
 
@@ -1987,25 +2055,25 @@ class Renderer {
 
     // Whether every target looks as it did in the frame before. Scripts often set things to what they
     // are already.
-    _unchanged (v, targetPtrs) {
-        const need = targetPtrs.length * SEEN_WORDS;
-        if (!this._seen || this._seen.length < need) {
-            this._seen = new Int32Array(need * 2);
-            this._seenLength = -1;
+    _unchanged (targetPtrs) {
+        const many = targetPtrs.length, mem = this._sprites, rt = this.rt;
+        if (!rt) return false;
+        if (!mem.at || mem.room < many) {
+            if (mem.at) rt.rt_free(mem.at);
+            const room = Math.max(64, many * 2);
+            mem.at = rt.rt_alloc(8 + (room * (4 + 112 + 96))) >>> 0;
+            mem.room = mem.at ? room : 0;
+            mem.records = mem.at;
+            mem.seen = mem.records + (room * 96);
+            mem.list = mem.seen + 8 + (room * 112);
+            mem.pointers = null;
+            this._memoryViews(rt.memory).i32[mem.seen >>> 2] = -1;
         }
-        const seen = this._seen, i32 = v.i32;
-        let at = 0, same = true;
-        for (let i = 0; i < targetPtrs.length; i++) {
-            const ii = targetPtrs[i] >>> 2;
-            if (!i32[ii + 25] && !i32[ii + 31]) continue; // hidden
-            for (let k = 0; k < SEEN.length; k++) {
-                const word = i32[ii + SEEN[k]];
-                if (seen[at] !== word) { seen[at] = word; same = false; }
-                at++;
-            }
+        if (mem.pointers !== targetPtrs) {
+            this._memoryViews(rt.memory).u32.set(targetPtrs, mem.list >>> 2);
+            mem.pointers = targetPtrs;
         }
-        if (at !== this._seenLength) { this._seenLength = at; same = false; }
-        return same;
+        return rt.rt_sprites_same(mem.list, many, mem.seen) === 1;
     }
 
     /** Null if everything this frame shows can be drawn, else a promise for when it can. */
@@ -2037,28 +2105,11 @@ class Renderer {
             return variant.fullSolid;
         }
         if ((variant._solidSeen = (variant._solidSeen || 0) + 1) < 3) return false;
-        let q = this._clearQuery;
-        if (!q) {
-            const program = createProgram(gl, FULL_VERT, CLEAR_FRAG);
-            this._useProgram(program);
-            gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), 15);
-            q = this._clearQuery = {program, originLoc: gl.getUniformLocation(program, 'u_origin'), fb: gl.createFramebuffer(), rb: gl.createRenderbuffer(), w: 0, h: 0};
-        }
+        const q = this._clearQuery, size = this._querySize;
         const w = variant.width, h = variant.height;
-        if (q.w !== w || q.h !== h) {
-            if (Math.max(w, h) > gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) return variant.fullSolid = false;
-            gl.bindRenderbuffer(gl.RENDERBUFFER, q.rb);
-            gl.renderbufferStorage(gl.RENDERBUFFER, gl.R8, w, h);
-            this._bindFramebuffer(q.fb);
-            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, q.rb);
-            q.w = w; q.h = h;
-            // Nothing passes a query without a place to draw to, which would read as opaque.
-            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
-                q.w = q.h = 0;
-                this._bindFramebuffer(null);
-                return variant.fullSolid = false;
-            }
-        } else this._bindFramebuffer(q.fb);
+        // Clipping would miss the texels outside the target, which would read as opaque.
+        if (!q || !size || w > size || h > size) return variant.fullSolid = false;
+        this._bindFramebuffer(this._queryFB);
         this._setViewport(w, h);
         this._useProgram(q.program);
         const ox = Math.round(variant.u * variant.textureWidth);
@@ -2088,103 +2139,54 @@ class Renderer {
         this.drawStats.lines = 0;
         if (!this._consumePen(this._memoryViews(memory), cmdPtr)) return false;
         // Afterwards only: room for the pen commands can make the memory grow, and views of before see nothing.
-        const v = this._memoryViews(memory);
         // The browser keeps showing the last picture as long as nothing is drawn.
-        if (this._unchanged(v, targetPtrs) && !this.stale && !this.penChanged) return true;
+        if (this._unchanged(targetPtrs) && !this.stale && !this.penChanged) return true;
         this.stale = this.penChanged = false;
         this.drew = true;
 
         const fbScaleX = this.canvas.width / this.stageWidth;
         const fbScaleY = this.canvas.height / this.stageHeight;
-        const states = this._targetStates || (this._targetStates = []);
         const placeX = 2 / this.stageWidth, placeY = 2 / this.stageHeight;
         const halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
-        const nTargets = targetPtrs.length;
+        // Without a project there are no sprites, only the empty stage.
+        const records = this.rt ? this._sprites.records : 0;
+        const count = this.rt ? this.rt.rt_sprites_prep(this._sprites.list, targetPtrs.length, halfW, halfH, fbScaleX, fbScaleY, this.hq ? 1 : 0, records) : 0;
+        const v = this._memoryViews(memory), {u32} = v;
 
-        // Prepare target states in order (preserving SVG rasterization order) and detect the topmost
-        // fullscreen opaque sprite that hides everything behind it (including clear, backdrop, and pen).
-        const stateMap = this._targetStateMap;
-        if (stateMap.size > Math.max(512, nTargets * 2)) stateMap.clear();
-        let coverAt = -1;
-        const coverW = halfW - 1e-3, coverH = halfH - 1e-3;
-        const i32 = v.i32;
-        for (let i = 0; i < nTargets; i++) {
-            const ptr = targetPtrs[i];
-            const ii = ptr >>> 2;
-            if (!i32[ii + 25] && !i32[ii + 31]) {
-                states[i] = null;
-                continue;
-            }
-            let state = stateMap.get(ptr);
-            if (!state) {
-                state = this._newTargetState();
-                stateMap.set(ptr, state);
-            }
-            states[i] = state;
-            const ready = this._stillReady(v, ptr, state, fbScaleX, fbScaleY);
-            if (!ready) this._targetState(v, ptr, state);
-            const costume = this.costumes.costumes[state.globalCostume];
-            if (!ready) state.variant = null;
-            if (!costume || (!state.visible && !state.isStage)) {
-                state._draw = false;
-                continue;
-            }
-            if (!ready) this._prepareCostumeState(state, costume, fbScaleX, fbScaleY);
-            if (!state.variant) {
-                // Its image is still decoding: look again next frame.
-                if (costume.imageLoaded === false) this.stale = true;
-                state._draw = false;
-                continue;
-            }
-            state._draw = true;
-            // Check if this opaque unrotated sprite covers the entire stage.
-            if (state.fx[6] === 1 && (state.mask & 31) === 0) {
-                const a = state.affine;
-                const lean = Math.abs(a.m1) + Math.abs(a.m4);
-                if (lean < 1e-3 &&
-                    (Math.abs(a.m0) * 0.5) - Math.abs(a.m12) - lean >= coverW &&
-                    (Math.abs(a.m5) * 0.5) - Math.abs(a.m13) - lean >= coverH &&
-                    this._isFullSolid(state.variant)) {
-                    coverAt = i;
-                }
+        // The topmost opaque sprite over the whole stage hides everything behind it: the clear, the backdrop and the pen.
+        // The stage comes first in the order; the pen layer lies just above it.
+        let first = 0, stage = 0, covered = false;
+        for (let i = 0, o = (records >>> 2) + 15; i < count; i++, o += 24) {
+            const flags = u32[o];
+            if ((flags & 8) !== 0) stage = i + 1;
+            if ((flags & 2048) === 0) continue;
+            const costume = this.costumes.costumes[u32[o - 1]];
+            const variant = costume && this.costumes.variantFor(costume, v.f64[(o - 15 >>> 1) + 10], v.f64[(o - 15 >>> 1) + 11]);
+            if (variant && this._isFullSolid(variant)) {
+                first = i;
+                covered = true;
             }
         }
 
         const gl = this.gl;
         this._bindFramebuffer(null);
         this._setViewport(this.canvas.width, this.canvas.height);
-        if (coverAt < 0) {
+        if (!covered) {
             this._setClearColor(BG[0] * BG[3], BG[1] * BG[3], BG[2] * BG[3], BG[3]);
             gl.clear(gl.COLOR_BUFFER_BIT);
         }
 
-        // The pen layer lies just above the backdrop, whether or not the backdrop has anything to show.
-        // While it is empty (or hidden behind a fullscreen opaque sprite) there is nothing to draw for it.
         this._placeX = placeX;
         this._placeY = placeY;
         this._placeOx = 0;
         this._placeOy = 0;
-        let penShown = coverAt > 0;
-        const startI = coverAt >= 0 ? coverAt : 0;
-        for (let i = startI; i < nTargets; i++) {
-            const state = states[i];
-            if ((!state || !state.isStage) && !penShown) {
-                penShown = true;
-                if (this.video) this.video.draw(fbScaleX, fbScaleY);
-                if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
-            }
-            if (!state || !state._draw) continue;
-            // Frustum-cull sprites completely outside the stage (unless scattering/moving effects apply).
-            if ((state.mask & (MOVING_EFFECTS | SCATTERING_EFFECTS)) === 0) {
-                const b = state.bounds;
-                if (b.right < -halfW || b.left > halfW || b.top < -halfH || b.bottom > halfH) continue;
-            }
-            this._addInstance(state);
-        }
-        if (!penShown) {
+        if (first < stage) this._emitPrepared(v, records, first, stage, 24, halfW, halfH);
+        // While the pen layer is empty or hidden there is nothing to draw for it.
+        if (first < stage || !covered) {
             if (this.video) this.video.draw(fbScaleX, fbScaleY);
             if (!this.penEmpty) this._drawPenLayer(fbScaleX, fbScaleY);
         }
+        this._emitPrepared(v, records, Math.max(first, stage), count, 24, halfW, halfH);
         this._flushInstances();
         this._drawBubbles(v, targetPtrs, fbScaleX, fbScaleY);
         this.drawStats.totalDrawCalls += this.drawStats.drawCalls;
@@ -2694,11 +2696,15 @@ class Renderer {
         this._releaseRuntime();
         this.rt = rt;
         this._cmdAddr = rt.rt_cmd() >>> 0;
+        this._sprites = {at: 0, room: 0, records: 0, seen: 0, list: 0, pointers: null};
         this._look = {at: rt.rt_look() >>> 0, list: 0, words: 0, room: 0, pointers: null};
         this._ahead = {at: 0, target: 0};
         this._penPackPtr = this._penPackCap = 0;
         this._penSettled = false;
     }
+
+    // What the last frame looked like.
+    _forgetSeen () { if (this.rt && this._sprites && this._sprites.at) this._memoryViews(this.rt.memory).i32[this._sprites.seen >>> 2] = -1; }
 
     // Things the runtime cannot see have changed: the pen layer, a costume's outline.
     forgetLook () { if (this.rt) this._memoryViews(this.rt.memory).u32[this._look.at >>> 2] = 0; }
@@ -2819,11 +2825,8 @@ class Renderer {
         this.penLost = true;
         this._penSettled = false;
         this.penWaiting = false;
-        this._seen = null;
-        this._seenLength = -1;
-        this._targetStates = null;
+        this._forgetSeen();
         this._stampState = null;
-        this._targetStateMap.clear();
         this._queryStates.clear();
         this._scene.layers.length = 0;
         this._scene.same = false;
@@ -2867,6 +2870,7 @@ class Renderer {
         this.costumes.restore();
         this.bubbles.restore();
         if (this.video) this.video.restore();
+        this._warmPrograms();
     }
 
     _dropQueries () {
@@ -2900,19 +2904,17 @@ class Renderer {
         if (this.solidProgram) { gl.deleteProgram(this.solidProgram); this.solidProgram = null; }
         if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; }
         if (this._calm) {
-            gl.deleteProgram(this._calm.program);
             if (this._calm.tex) gl.deleteTexture(this._calm.tex);
-            if (this._calm.fb) gl.deleteFramebuffer(this._calm.fb);
-            if (this._calm.rb) gl.deleteRenderbuffer(this._calm.rb);
             if (this._calm.query) gl.deleteQuery(this._calm.query);
             this._calm = null;
         }
         if (this._clearQuery) {
             gl.deleteProgram(this._clearQuery.program);
-            gl.deleteFramebuffer(this._clearQuery.fb);
-            gl.deleteRenderbuffer(this._clearQuery.rb);
             this._clearQuery = null;
         }
+        if (this._diffProgram) { gl.deleteProgram(this._diffProgram); this._diffProgram = null; }
+        if (this._queryFB) { gl.deleteFramebuffer(this._queryFB); this._queryFB = null; }
+        if (this._queryRB) { gl.deleteRenderbuffer(this._queryRB); this._queryRB = null; }
         for (const entry of this.instancePrograms) if (entry && entry.program) gl.deleteProgram(entry.program);
         this.instancePrograms = [];
         if (this._dummyTex) { gl.deleteTexture(this._dummyTex); this._dummyTex = null; }

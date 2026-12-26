@@ -14,13 +14,13 @@ try {
     await page.waitForFunction(() => window.renderTestInternals, null, {timeout: 10000});
     const result = await page.evaluate(async () => {
         const {createRenderer} = await import('/web/render/index.js');
-        const {fillCommandBuffer, writeTarget, TARGETS, CMD} = window.renderTestInternals;
+        const {fillCommandBuffer, writeTarget, inRuntime, TARGETS} = window.renderTestInternals;
         const color = i => [i % 3 / 2, i % 5 / 4, i % 7 / 6, 1];
         const at = i => ({x: i * 97 % 400 - 200, y: i * 61 % 300 - 150});
         const ops = Array.from({length: 120}, (_, i) => (i % 4 === 3 ?
             {type: 'stamp', costume: i % 2, ...at(i), direction: i * 31 % 360 - 180, size: 60 + i, rotationStyle: 0, effects: [i, 0, 0, 0, 0, 0, i % 50]} :
             {type: 'line', color: color(i), diameter: 1 + i % 9, x0: at(i).x, y0: at(i).y, x1: at(i + 5).x, y1: at(i + 5).y}));
-        const picture = async base => {
+        const picture = async high => {
             const canvas = document.createElement('canvas');
             const renderer = createRenderer(canvas, {width: 480, height: 360, hq: false});
             for (let id = 0; id < 2; id++) {
@@ -28,25 +28,23 @@ try {
                 await renderer.addCostume(id, {bytes: new TextEncoder().encode(text), dataFormat: 'svg', cx: 20, cy: 15});
                 for (let i = 0; i < 200 && !renderer.costumes.costumes[id].imageLoaded; i++) await new Promise(done => setTimeout(done, 10));
             }
-            const memory = new WebAssembly.Memory({initial: 40 + base / 65536}), u32 = new Uint32Array(memory.buffer);
+            const memory = new WebAssembly.Memory({initial: 40});
             fillCommandBuffer(memory, ops);
             const targets = Array.from({length: 6}, (_, i) => {
                 const ptr = TARGETS + i * 256;
                 writeTarget(new Float64Array(memory.buffer), new Int32Array(memory.buffer), ptr, {costume: i % 2, ...at(i * 3), direction: 90 + i * 20, size: 150, effects: [i * 20], isStage: i === 0});
-                return ptr + base;
+                return ptr;
             });
-            // Everything but the table of the commands itself moves up.
-            u32.copyWithin((base + 2048) / 4, 512, 40 * 16384);
-            if (base) for (const k of [0, 3, 6]) u32[CMD / 4 + k] += base;
-            if (base) u32.fill(0, 512, 40 * 16384);
-            renderer.drawFrame(memory, CMD, targets);
+            const moved = await inRuntime(renderer, memory, targets, high);
+            if (high !== moved.ptrs[0] > 0x7fffffff) throw new Error('the targets are not where they should be');
+            renderer.drawFrame(moved.memory, moved.cmd, moved.ptrs);
             const copy = document.createElement('canvas');
             copy.width = canvas.width; copy.height = canvas.height;
             const context = copy.getContext('2d');
             context.drawImage(canvas, 0, 0);
             return new Uint32Array(context.getImageData(0, 0, copy.width, copy.height).data.buffer);
         };
-        const low = await picture(0), high = await picture(0x80000000);
+        const low = await picture(false), high = await picture(true);
         return {pixels: low.length, colours: new Set(low).size, different: low.reduce((n, x, i) => n + (x !== high[i]), 0)};
     });
     console.log('picture from above 2 GB', JSON.stringify(result));

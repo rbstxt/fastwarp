@@ -18,6 +18,8 @@ import {isValidListValue, isValidVariableValue} from './verify-value.js';
 import defaultMessages from './messages.json';
 import styles from './style.css';
 import {connectBlood} from '../../blood/index.js';
+import {readPrecompiledValues} from './packaged-values.js';
+import {DeferredCostumes} from './deferred-costumes.js';
 
 const getEventXY = (e) => {
   if (e.touches && e.touches[0]) {
@@ -45,6 +47,7 @@ class Scaffolding extends EventTarget {
     this.editableLists = false;
     this.shouldConnectPeripherals = true;
     this.usePackagedRuntime = false;
+    this.deferCostumes = false;
 
     this.messages = defaultMessages;
 
@@ -354,6 +357,9 @@ class Scaffolding extends EventTarget {
       }
     });
 
+    // Restore initial values before cloud providers can overwrite cloud variables.
+    this.vm.runtime.on('PROJECT_LOADED', () => this._restorePrecompiledValues());
+
     // VM resets cloud provider on each project load, which is reachable via extensions.
     // So we have to do this on every load.
     this.cloudManager = new Cloud.CloudManager(this);
@@ -370,6 +376,7 @@ class Scaffolding extends EventTarget {
       this.height / 2
     );
     this.vm.attachRenderer(this.renderer);
+    this._deferredCostumes = new DeferredCostumes(this.vm.runtime, this.renderer);
     // TurboWarp-specific renderer extensions
     if (this.renderer.overlayContainer) {
       this._layers.insertBefore(this.renderer.overlayContainer, this._overlaysOuter);
@@ -387,7 +394,10 @@ class Scaffolding extends EventTarget {
     this._layers.insertBefore(this._engineCanvas, this._overlaysOuter);
     this.blood = connectBlood(this.vm, this._engineCanvas, {
       inEditor: () => false,
-      assetBytes: name => this.storage?.loadEmbeddedAsset?.(name)
+      assetBytes: name => this.storage?.loadEmbeddedAsset?.(name),
+      precompiled: () => globalThis.FASTWARP_PRECOMPILED_PROJECT || null,
+      prepareFallback: () => this._deferredCostumes.materialize(),
+      projectBytes: async () => this._embeddedProjectBytes || null
     });
     this.vm.blood = this.blood;
 
@@ -482,15 +492,71 @@ class Scaffolding extends EventTarget {
     }
   }
 
+  _restorePrecompiledValues () {
+    const precompiled = globalThis.FASTWARP_PRECOMPILED_PROJECT;
+    if (!precompiled || this._precompiledValuesRestored) return;
+    this._precompiledValuesRestored = true;
+    let restored;
+    try {
+      restored = readPrecompiledValues(precompiled);
+    } catch (error) {
+      throw new Error(`could not restore initial values from the compiled project: ${error?.message ?? error}`, {cause: error});
+    }
+    const targets = this.vm.runtime.targets.filter(target => target.isOriginal);
+    if (restored.length !== targets.length) {
+      throw new Error(`compiled project has ${restored.length} targets but the loaded project has ${targets.length}`);
+    }
+    // scratch-vm replaces XML-unsafe characters in variable ids while loading.
+    const safeId = id => id.replace(/[<>&'"]/g, c => ({'<': 'lt', '>': 'gt', '&': 'amp', "'": 'apos', '"': 'quot'}[c]));
+    for (let i = 0; i < restored.length; i++) {
+      const target = targets[i], values = restored[i];
+      for (const [id, value] of Object.entries(values.variables)) {
+        const variable = target.variables[id] || target.variables[safeId(id)];
+        if (!variable) throw new Error(`compiled project variable "${id}" is missing from the loaded project`);
+        variable.value = value;
+      }
+      for (const [id, items] of Object.entries(values.lists)) {
+        const list = target.variables[id] || target.variables[safeId(id)];
+        if (!list) throw new Error(`compiled project list "${id}" is missing from the loaded project`);
+        list.value = items;
+        list._monitorUpToDate = false;
+      }
+    }
+  }
+
   loadProject (data) {
+    // The compile reuses these bytes instead of serializing the project again once the
+    // restored values would have made that serialization megabytes larger.
+    this._embeddedProjectBytes = typeof data === 'string' ? new TextEncoder().encode(data) :
+      data instanceof Uint8Array ? data :
+        data instanceof ArrayBuffer ? new Uint8Array(data) : null;
+    if (this.deferCostumes && globalThis.FASTWARP_PRECOMPILED_PROJECT &&
+        new URLSearchParams(location.search).get('engine') !== 'vm' &&
+        this.vm.runtime.compilerOptions?.enabled !== false) {
+      this._deferredCostumes.begin();
+    }
     return loadFonts()
       .then(() => this.vm.loadProject(data))
       .then(() => {
+        this._restorePrecompiledValues();
         this.renderer.draw();
         // Render again after a short delay because some costumes are loaded async
         setTimeout(() => {
           this.renderer.draw();
         });
+
+        // The green flag compile is the slow part of the first step, so run it while the
+        // launch screen is still up; the flag then finds it ready instead of compiling.
+        if (this.vm.runtime.compilerOptions?.enabled !== false &&
+            typeof this.vm.runtime.precompile === 'function') {
+          setTimeout(() => {
+            try {
+              this.vm.runtime.precompile();
+            } catch (error) {
+              // scratch-vm runs the project instead.
+            }
+          });
+        }
 
         if (this.shouldConnectPeripherals) {
           this._connectPeripherals();
