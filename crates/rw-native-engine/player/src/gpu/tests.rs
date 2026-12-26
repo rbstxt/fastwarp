@@ -1,5 +1,5 @@
 use super::*;
-use crate::picture::{Bubble, Line, Look, Mailbox, Picture, Run};
+use crate::picture::{Bubble, Line, Look, Mailbox, Picture};
 use crate::stage::StageRenderer;
 use rw_native_engine::render::{ColorQuery, CostumeSpec, Renderer, Source};
 use rw_native_engine::render_cpu::CpuRenderer;
@@ -550,7 +550,7 @@ fn parse_frames(dir: &Path) -> u64 {
 
 #[test]
 fn engine_test_projects_match_cpu_snapshot() {
-    let Some(mut probe) = offscreen_or_skip(480, 360) else {
+    let Some(probe) = offscreen_or_skip(480, 360) else {
         return;
     };
     let adapter = probe.adapter_info().clone();

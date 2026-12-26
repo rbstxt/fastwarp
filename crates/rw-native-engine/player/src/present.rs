@@ -316,10 +316,10 @@ fn load_ui_fonts(db: &mut fontdb::Database) {
     for path in paths {
         let _ = db.load_font_file(path);
     }
-    if let Some(family) = db
+    let family = db
         .faces()
-        .find_map(|f| f.families.first().map(|(name, _)| name.clone()))
-    {
+        .find_map(|f| f.families.first().map(|(name, _)| name.clone()));
+    if let Some(family) = family {
         db.set_sans_serif_family(family);
     }
 }
