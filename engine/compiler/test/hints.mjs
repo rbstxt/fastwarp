@@ -32,9 +32,10 @@ export function check (u) {
     if (id === 10) for (let n = rd(), f = imports; n--; f++) {
       const size = rd(), start = p, stop = p + size, ifs = new Map(), open = [];
       for (let k = rd(); k--;) { rd(); p++; }
+      let previous;
       while (p < stop) {
         const at = p, op = u[p++];
-        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, sides: [false, false], side: 0, loops: false } : null); if (op === 3) { const x = open.findLast(x => x); if (x && !x.side) x.loops = true; } }
+        if (op === 2 || op === 3 || op === 4 || op === 6) { type(); open.push(op === 4 ? { at, bounds: previous === 0x49, sides: [false, false], side: 0, loops: false } : null); if (op === 3) { const x = open.findLast(x => x); if (x && !x.side) x.loops = true; } }
         else if (op === 5) open.at(-1).side = 1;
         else if (op === 0x0b) { const x = open.pop(); if (x) ifs.set(x.at - start, x); }
         else if (op === 0x10 || op === 0x11) { const g = rd(); if (op === 0x11) rd(); if (op === 0x11 || g < imports + HELPERS) { const x = open.findLast(x => x); if (x) x.sides[x.side] = true; } }
@@ -46,6 +47,7 @@ export function check (u) {
         else if (op === 0xfc) { const k = rd(); p += k === 10 ? 2 : k === 11 ? 1 : 0; assert(k < 8 || k === 10 || k === 11); }
         else if (op === 0xfd) { const k = rd(); if (k < 12) { rd(); rd(); } else if (k === 12 || k === 13) p += 16; else if (k >= 21 && k <= 34) p++; }
         else assert(op < 2 || op === 0x0f || op === 0x1a || op === 0x1b || (op >= 0x45 && op <= 0xc4), `instruction ${op.toString(16)}`);
+        previous = op;
       }
       assert.equal(p, stop);
       const mine = hints.get(f) ?? [];
@@ -55,7 +57,7 @@ export function check (u) {
         assert(x, `function ${f}: a hint at ${at}, which is no if`);
         assert(at > last, 'hints in order'); last = at;
         // The way into a loop whose values were checked at its entry is likely, whatever the loop calls.
-        assert((likely && x.loops) || (sides[likely ? 1 : 0] && !sides[likely ? 0 : 1]), `function ${f}: the hint at ${at} points at the slow side`);
+        assert((likely && (x.loops || x.bounds)) || (sides[likely ? 1 : 0] && !sides[likely ? 0 : 1]), `function ${f}: the hint at ${at} points at the slow side`);
       }
       total += mine.length;
       if (mine.length) told++;
