@@ -4,10 +4,10 @@ permissions: { contents: read, actions: read }
 jobs:
   parts:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { ids: ["1290458909 727212640 899032011 435842045 1240409773", "468394941 1045449083 964662050 481420453 1314978337"] }
+      matrix: { ids: ["821524636 318213127 1201938491 1290458909 1122164995 727212640", "531881458 1305120382 899032011 1045449083 468394941 481420453"] }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -23,4 +23,4 @@ jobs:
           ls -la rival/dist; test -s rival/dist/svg.js
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/; s/frame = 1000 \/ player\.core\.info\.fps/frame = 1000 \/ (+new URLSearchParams(location.search).get("fps") || player.core.info.fps)/' rival/web/app.js
           PORT=8124 node serve.mjs new & node rival/tools/serve.mjs 8137 & sleep 4
-          node parts.mjs ${{ matrix.ids }}
+          node start.mjs ${{ matrix.ids }}

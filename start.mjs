@@ -1,0 +1,62 @@
+// Where the first frames after the flag spend their time, by frame number: scripts, our own JavaScript, waiting for
+// the GPU, and within those the calls that hand over pictures (up) and prepare shaders (prog).
+import {chromium} from 'playwright';
+const FROM = [0, 1, 10, 60, 120];
+const ORDER = ['fast', 'rival', 'noui', 'rival', 'fast', 'noui'];
+for (const id of process.argv.slice(2)) for (const name of ORDER) {
+    const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+    try {
+        const page = await browser.newPage({viewport: {width: 1280, height: 800}}), fast = name !== 'rival';
+        await page.addInitScript(() => {
+            const own = HTMLCanvasElement.prototype.getContext, acc = window.acc = {up: 0, ups: 0, prog: 0, draws: 0, px: 0};
+            HTMLCanvasElement.prototype.getContext = function (kind, opts) {
+                const gl = own.call(this, kind, opts);
+                if (gl && kind === 'webgl2' && this.id !== 'rustwarp-canvas' && !gl.seen) {
+                    gl.seen = true;
+                    const timed = (keys, to, n) => { for (const k of keys) { const f = gl[k].bind(gl); gl[k] = (...a) => { const t = performance.now(), r = f(...a); acc[to] += performance.now() - t; if (n) acc[n]++; return r; }; } };
+                    timed(['texImage2D', 'texSubImage2D', 'texImage3D', 'texSubImage3D', 'texStorage2D', 'texStorage3D', 'generateMipmap'], 'up', 'ups');
+                    timed(['compileShader', 'linkProgram', 'getProgramParameter', 'getUniformLocation', 'getShaderParameter'], 'prog');
+                    for (const k of ['drawArrays', 'drawArraysInstanced', 'drawElements', 'drawElementsInstanced']) { const f = gl[k].bind(gl); gl[k] = (...a) => { acc.draws++; return f(...a); }; }
+                }
+                return gl;
+            };
+        });
+        const began = performance.now();
+        await page.goto(fast ? `http://localhost:8124/${id}?fps=60` : `http://localhost:8137/web/?fps=60#${id}`, {waitUntil: 'load', timeout: 60000});
+        await (fast ? page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 100}) : page.waitForFunction(() => !document.getElementById('start').hidden, null, {timeout: 60000, polling: 100}));
+        const load = Math.round(performance.now() - began);
+        await page.waitForTimeout(3000);
+        const r = await page.evaluate(async ([fast, noui]) => {
+            const px = new Uint8Array(4), out = []; let script = 0, t0 = 0, before;
+            const start = () => { before = {...acc}; };
+            const done = (gl, a) => { const b = performance.now(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); const c = performance.now(); out.push([script, b - a - script, c - b, acc.up - before.up, acc.ups - before.ups, acc.prog - before.prog, acc.draws - before.draws, a - t0]); };
+            t0 = performance.now();
+            if (fast) {
+                if (noui) document.getElementById('rustwarp-canvas').style.display = 'none';
+                const step = vm.runtime._step;
+                vm.runtime._step = function () {
+                    const s = vm.blood.session(), n = s?.frame;
+                    if (s && !s.timed) { s.timed = true; const w = s.twin.scheduler, run = w.stepThreads.bind(w); w.stepThreads = (...a) => { const t = performance.now(), r = run(...a); script = performance.now() - t; return r; }; }
+                    script = 0; start();
+                    const t = performance.now(), r = step.apply(this, arguments);
+                    if (s && s.frame > n) done(s.twin.renderer.gl, t);
+                    return r;
+                };
+                vm.greenFlag();
+            } else {
+                const {player, canvas} = __cur(), step = player.step.bind(player), draw = player.draw.bind(player), gl = player.renderer.gl; let a = 0;
+                canvas.width = player.width; canvas.height = player.height; player.renderer.invalidate();
+                player.step = () => { start(); a = performance.now(); step(); script = performance.now() - a; };
+                player.draw = () => { const r = draw(); done(gl, a); return r; };
+                document.getElementById('start').hidden = true; player.greenFlag();
+            }
+            await new Promise(r => setTimeout(r, 5000));
+            return out;
+        }, [fast, name === 'noui']);
+        const mean = (l, k) => (l.reduce((a, f) => a + f[k], 0) / l.length).toFixed(2);
+        console.log('ROW', id, name, 'load', load, 'frames', r.length, 'first frame begins', r[0][7].toFixed(0));
+        FROM.forEach((a, i) => { const l = r.slice(a, FROM[i + 1] ?? r.length); if (l.length) console.log('ROW', id.padEnd(11), name.padEnd(6), String(a + 1).padStart(4), ['script', 'js', 'gpu', 'up', 'ups', 'prog', 'draws'].map((n, k) => `${n} ${mean(l, k).padStart(7)}`).join('  '), ' worst', Math.max(...l.map(f => f[0] + f[1] + f[2])).toFixed(1)); });
+    } catch (e) { console.log('ROW', id, name, String(e).slice(0, 160)); }
+    await browser.close();
+}
+process.exit(0);
