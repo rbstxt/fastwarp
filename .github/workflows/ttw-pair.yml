@@ -1,18 +1,5 @@
-# Frame-by-frame drawing-inclusive comparison of FastWarp with TurboTurboWarp (ttw), using the
-# pinned pianola recordings. The recordings, Scratch projects and third-party source trees are
-# fetched inside each job at pinned commits or SHA-256 digests. They are never committed, cached,
-# or uploaded; the artifacts contain only timings, state hashes, pixel-difference counts and logs.
-#
-# Push starts the six-project smoke measurement. For the full pinned pianola set:
-#   gh workflow run ttw-pair.yml --ref THIS_BRANCH -f ids=all -f shards=8
-# Use runner=ubuntu-24.04 only as a functional fallback when no macOS runner is available; its
-# GPU numbers are software rendering and are not the macOS Metal measurement.
-name: ttw paired replay
+name: ttw paired replay macOS 26
 on:
-  push:
-    paths:
-      - .github/workflows/ttw-pair.yml
-      - tools/ttw-pair/**
   workflow_dispatch:
     inputs:
       ids:
@@ -24,8 +11,9 @@ on:
       runner:
         description: "Measurement runner"
         type: choice
-        default: "macos-15"
+        default: "macos-26"
         options:
+          - macos-26
           - macos-15
           - ubuntu-24.04
       frames:
