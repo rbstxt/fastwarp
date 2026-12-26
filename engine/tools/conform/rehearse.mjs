@@ -128,14 +128,25 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             const player = window.ref.player;
             const runtime = player.runtime;
             const measure = window.measure = {
-                frames: [], flagAt: null, warmupStarts: 0, warmupOutcomes: [], warmupCancels: []
+                frames: [], flagAt: null, drawMs: 0, warmupStarts: 0, warmupOutcomes: [], warmupCancels: []
+            };
+            // Report script time separately from renderer work inside drawFrame; rehearsal warms only scripts.
+            const drawFrame = runtime.drawFrame.bind(runtime);
+            runtime.drawFrame = () => {
+                const start = performance.now();
+                try {
+                    return drawFrame();
+                } finally {
+                    measure.drawMs += performance.now() - start;
+                }
             };
             const step = runtime.step.bind(runtime);
             runtime.step = () => {
-                const start = performance.now();
+                const start = performance.now(), drawStart = measure.drawMs;
                 const result = step();
                 const end = performance.now();
-                measure.frames.push({start, end, cpu: end - start, threads: runtime.threads.length});
+                const wall = end - start, draw = measure.drawMs - drawStart;
+                measure.frames.push({start, end, cpu: Math.max(0, wall - draw), wall, draw, threads: runtime.threads.length});
                 return result;
             };
             const greenFlag = runtime.greenFlag.bind(runtime);
@@ -255,6 +266,8 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             late: cpuStats(frames.slice(120)),
             stepped: frames.length,
             samples: frames.map(frame => round(frame.cpu, 3)),
+            drawSamples: frames.map(frame => round(frame.draw || 0, 3)),
+            wallSamples: frames.map(frame => round(frame.wall == null ? frame.cpu : frame.wall, 3)),
             errors,
             memory: memory ? {before: memoryBefore, during: memoryDuring, after5s: memoryAfter} : null,
             wallMs: Date.now() - started
