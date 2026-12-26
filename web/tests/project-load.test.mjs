@@ -413,6 +413,34 @@ describe('single-pass project inspection', () => {
         assert.deepEqual(target2.variables.numbers.value, items);
     });
 
+    test('custom-stage monitor positions decide whether original bytes are exact', async () => {
+        const loadWithMonitorX = async x => {
+            const custom = JSON.parse(projectText);
+            custom.targets[0].comments = {
+                config: {
+                    blockId: null,
+                    x: 0,
+                    y: 0,
+                    width: 200,
+                    height: 100,
+                    minimized: true,
+                    text: '{"width":960,"height":720} // _twconfig_',
+                },
+            };
+            custom.targets[0].variables = {numbers: ['numbers', 1]};
+            custom.monitors = [{opcode: 'data_variable', id: 'numbers', visible: true, x, y: 100, params: {VARIABLE: 'numbers'}}];
+            const prepared = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(custom)));
+            const vm = {
+                runtime: {storage: {}, targets: [], handleProjectLoaded() {}},
+                async deserializeProject() {},
+            };
+            assert.equal(await tryFastLoadProject(vm, prepared), 'loaded');
+            return prepared.compileOriginalBytes === true;
+        };
+        assert.equal(await loadWithMonitorX(100), true, 'inside the enlarged stage, the monitor round-trips');
+        assert.equal(await loadWithMonitorX(-300), false, 'a monitor clamped by the stage shift needs serialization');
+    });
+
     test('malformed asset entries fall back instead of breaking the duplicate scan', async () => {
         const malformed = JSON.parse(projectText);
         malformed.targets[0].costumes = [null];

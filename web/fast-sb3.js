@@ -79,9 +79,12 @@ const hasDuplicateAssets = input => (input?.targets || []).some(target => (
 // projects keep the slower serialize path instead of approximating them.
 function canCompileOriginalBytes(json) {
     if (hasUnsafeVariableIds(json)) return false;
-    // Monitor coordinates are stored relative to a 480x360 stage. scratch-vm shifts and clamps
-    // them after a project-options comment enlarges the stage; keep such projects on the
-    // serializer so engine monitors land in the same place.
+    // Monitor coordinates are stored relative to a 480x360 stage. scratch-vm shifts them into
+    // the configured stage while deserializing and shifts them back while serializing, so a
+    // custom stage size is exact unless that shift clamps a monitor or floating-point addition
+    // fails to round-trip.
+    let monitorStageWidth = 480;
+    let monitorStageHeight = 360;
     const stage = (json?.targets || []).find(target => target?.isStage);
     for (const comment of Object.values(stage?.comments || {})) {
         const magic = ' // _twconfig_';
@@ -89,9 +92,22 @@ function canCompileOriginalBytes(json) {
         if (!line) continue;
         try {
             const options = JSON.parse(line.slice(0, -magic.length));
-            if ((+options.width || 480) !== 480 || (+options.height || 360) !== 360) return false;
+            monitorStageWidth = +options.width || monitorStageWidth;
+            monitorStageHeight = +options.height || monitorStageHeight;
         } catch {
             return false;
+        }
+    }
+    const monitorXOffset = (monitorStageWidth - 480) / 2;
+    const monitorYOffset = (monitorStageHeight - 360) / 2;
+    for (const monitor of json?.monitors || []) {
+        if (typeof monitor?.x === 'number') {
+            const shifted = monitor.x + monitorXOffset;
+            if (shifted < 0 || shifted > monitorStageWidth || shifted - monitorXOffset !== monitor.x) return false;
+        }
+        if (typeof monitor?.y === 'number') {
+            const shifted = monitor.y + monitorYOffset;
+            if (shifted < 0 || shifted > monitorStageHeight || shifted - monitorYOffset !== monitor.y) return false;
         }
     }
     const spriteNames = new Set();
