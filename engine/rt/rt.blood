@@ -7888,7 +7888,15 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
         wr32(rd32(row + 28).to_u64(), 0)
         return true
     }
-    if action == 1 && !record_space(d, h, n * 4, false) { return false }
+    // 外部の書き換えもあるので版の一致だけを信用しない。
+    // 直前の出力より大きな印なら、出力のバイト列と同じ間は入力集合が空。
+    let offset = (n * 4 + 7) & 0xffff_ffff_ffff_fff8u64
+    if !output && action == 0 && rd32(h + 12) == 0 && rd32(row + 40).to_u64() == n && rd32(row + 36).to_u64() >= offset + 8 + n * 8 {
+        let copy = rd32(row + 32).to_u64() + offset
+        if x > rdf64(copy) && same_bytes(src, copy + 8, n * 8) { return true }
+    }
+    let bytes = if output { offset + 8 + n * 8 } else { n * 4 }
+    if action == 1 && !record_space(d, h, bytes, false) { return false }
     let indexes = rd32(h).to_u64()
     let count: u64 = 0
     let i: u64 = 0
@@ -7918,6 +7926,16 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
     if action == 1 {
         wr32(h + 8, n.to_u32())
         wr32(h + 12, count.to_u32())
+        if output {
+            let copy = indexes + offset
+            let high = x
+            for j in 0..n {
+                let item = rdf64(src + j * 8)
+                if item != item { high = item } else if item > high { high = item }
+            }
+            wr64(copy, high.to_bits())
+            copy_bytes(copy + 8, src, n * 8)
+        }
         return true
     }
     count == rd32(h + 12).to_u64()
@@ -7958,40 +7976,61 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
         wr32(base + 760, frame)
         wr32(base + 756, 0)
     }
-    let pos = rd32(base + 756)
-    wr32(base + 756, pos + 1)
+    let ordinal = rd32(base + 756)
+    wr32(base + 756, ordinal + 1)
     wr32(base + 44, 0)
-    if pos != 0 && !record_space(base, base + 56, 64, false) { return 0 }
-    let d = if pos < 16 { position_record(base, pos) } else { 0u64 }
-    let last = rd32(base + 764)
-    let hit: u32 = 0
-    if d != 0 { hit = record_enter(d, t, true) }
-    if hit == 0 && last != pos {
-        let other = position_record(base, last)
-        if other != 0 && record_enter(other, t, true) != 0 {
-            d = other
-            hit = 1
-        }
-    }
+    if !record_space(base, base + 56, 208, false) { return 0 }
     let bank = rd32(base + 56).to_u64()
-    if hit == 0 && bank != 0 {
-        let recent = rd32(bank)
-        if recent != pos && recent != last {
-            let other = position_record(base, recent)
-            if other != 0 && record_enter(other, t, true) != 0 {
-                d = other
-                hit = 1
-                wr32(base + 764, recent)
+    let wait = rd32(bank + 68)
+    if wait != 0 {
+        wr32(bank + 68, wait - 1)
+        return 0
+    }
+    let age = rd32(bank + 72) + 1
+    wr32(bank + 72, age)
+    // 最初の位置は本体。ほかは最後のヒットが一番古い場所から使い直す。
+    let pos: u32 = 0
+    if ordinal != 0 {
+        let oldest = age
+        for j in 1u32..16u32 {
+            let label = bank + 80 + j.to_u64() * 8
+            if rd32(label) == ordinal || rd32(label) == 0 {
+                pos = j
+                break
+            }
+            if rd32(label + 4) < oldest {
+                pos = j
+                oldest = rd32(label + 4)
             }
         }
+        if pos == 0 { pos = 1 }
     }
+    let last = rd32(base + 764)
+    let recent = rd32(bank)
+    let choices = [pos, last, recent]
+    for j in 0..3u64 {
+        let k = choices[j]
+        if (j > 0 && k == pos) || (j == 2 && k == last) { continue }
+        let d = position_record(base, k)
+        if d != 0 && record_enter(d, t, true) != 0 {
+            wr32(base + 44, d.to_u32())
+            wr32(base + 764, k)
+            wr32(bank + 64, 0)
+            wr32(bank + 84 + k.to_u64() * 8, age)
+            return 1
+        }
+    }
+    let d = position_record(base, pos)
     if d == 0 { return 0 }
-    if hit == 0 {
-        let _ = record_enter(d, t, false)
-        if bank != 0 { wr32(bank, pos) }
-    } else if pos < 16 && (pos == 0 && d == base || pos != 0 && rd32(rd32(base + 56).to_u64() + pos.to_u64() * 4).to_u64() == d) {
-        wr32(base + 764, pos)
-    }
+    let _ = record_enter(d, t, false)
+    wr32(bank, pos)
+    wr32(bank + 80 + pos.to_u64() * 8, ordinal)
+    wr32(bank + 84 + pos.to_u64() * 8, age)
     wr32(base + 44, d.to_u32())
-    hit
+    let misses = rd32(bank + 64) + 1
+    wr32(bank + 64, misses)
+    if misses >= 32 && rd32(base + 4) == 0 {
+        wr32(bank + 68, if misses > 128 { 128 } else { misses })
+    }
+    0
 }
