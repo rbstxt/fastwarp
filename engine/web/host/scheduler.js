@@ -429,14 +429,12 @@ export class Scheduler {
         }
         const {rt} = this.runtime, size = (script.frame + 7) & ~7;
         const ptr = rt.rt_alloc(T_BYTES) >>> 0, frame = size ? rt.rt_alloc(size) >>> 0 : 0;
+        // For good: an empty frame holds nothing. It takes memory as well, which can move all of it: before the view below.
+        if (frame) rt.rt_root_add(frame, size);
         const place = new Place(this, ptr, this.slots.length, script, body), {i32} = this;
         this.slots.push(place);
         i32.fill(0, place.at, place.at + (T_BYTES >>> 2));
-        if (frame) {
-            i32.fill(0, frame >>> 2, (frame + size) >>> 2);
-            // For good: an empty frame holds nothing.
-            rt.rt_root_add(frame, size);
-        }
+        if (frame) i32.fill(0, frame >>> 2, (frame + size) >>> 2);
         i32[place.at + T_FUNC] = script.func;
         i32[place.at + T_TARGET] = body.ptr;
         i32[place.at + T_FRAME] = frame;
