@@ -755,8 +755,6 @@ pub(crate) struct Layout {
     cover_pending: std::cell::Cell<bool>,
     /// Set when blocks moved and the covered chunk set must be checked again.
     cover_dirty: std::cell::Cell<bool>,
-    /// World rect of the previous draw, so margin prefetch can wait while the view is moving.
-    view_world: std::cell::Cell<Option<Rect>>,
     flatten: Flatten,
     /// Drag insertion marker: this block paints as one flat fill.
     marker: Option<(Id, Color32)>,
@@ -937,7 +935,6 @@ impl Layout {
             window: Default::default(),
             cover_pending: Default::default(),
             cover_dirty: Default::default(),
-            view_world: Default::default(),
             flatten,
             marker: marker.map(|(id, _)| (id.to_owned(), palette.insertion_marker())),
             text: Arc::new(TextScene::default()),
@@ -1372,15 +1369,6 @@ impl Layout {
     /// Whether the margin of the current window is still being prefetched.
     pub(crate) fn cover_pending(&self) -> bool {
         self.cover_pending.get()
-    }
-
-    /// Record the world rect this layout is drawn at and report whether it moved since the
-    /// previous draw. Margin prefetch waits while the view is moving: a chunk baked ahead of a
-    /// continuously scrolling viewport is usually evicted before it is ever visible.
-    pub(crate) fn view_moved(&self, world: Rect) -> bool {
-        let moved = self.view_world.get() != Some(world);
-        self.view_world.set(Some(world));
-        moved
     }
 
     pub(crate) fn is_large(&self) -> bool {

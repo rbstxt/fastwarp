@@ -629,9 +629,7 @@ pub(crate) fn draw(
     let painter = painter.with_clip_rect(clip);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     layout.cover(world);
-    if !layout.view_moved(world) {
-        layout.prefetch(world, crate::layout::COVER_PREFETCH_BLOCKS);
-    }
+    layout.prefetch(world, crate::layout::COVER_PREFETCH_BLOCKS);
     if layout.cover_pending() {
         // Keep painting the margin ahead of the viewport until it is filled, then stop.
         painter.ctx().request_repaint();
