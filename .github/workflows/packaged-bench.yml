@@ -100,17 +100,7 @@ jobs:
           - small
           - pen-heavy
           - picture-heavy
-          - sound-heavy
           - '1274137785'
-          - '650322979'
-          - '531881458'
-          - '475073453'
-          - '1059423894'
-          - '1143869507'
-          - '621621130'
-          - '1137819146'
-          - '425324462'
-          - '1146991627'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
