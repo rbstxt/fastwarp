@@ -1,6 +1,7 @@
 use std::{
     cell::RefCell,
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
+    hash::{Hash, Hasher},
     ops::Range,
     rc::Rc,
     sync::{Arc, Weak},
@@ -619,6 +620,363 @@ pub(crate) struct Script {
     pub chunks: Vec<Chunk>,
 }
 
+
+/// Cached solid geometry for one block visual, in block-local coordinates.
+///
+/// A large project repeats a handful of shapes across thousands of blocks (the same statement
+/// with different variable values, the same shadow reporter with different numbers). Triangulating
+/// a block's outline and decorations is the dominant cost of baking a newly visible chunk, so the
+/// result is kept per visual and copied into the batch with a translation. The key is a hash of
+/// everything that affects the solid triangles; the stored [`Measure`] is compared on a hit so a
+/// collision can never draw another block's shape.
+struct BakedGeometry {
+    measure: Arc<Measure>,
+    flatten: Flatten,
+    vertices: Vec<SolidVertex>,
+    indices: Vec<u32>,
+    path_len: usize,
+}
+
+const BAKED_GEOMETRY_CAP: usize = 512;
+
+#[derive(Default)]
+struct BakedGeometryCache {
+    entries: FxHashMap<u64, BakedGeometry>,
+    order: VecDeque<u64>,
+}
+
+thread_local! {
+    static BAKED_GEOMETRY: RefCell<BakedGeometryCache> =
+        RefCell::new(BakedGeometryCache::default());
+}
+
+fn hash_f32(h: &mut impl Hasher, value: f32) {
+    value.to_bits().hash(h);
+}
+
+fn hash_rect(h: &mut impl Hasher, rect: Rect) {
+    hash_f32(h, rect.min.x);
+    hash_f32(h, rect.min.y);
+    hash_f32(h, rect.max.x);
+    hash_f32(h, rect.max.y);
+}
+
+fn hash_color(h: &mut impl Hasher, color: Color32) {
+    color.to_array().hash(h);
+}
+
+fn hash_outline(h: &mut impl Hasher, outline: &Outline) {
+    hash_f32(h, outline.size.x);
+    hash_f32(h, outline.size.y);
+    (outline.shape as u8).hash(h);
+    outline.mouths.len().hash(h);
+    for mouth in &outline.mouths {
+        hash_f32(h, mouth.top);
+        hash_f32(h, mouth.height);
+        hash_f32(h, mouth.edge);
+        mouth.bottom_notch.hash(h);
+    }
+    outline.define_hat.hash(h);
+    outline.rtl.hash(h);
+    hash_f32(h, outline.scale.padding);
+    hash_f32(h, outline.scale.corner);
+    hash_f32(h, outline.scale.notch);
+    outline.scale.custom.hash(h);
+    let ears = match outline.cat_ears {
+        None => 0u8,
+        Some(geometry::CatEars::Up) => 1,
+        Some(geometry::CatEars::LeftDown) => 2,
+        Some(geometry::CatEars::RightDown) => 3,
+    };
+    ears.hash(h);
+    hash_f32(h, outline.flatten.px_per_wu);
+}
+
+#[derive(PartialEq)]
+enum SolidDecoration {
+    Separator {
+        rect: Rect,
+        color: Color32,
+    },
+    DropdownBox {
+        rect: Rect,
+        fill: Color32,
+        border: Color32,
+    },
+    Matrix {
+        at: Pos2,
+        cells: [bool; 25],
+        off: Color32,
+    },
+    Arrow {
+        rect: Rect,
+    },
+}
+
+fn solid_decorations(measure: &Measure) -> impl Iterator<Item = SolidDecoration> {
+    measure.decorations.iter().filter_map(|decoration| match decoration {
+        Visual::Separator { rect, color } => Some(SolidDecoration::Separator {
+            rect: *rect,
+            color: *color,
+        }),
+        Visual::DropdownBox { rect, fill, border } => Some(SolidDecoration::DropdownBox {
+            rect: *rect,
+            fill: *fill,
+            border: *border,
+        }),
+        Visual::Matrix { at, cells, off } => Some(SolidDecoration::Matrix {
+            at: *at,
+            cells: *cells,
+            off: *off,
+        }),
+        Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+            Some(SolidDecoration::Arrow { rect: *rect })
+        }
+        _ => None,
+    })
+}
+
+fn bake_visual(
+    visual: &Measure,
+    at: Pos2,
+    marker: Option<Color32>,
+    flatten: Flatten,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    scratch: &mut TriangulateScratch,
+) -> Range<usize> {
+    let path_start = vertices.len();
+    triangulate_outline(
+        &visual.outline,
+        at.to_vec2(),
+        marker.unwrap_or(visual.colors[0]),
+        if marker.is_some() {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, visual.colors[2])
+        },
+        vertices,
+        indices,
+        scratch,
+    );
+    let path = path_start..vertices.len();
+    for (empty, offset) in &visual.empty {
+        triangulate_outline(
+            empty,
+            at.to_vec2() + *offset,
+            visual.empty_color,
+            Stroke::NONE,
+            vertices,
+            indices,
+            scratch,
+        );
+    }
+    for decoration in &visual.decorations {
+        match decoration {
+            Visual::Separator { rect, color } => {
+                push_rect(
+                    vertices,
+                    indices,
+                    rect.translate(at.to_vec2()),
+                    *color,
+                );
+            }
+            Visual::DropdownBox { rect, fill, border } => {
+                push_rounded_rect(
+                    vertices,
+                    indices,
+                    rect.translate(at.to_vec2()),
+                    CORNER,
+                    *fill,
+                    Stroke::new(1.0, *border),
+                    scratch,
+                    flatten,
+                );
+            }
+            Visual::Matrix {
+                at: local_at,
+                cells,
+                off,
+            } => {
+                push_matrix(
+                    vertices,
+                    indices,
+                    *local_at + at.to_vec2(),
+                    cells,
+                    *off,
+                    1.0,
+                );
+            }
+            Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+                push_dropdown_arrow(
+                    vertices,
+                    indices,
+                    rect.translate(at.to_vec2()),
+                    1.0,
+                    visual.arrow_color,
+                    flatten,
+                );
+            }
+            Visual::Image { .. } | Visual::Text { .. } => {}
+        }
+    }
+    path
+}
+
+
+fn bake_geometry_hash(measure: &Measure) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    hash_outline(&mut h, &measure.outline);
+    hash_color(&mut h, measure.colors[0]);
+    hash_color(&mut h, measure.colors[2]);
+    hash_color(&mut h, measure.arrow_color);
+    hash_color(&mut h, measure.empty_color);
+    measure.empty.len().hash(&mut h);
+    for (outline, offset) in &measure.empty {
+        hash_outline(&mut h, outline);
+        hash_f32(&mut h, offset.x);
+        hash_f32(&mut h, offset.y);
+    }
+    for decoration in solid_decorations(measure) {
+        match decoration {
+            SolidDecoration::Separator { rect, color } => {
+                0u8.hash(&mut h);
+                hash_rect(&mut h, rect);
+                hash_color(&mut h, color);
+            }
+            SolidDecoration::DropdownBox { rect, fill, border } => {
+                1u8.hash(&mut h);
+                hash_rect(&mut h, rect);
+                hash_color(&mut h, fill);
+                hash_color(&mut h, border);
+            }
+            SolidDecoration::Matrix { at, cells, off } => {
+                2u8.hash(&mut h);
+                hash_f32(&mut h, at.x);
+                hash_f32(&mut h, at.y);
+                cells.hash(&mut h);
+                hash_color(&mut h, off);
+            }
+            SolidDecoration::Arrow { rect } => {
+                3u8.hash(&mut h);
+                hash_rect(&mut h, rect);
+            }
+        }
+    }
+    h.finish()
+}
+
+fn outline_eq(a: &Outline, b: &Outline) -> bool {
+    a.size == b.size
+        && a.shape == b.shape
+        && a.define_hat == b.define_hat
+        && a.rtl == b.rtl
+        && a.scale == b.scale
+        && a.cat_ears == b.cat_ears
+        && a.flatten == b.flatten
+        && a.mouths.len() == b.mouths.len()
+        && a.mouths.iter().zip(&b.mouths).all(|(x, y)| {
+            x.top == y.top
+                && x.height == y.height
+                && x.edge == y.edge
+                && x.bottom_notch == y.bottom_notch
+        })
+}
+
+fn bake_geometry_matches(a: &Measure, flatten_a: Flatten, b: &Measure, flatten_b: Flatten) -> bool {
+    flatten_a == flatten_b
+        && outline_eq(&a.outline, &b.outline)
+        && a.colors[0] == b.colors[0]
+        && a.colors[2] == b.colors[2]
+        && a.arrow_color == b.arrow_color
+        && a.empty_color == b.empty_color
+        && a.empty.len() == b.empty.len()
+        && a.empty.iter().zip(&b.empty).all(|((oa, offa), (ob, offb))| {
+            outline_eq(oa, ob) && offa == offb
+        })
+        && solid_decorations(a).eq(solid_decorations(b))
+}
+
+/// Append the cached triangles of `visual` at `at` to the batch, or bake and remember them.
+/// Returns the vertex range of the main outline (used by path fills).
+fn append_baked_visual(
+    visual: &Arc<Measure>,
+    flatten: Flatten,
+    at: Pos2,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    scratch: &mut TriangulateScratch,
+) -> Range<usize> {
+    let hash = bake_geometry_hash(visual);
+    let hit = BAKED_GEOMETRY.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache.entries.get(&hash)?;
+        if !bake_geometry_matches(&entry.measure, entry.flatten, visual, flatten) {
+            return None;
+        }
+        let base_v = vertices.len();
+        let base_i = indices.len() as u32;
+        vertices.extend(entry.vertices.iter().map(|vertex| {
+            let mut vertex = *vertex;
+            vertex.pos[0] += at.x;
+            vertex.pos[1] += at.y;
+            vertex
+        }));
+        indices.extend(entry.indices.iter().map(|&index| base_i + index));
+        Some(base_v..base_v + entry.path_len)
+    });
+    if let Some(range) = hit {
+        return range;
+    }
+    let mut baked_vertices = Vec::new();
+    let mut baked_indices = Vec::new();
+    let path = bake_visual(
+        visual,
+        Pos2::ZERO,
+        None,
+        flatten,
+        &mut baked_vertices,
+        &mut baked_indices,
+        scratch,
+    );
+    let path_len = path.len();
+    BAKED_GEOMETRY.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        while cache.entries.len() >= BAKED_GEOMETRY_CAP {
+            let Some(oldest) = cache.order.pop_front() else {
+                break;
+            };
+            cache.entries.remove(&oldest);
+        }
+        cache.order.push_back(hash);
+        cache.entries.insert(
+            hash,
+            BakedGeometry {
+                measure: Arc::clone(visual),
+                flatten,
+                vertices: baked_vertices,
+                indices: baked_indices,
+                path_len,
+            },
+        );
+    });
+    // Reuse the entry we just stored so the append path exists once.
+    BAKED_GEOMETRY.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache.entries.get(&hash).expect("just inserted");
+        let base_v = vertices.len();
+        let base_i = indices.len() as u32;
+        vertices.extend(entry.vertices.iter().map(|vertex| {
+            let mut vertex = *vertex;
+            vertex.pos[0] += at.x;
+            vertex.pos[1] += at.y;
+            vertex
+        }));
+        indices.extend(entry.indices.iter().map(|&index| base_i + index));
+        base_v..base_v + entry.path_len
+    })
+}
+
 /// Group a script's placed blocks into [`CHUNK_BLOCKS`]-sized runs with precomputed bounds.
 ///
 /// The chunks let painting, text rasterization and hit-testing skip whole screenfuls of a very tall
@@ -971,6 +1329,9 @@ impl Layout {
             square_theme.is_some_and(|s| s.bool_setting("editor-square-inputs", "color")),
         ];
         let mut static_measure_cache: FxHashMap<String, Arc<Measure>> = FxHashMap::default();
+        let mut row_measure_cache: FxHashMap<u64, RowEntry> = FxHashMap::default();
+        let mut chain: FxHashMap<&str, StackMetrics> =
+            FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>> = FxHashMap::default();
         let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
@@ -996,29 +1357,60 @@ impl Layout {
                     let mut measure = match cached {
                         Some(measure) => measure,
                         None => {
-                            let measure = Arc::new(Measure::new(
-                                ctx,
-                                id,
-                                block,
-                                home,
-                                workspace,
-                                definitions,
-                                palette,
-                                settings.as_deref(),
-                                text_style,
-                                &measures,
-                                &mut width_cache,
-                                &mut row_cache,
-                                &mut block_color_cache,
-                                &choices,
-                                square_inputs,
-                                rtl,
-                                debugger_blocks,
-                                flatten,
-                            ));
-                            if let Some(key) = static_key {
-                                static_measure_cache.insert(key, measure.clone());
+                            let mut shared = None;
+                            let mut row_hash = 0u64;
+                            let def_ptr = std::ptr::from_ref(home) as usize;
+                            if static_key.is_none() && block.mutation.is_none() {
+                                row_hash = row_key_hash(block, def_ptr, &measures, &chain);
+                                if let Some(entry) = row_measure_cache.get(&row_hash)
+                                    && entry.sig.matches(block, def_ptr, &measures, &chain)
+                                {
+                                    shared = Some(Arc::clone(&entry.measure));
+                                }
                             }
+                            let measure = match shared {
+                                Some(measure) => measure,
+                                None => {
+                                    let measure = Arc::new(Measure::new(
+                                        ctx,
+                                        id,
+                                        block,
+                                        home,
+                                        workspace,
+                                        definitions,
+                                        palette,
+                                        settings.as_deref(),
+                                        text_style,
+                                        &measures,
+                                        &chain,
+                                        &mut width_cache,
+                                        &mut row_cache,
+                                        &mut block_color_cache,
+                                        &choices,
+                                        square_inputs,
+                                        rtl,
+                                        debugger_blocks,
+                                        flatten,
+                                    ));
+                                    if let Some(key) = static_key {
+                                        static_measure_cache.insert(key, measure.clone());
+                                    } else if block.mutation.is_none() {
+                                        row_measure_cache.insert(
+                                            row_hash,
+                                            RowEntry {
+                                                sig: row_sig(
+                                                    block,
+                                                    def_ptr,
+                                                    &measures,
+                                                    &chain,
+                                                ),
+                                                measure: Arc::clone(&measure),
+                                            },
+                                        );
+                                    }
+                                    measure
+                                }
+                            };
                             measure
                         }
                     };
@@ -1031,6 +1423,22 @@ impl Layout {
                         measure.decorations.clear();
                         measure.empty.clear();
                     }
+                    let metrics = if let Some(next) = block.next.as_deref()
+                        && let Some(next_metrics) = chain.get(next)
+                    {
+                        StackMetrics {
+                            height: measure.outline.size.y + next_metrics.height,
+                            width: measure.stack_width.max(next_metrics.width),
+                            tail_has_next: next_metrics.tail_has_next,
+                        }
+                    } else {
+                        StackMetrics {
+                            height: measure.stack_height,
+                            width: measure.stack_width,
+                            tail_has_next: measure.tail_has_next,
+                        }
+                    };
+                    chain.insert(id, metrics);
                     measures.insert(id, measure);
                     continue;
                 }
@@ -1244,12 +1652,22 @@ impl Layout {
                     }
                 }
 
+                if let Some(next) = block.next.as_deref()
+                    && let Some(next_measure) = measures.get(next)
+                {
+                    let next_at = at
+                        + vec2(
+                            if rtl {
+                                measure.outline.size.x - next_measure.outline.size.x
+                            } else {
+                                0.0
+                            },
+                            measure.outline.size.y,
+                        );
+                    place_stack.push((next, next_at, Some(tertiary), surround));
+                }
                 place_stack.extend(measure.children.iter().rev().map(|(child, offset)| {
-                    let surround = if block.next.as_ref() == Some(child) {
-                        surround
-                    } else {
-                        Some((original, depth))
-                    };
+                    let surround = Some((original, depth));
                     (child.as_str(), at + *offset, Some(tertiary), surround)
                 }));
                 item.run_range = block_t_start..text_scene.runs.len();
@@ -1339,18 +1757,30 @@ impl Layout {
             return;
         }
         self.flatten = flatten;
+        // Row Measures are shared between identical blocks; update each distinct Measure once
+        // instead of cloning it for every block that points at it.
+        let mut updated: FxHashMap<usize, Arc<Measure>> = FxHashMap::default();
         for script in &mut self.scripts {
             for block in &mut script.blocks {
-                let measure = Arc::make_mut(&mut block.measure);
-                measure.outline.flatten = flatten;
-                if let Some(flicks) = &mut measure.cat_flick_outlines {
-                    for outline in flicks {
+                let ptr = Arc::as_ptr(&block.measure) as usize;
+                let measure = if let Some(existing) = updated.get(&ptr) {
+                    Arc::clone(existing)
+                } else {
+                    let mut measure = (*block.measure).clone();
+                    measure.outline.flatten = flatten;
+                    if let Some(flicks) = &mut measure.cat_flick_outlines {
+                        for outline in flicks {
+                            outline.flatten = flatten;
+                        }
+                    }
+                    for (outline, _) in &mut measure.empty {
                         outline.flatten = flatten;
                     }
-                }
-                for (outline, _) in &mut measure.empty {
-                    outline.flatten = flatten;
-                }
+                    let measure = Arc::new(measure);
+                    updated.insert(ptr, Arc::clone(&measure));
+                    measure
+                };
+                block.measure = measure;
             }
         }
 
@@ -1782,88 +2212,21 @@ impl Layout {
         indices: &mut Vec<u32>,
         scratch: &mut TriangulateScratch,
     ) -> Range<usize> {
-        let at = block.at;
-        let visual = &block.measure;
         let marker = self
             .marker
             .as_ref()
             .and_then(|(id, color)| (*id == block.id).then_some(*color));
-        let path_start = vertices.len();
-        triangulate_outline(
-            &visual.outline,
-            at.to_vec2(),
-            marker.unwrap_or(visual.colors[0]),
-            if marker.is_some() {
-                Stroke::NONE
-            } else {
-                Stroke::new(1.0, visual.colors[2])
-            },
-            vertices,
-            indices,
-            scratch,
-        );
-        let path = path_start..vertices.len();
-        for (empty, offset) in &visual.empty {
-            triangulate_outline(
-                empty,
-                at.to_vec2() + *offset,
-                visual.empty_color,
-                Stroke::NONE,
+        if marker.is_none() {
+            return append_baked_visual(
+                &block.measure,
+                self.flatten,
+                block.at,
                 vertices,
                 indices,
                 scratch,
             );
         }
-        for decoration in &visual.decorations {
-            match decoration {
-                Visual::Separator { rect, color } => {
-                    push_rect(
-                        vertices,
-                        indices,
-                        rect.translate(at.to_vec2()),
-                        *color,
-                    );
-                }
-                Visual::DropdownBox { rect, fill, border } => {
-                    push_rounded_rect(
-                        vertices,
-                        indices,
-                        rect.translate(at.to_vec2()),
-                        CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
-                        *fill,
-                        Stroke::new(1.0, *border),
-                        scratch,
-                        self.flatten,
-                    );
-                }
-                Visual::Matrix {
-                    at: local_at,
-                    cells,
-                    off,
-                } => {
-                    push_matrix(
-                        vertices,
-                        indices,
-                        *local_at + at.to_vec2(),
-                        cells,
-                        *off,
-                        1.0,
-                    );
-                }
-                Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
-                    push_dropdown_arrow(
-                        vertices,
-                        indices,
-                        rect.translate(at.to_vec2()),
-                        1.0,
-                        visual.arrow_color,
-                        self.flatten,
-                    );
-                }
-                Visual::Image { .. } | Visual::Text { .. } => {}
-            }
-        }
-        path
+        bake_visual(&block.measure, block.at, marker, self.flatten, vertices, indices, scratch)
     }
 
     /// Translate one script's bounds, blocks, solid vertices, text runs, and images by `delta`
@@ -2147,6 +2510,148 @@ fn static_field_kind(kind: &str) -> bool {
 /// Key under which an input-less, next-less reporter's [`Measure`] can be shared by every block
 /// with the same visible content. Such a block has no ports or children, so nothing in its
 /// `Measure` refers to its own id, and its fields are all static kinds.
+#[derive(Clone, Copy)]
+struct StackMetrics {
+    height: f32,
+    width: f32,
+    tail_has_next: bool,
+}
+
+struct RowEntry {
+    sig: RowSig,
+    measure: Arc<Measure>,
+}
+
+struct RowSig {
+    def: usize,
+    opcode: String,
+    shadow: bool,
+    fields: Vec<(String, String, Option<String>, Option<String>)>,
+    inputs: Vec<(String, bool, Option<(u8, f32, f32, bool)>)>,
+}
+
+fn visible_child_key(
+    input: &crate::model::Input,
+    measured: &FxHashMap<&str, Arc<Measure>>,
+    chain: &FxHashMap<&str, StackMetrics>,
+) -> Option<(u8, f32, f32, bool)> {
+    let child = input.visible()?;
+    let measure = measured.get(child.as_str())?;
+    let metrics = chain.get(child.as_str()).copied().unwrap_or(StackMetrics {
+        height: measure.stack_height,
+        width: measure.stack_width,
+        tail_has_next: measure.tail_has_next,
+    });
+    Some((
+        measure.outline.shape as u8,
+        metrics.width,
+        metrics.height,
+        metrics.tail_has_next,
+    ))
+}
+
+fn row_key_hash(
+    block: &Block,
+    def_ptr: usize,
+    measured: &FxHashMap<&str, Arc<Measure>>,
+    chain: &FxHashMap<&str, StackMetrics>,
+) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    block.opcode.hash(&mut h);
+    def_ptr.hash(&mut h);
+    block.shadow.hash(&mut h);
+    block.fields.len().hash(&mut h);
+    for (name, field) in &block.fields {
+        name.hash(&mut h);
+        field.text.hash(&mut h);
+        field.id.hash(&mut h);
+        field.variable_type.hash(&mut h);
+    }
+    block.inputs.len().hash(&mut h);
+    for (name, input) in &block.inputs {
+        name.hash(&mut h);
+        input.statement.hash(&mut h);
+        match visible_child_key(input, measured, chain) {
+            None => 0u8.hash(&mut h),
+            Some((shape, width, height, tail)) => {
+                1u8.hash(&mut h);
+                shape.hash(&mut h);
+                hash_f32(&mut h, width);
+                hash_f32(&mut h, height);
+                tail.hash(&mut h);
+            }
+        }
+    }
+    h.finish()
+}
+
+fn row_sig(
+    block: &Block,
+    def_ptr: usize,
+    measured: &FxHashMap<&str, Arc<Measure>>,
+    chain: &FxHashMap<&str, StackMetrics>,
+) -> RowSig {
+    RowSig {
+        def: def_ptr,
+        opcode: block.opcode.clone(),
+        shadow: block.shadow,
+        fields: block
+            .fields
+            .iter()
+            .map(|(name, field)| {
+                (
+                    name.clone(),
+                    field.text.clone(),
+                    field.id.clone(),
+                    field.variable_type.clone(),
+                )
+            })
+            .collect(),
+        inputs: block
+            .inputs
+            .iter()
+            .map(|(name, input)| {
+                (
+                    name.clone(),
+                    input.statement,
+                    visible_child_key(input, measured, chain),
+                )
+            })
+            .collect(),
+    }
+}
+
+impl RowSig {
+    fn matches(
+        &self,
+        block: &Block,
+        def_ptr: usize,
+        measured: &FxHashMap<&str, Arc<Measure>>,
+        chain: &FxHashMap<&str, StackMetrics>,
+    ) -> bool {
+        self.def == def_ptr
+            && self.opcode == block.opcode
+            && self.shadow == block.shadow
+            && self.fields.len() == block.fields.len()
+            && self.fields.iter().zip(block.fields.iter()).all(
+                |((name, text, id, kind), (bname, field))| {
+                    name == bname
+                        && *text == field.text
+                        && *id == field.id
+                        && *kind == field.variable_type
+                },
+            )
+            && self.inputs.len() == block.inputs.len()
+            && self.inputs.iter().zip(block.inputs.iter()).all(
+                |((name, statement, child), (bname, input))| {
+                    name == bname
+                        && *statement == input.statement
+                        && *child == visible_child_key(input, measured, chain)
+                },
+            )
+    }
+}
+
 fn static_reporter_key(
     block: &Block,
     def: &Definition,
@@ -2488,6 +2993,7 @@ impl Measure {
         settings: Option<&rw_addons::SettingsStore>,
         text_style: TextStyle,
         measured: &FxHashMap<&str, Arc<Measure>>,
+        chain: &FxHashMap<&str, StackMetrics>,
         width_cache: &mut WidthCache,
         row_cache: &mut RowCache,
         block_color_cache: &mut FxHashMap<usize, [Color32; 3]>,
@@ -2497,6 +3003,22 @@ impl Measure {
         debugger_blocks: bool,
         flatten: Flatten,
     ) -> Self {
+        let metrics = |id: &str| -> StackMetrics {
+            chain.get(id).copied().unwrap_or_else(|| {
+                measured.get(id).map_or(
+                    StackMetrics {
+                        height: 0.0,
+                        width: 0.0,
+                        tail_has_next: false,
+                    },
+                    |cm| StackMetrics {
+                        height: cm.stack_height,
+                        width: cm.stack_width,
+                        tail_has_next: cm.tail_has_next,
+                    },
+                )
+            })
+        };
         let square = match block.opcode.as_str() {
             "text" | "argument_editor_string_number" => square_inputs[0],
             "math_number"
@@ -2679,7 +3201,7 @@ impl Measure {
                 .get("custom_block")
                 .and_then(|i| i.visible())
                 .and_then(|cid| measured.get(cid.as_str()).map(|m| (cid, m)));
-            let proto_w = child.map_or(m.stack_width, |(_, cm)| cm.stack_width);
+            let proto_w = child.map_or(m.stack_width, |(cid, _)| metrics(cid).width);
             let proto_h = child.map_or(m.stack_height, |(_, cm)| cm.outline.size.y);
             let body_h = (proto_h + 16.0 * shape_scale.padding).max(m.stack_height);
             // Match `block_render_svg_vertical.js`: the prototype connects at `cursorY = 0`
@@ -2753,14 +3275,16 @@ impl Measure {
                     .get(name)
                     .and_then(|i| i.visible())
                     .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)));
-                let has_bottom_notch = child.is_none_or(|(_, cm)| cm.tail_has_next);
-                let height = child.map_or(m.mouth_height, |(_, cm)| {
-                    (cm.stack_height - if has_bottom_notch { m.notch_height } else { 0.0 })
+                let has_bottom_notch = child.is_none_or(|(cid, _)| metrics(cid).tail_has_next);
+                let height = child.map_or(m.mouth_height, |(cid, _)| {
+                    let cm = metrics(cid);
+                    (cm.height - if has_bottom_notch { m.notch_height } else { 0.0 })
                         .max(m.mouth_height)
                 });
-                if let Some((child_id, cm)) = child {
+                if let Some((child_id, _)) = child {
                     children.push((child_id.clone(), vec2(m.mouth_edge, y)));
-                    inherited_width = inherited_width.max(m.mouth_edge + cm.stack_width);
+                    inherited_width =
+                        inherited_width.max(m.mouth_edge + metrics(child_id).width);
                 }
                 ports.push(Port {
                     socket: Socket::Input(id.to_owned(), name.clone()),
@@ -2769,8 +3293,8 @@ impl Measure {
                     check: Value::Null,
                 });
                 if define_hat {
-                    width = if let Some((_, cm)) = child {
-                        m.mouth_edge + cm.stack_width + m.padding
+                    width = if let Some((cid, _)) = child {
+                        m.mouth_edge + metrics(cid).width + m.padding
                     } else {
                         width + m.padding
                     };
@@ -2831,7 +3355,10 @@ impl Measure {
                 };
                 let size = child.map_or(
                     vec2(empty_width * shape_scale.padding, m.socket_height),
-                    |(_, cm)| vec2(cm.stack_width, cm.stack_height),
+                    |(cid, _)| {
+                        let cm = metrics(cid);
+                        vec2(cm.width, cm.height)
+                    },
                 );
                 (child, shape, size)
             };
@@ -3228,19 +3755,11 @@ impl Measure {
                 check: Value::Null,
             });
         }
-        let mut stack_height = y + if shape.next() { m.notch_height } else { 0.0 };
-        let mut stack_width = width.max(inherited_width);
-        let mut tail_has_next = shape.next();
-        if let Some((next, next_m)) = block
-            .next
-            .as_ref()
-            .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)))
-        {
-            children.push((next.clone(), vec2(0.0, y)));
-            stack_height = y + next_m.stack_height;
-            stack_width = stack_width.max(next_m.stack_width);
-            tail_has_next = next_m.tail_has_next;
-        }
+        // A Measure describes the block's own row (and inline inputs); the `next` chain is
+        // placed and sized separately by the layout builder, so identical rows share one Measure.
+        let stack_height = y + if shape.next() { m.notch_height } else { 0.0 };
+        let stack_width = width.max(inherited_width);
+        let tail_has_next = shape.next();
         if rtl {
             let mirror_rect = |r: Rect| {
                 Rect::from_min_max(pos2(width - r.max.x, r.min.y), pos2(width - r.min.x, r.max.y))

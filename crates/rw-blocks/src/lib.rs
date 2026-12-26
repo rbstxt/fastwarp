@@ -1932,17 +1932,29 @@ impl Editor {
     }
 
     fn create_default_broadcasts(&mut self, before: &Workspace) {
-        let broadcasts: Vec<_> = self
-            .workspace
-            .blocks
-            .iter()
-            .filter(|(id, _)| !before.blocks.contains_key(*id))
-            .filter_map(|(id, block)| {
-                let field = block.fields.get("BROADCAST_OPTION")?;
-                (field.id.is_none() && !field.text.is_empty())
-                    .then(|| (id.clone(), field.text.clone()))
-            })
-            .collect();
+        let mut broadcasts = Vec::new();
+        let mut old = before.blocks.iter().peekable();
+        for (id, block) in &self.workspace.blocks {
+            while let Some((old_id, _)) = old.peek()
+                && old_id.as_str() < id.as_str()
+            {
+                old.next();
+            }
+            let is_new = match old.peek() {
+                Some((old_id, _)) if *old_id == *id => {
+                    old.next();
+                    false
+                }
+                _ => true,
+            };
+            if is_new
+                && let Some(field) = block.fields.get("BROADCAST_OPTION")
+                && field.id.is_none()
+                && !field.text.is_empty()
+            {
+                broadcasts.push((id.clone(), field.text.clone()));
+            }
+        }
         for (block_id, name) in broadcasts {
             let existing = self
                 .workspace

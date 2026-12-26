@@ -1304,48 +1304,56 @@ impl Workspace {
     /// once from the roots, and every attached comment names an existing block. The repairing walk
     /// below would leave such a workspace untouched, so the caller can skip it.
     fn ingest_is_clean_forest(&self) -> bool {
-        let mut roots: rustc_hash::FxHashSet<&str> =
-            rustc_hash::FxHashSet::with_capacity_and_hasher(self.roots.len(), Default::default());
-        for root in &self.roots {
-            if !self.blocks.contains_key(root) || !roots.insert(root.as_str()) {
-                return false;
-            }
+        let n = self.blocks.len();
+        let mut index: rustc_hash::FxHashMap<&str, u32> =
+            rustc_hash::FxHashMap::with_capacity_and_hasher(n, Default::default());
+        let mut blocks: Vec<&Block> = Vec::with_capacity(n);
+        for (i, (id, block)) in self.blocks.iter().enumerate() {
+            index.insert(id.as_str(), i as u32);
+            blocks.push(block);
         }
         for comment in self.comments.values() {
             if comment
                 .block
                 .as_deref()
-                .is_some_and(|id| !self.blocks.contains_key(id))
+                .is_some_and(|id| !index.contains_key(id))
             {
                 return false;
             }
         }
-        let mut visited: rustc_hash::FxHashSet<&str> =
-            rustc_hash::FxHashSet::with_capacity_and_hasher(self.blocks.len(), Default::default());
-        let mut stack: Vec<&str> = self.roots.iter().map(String::as_str).collect();
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                return false;
-            }
-            let Some(block) = self.blocks.get(id) else {
+        let mut visited = vec![false; n];
+        let mut stack: Vec<u32> = Vec::with_capacity(n);
+        for root in &self.roots {
+            let Some(&i) = index.get(root.as_str()) else {
                 return false;
             };
+            stack.push(i);
+        }
+        let mut seen = 0usize;
+        while let Some(i) = stack.pop() {
+            let i = i as usize;
+            if visited[i] {
+                return false;
+            }
+            visited[i] = true;
+            seen += 1;
+            let block = blocks[i];
             for input in block.inputs.values() {
                 for child in input.active.iter().chain(input.shadow.iter()) {
-                    if !self.blocks.contains_key(child) {
+                    let Some(&child_i) = index.get(child.as_str()) else {
                         return false;
-                    }
-                    stack.push(child.as_str());
+                    };
+                    stack.push(child_i);
                 }
             }
             if let Some(next) = &block.next {
-                if !self.blocks.contains_key(next) {
+                let Some(&next_i) = index.get(next.as_str()) else {
                     return false;
-                }
-                stack.push(next.as_str());
+                };
+                stack.push(next_i);
             }
         }
-        visited.len() == self.blocks.len()
+        seen == n
     }
 
     #[cfg(test)]
@@ -1885,6 +1893,8 @@ impl Workspace {
         }
 
         let block_count = r.u32()? as usize;
+        let mut decoded_blocks: Vec<(Id, Block)> =
+            Vec::with_capacity(block_count.min(r.remaining() / 8).min(MAX_PREALLOC));
         for _ in 0..block_count {
             let id = get_str(r.u32()?)?;
             let opcode = get_str(r.u32()?)?;
@@ -1936,7 +1946,7 @@ impl Workspace {
                 None
             };
 
-            workspace.blocks.insert(
+            decoded_blocks.push((
                 id,
                 Block {
                     opcode,
@@ -1948,8 +1958,11 @@ impl Workspace {
                     mutation,
                     attrs: BTreeMap::new(),
                 },
-            );
+            ));
         }
+        // BTreeMap::from_iter sorts and bulk-builds the tree; inserting ten thousand blocks one
+        // by one spends most of its time in tree node splits.
+        workspace.blocks = decoded_blocks.into_iter().collect();
 
         let mut seen_roots = BTreeSet::new();
         workspace
@@ -2524,6 +2537,51 @@ fn parent_map(workspace: &Workspace) -> rustc_hash::FxHashMap<&str, ParentRef<'_
     parents
 }
 
+enum MergeItem<'a> {
+    Old(&'a str, &'a Block),
+    New(&'a str, &'a Block),
+    Both(&'a str, &'a Block, &'a Block),
+}
+
+/// Walk two sorted block maps together. Both maps are BTreeMaps keyed by block id, so the diff
+/// only needs a linear merge instead of a random tree lookup per block.
+fn merge_blocks<'a>(
+    before: &'a BTreeMap<Id, Block>,
+    after: &'a BTreeMap<Id, Block>,
+    mut visit: impl FnMut(MergeItem<'a>),
+) {
+    let mut old = before.iter().peekable();
+    let mut new = after.iter().peekable();
+    loop {
+        match (old.peek(), new.peek()) {
+            (Some((old_id, _)), Some((new_id, _))) => match old_id.cmp(new_id) {
+                std::cmp::Ordering::Less => {
+                    let (id, block) = old.next().expect("peeked");
+                    visit(MergeItem::Old(id.as_str(), block));
+                }
+                std::cmp::Ordering::Greater => {
+                    let (id, block) = new.next().expect("peeked");
+                    visit(MergeItem::New(id.as_str(), block));
+                }
+                std::cmp::Ordering::Equal => {
+                    let (id, old_block) = old.next().expect("peeked");
+                    let (_, new_block) = new.next().expect("peeked");
+                    visit(MergeItem::Both(id.as_str(), old_block, new_block));
+                }
+            },
+            (Some(_), None) => {
+                let (id, block) = old.next().expect("peeked");
+                visit(MergeItem::Old(id.as_str(), block));
+            }
+            (None, Some(_)) => {
+                let (id, block) = new.next().expect("peeked");
+                visit(MergeItem::New(id.as_str(), block));
+            }
+            (None, None) => break,
+        }
+    }
+}
+
 pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     let mut events = Vec::new();
     let old_parents = parent_map(before);
@@ -2539,56 +2597,60 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             events.push(json!({"type":"var_create","varId":id,"varType":var.kind,"varName":var.name,"isLocal":var.local,"isCloud":var.cloud}));
         }
     }
-    for (id, block) in &before.blocks {
-        let parent = old_parents.get(id.as_str());
-        let Some(new) = after.blocks.get(id) else {
-            if let Some(parent) = parent.filter(|p| after.blocks.contains_key(p.parent())) {
+    merge_blocks(&before.blocks, &after.blocks, |item| match item {
+        MergeItem::Old(id, _) => {
+            if let Some(parent) =
+                old_parents.get(id).filter(|p| after.blocks.contains_key(p.parent()))
+            {
                 let mut event = json!({"type":"move","blockId":id});
                 parent.event(&mut event, "oldParentId", "oldInputName");
                 events.push(event);
             }
-            continue;
-        };
-        if let Some(parent) = parent.filter(|p| Some(*p) != new_parents.get(id.as_str())) {
-            let mut event = json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
-            parent.event(&mut event, "oldParentId", "oldInputName");
-            events.push(event);
-        } else if parent.is_none() && !new_parents.contains_key(id.as_str()) && new.at != block.at {
-            events.push(json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)}));
         }
-    }
+        MergeItem::Both(id, block, new) => {
+            let parent = old_parents.get(id);
+            if let Some(parent) =
+                parent.filter(|p| Some(*p) != new_parents.get(id))
+            {
+                let mut event =
+                    json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
+                parent.event(&mut event, "oldParentId", "oldInputName");
+                events.push(event);
+            } else if parent.is_none()
+                && !new_parents.contains_key(id)
+                && new.at != block.at
+            {
+                events.push(json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)}));
+            }
+        }
+        MergeItem::New(..) => {}
+    });
     for (id, comment) in &before.comments {
         if !after.comments.contains_key(id) {
             events.push(json!({"type":"comment_delete","commentId":id,"blockId":comment.block,"text":comment.text,
                 "xy":{"x":comment.at.x,"y":comment.at.y},"width":comment.size.x,"height":comment.size.y,"minimized":comment.minimized}));
         }
     }
-    for id in before
-        .blocks
-        .keys()
-        .filter(|id| !after.blocks.contains_key(*id))
-    {
-        if old_parents
-            .get(id.as_str())
-            .is_none_or(|p| after.blocks.contains_key(p.parent()))
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Old(id, _) = item
+            && old_parents
+                .get(id)
+                .is_none_or(|p| after.blocks.contains_key(p.parent()))
         {
             let (_, ids) = before.block_xml(id, |id| !after.blocks.contains_key(id));
             events.push(json!({"type":"delete","blockId":id,"ids":ids}));
         }
-    }
-    for id in after
-        .blocks
-        .keys()
-        .filter(|id| !before.blocks.contains_key(*id))
-    {
-        if new_parents
-            .get(id.as_str())
-            .is_none_or(|p| before.blocks.contains_key(p.parent()))
+    });
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::New(id, _) = item
+            && new_parents
+                .get(id)
+                .is_none_or(|p| before.blocks.contains_key(p.parent()))
         {
             let (xml, ids) = after.block_xml(id, |id| !before.blocks.contains_key(id));
             events.push(json!({"type":"create","blockId":id,"ids":ids,"xml":xml}));
         }
-    }
+    });
     // Emit reparenting moves in child-id order, as the sorted parent map used to.
     let mut reparented: Vec<(&str, ParentRef<'_>)> = Vec::new();
     for (&id, &parent) in &new_parents {
@@ -2606,46 +2668,43 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     }
     // Scratch VM clears the old port's active block on detach. Re-attach the
     // preserved shadow when the input becomes empty so it still runs its default.
-    for (parent_id, block) in &after.blocks {
-        let Some(old) = before.blocks.get(parent_id) else {
-            continue;
-        };
-        for (name, input) in &block.inputs {
-            let Some(shadow) = &input.shadow else {
-                continue;
-            };
-            if input.active.is_none()
-                && old
-                    .inputs
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Both(parent_id, old, block) = item {
+            for (name, input) in &block.inputs {
+                let Some(shadow) = &input.shadow else {
+                    continue;
+                };
+                if input.active.is_none()
+                    && old.inputs.get(name).is_some_and(|old| {
+                        old.active.is_some() && old.shadow.as_ref() == Some(shadow)
+                    })
+                {
+                    events.push(json!({"type":"move","blockId":shadow,"newParentId":parent_id,"newInputName":name}));
+                }
+            }
+        }
+    });
+    merge_blocks(&before.blocks, &after.blocks, |item| {
+        if let MergeItem::Both(id, old, new) = item {
+            if old.mutation != new.mutation {
+                events.push(json!({"type":"change","blockId":id,"element":"mutation",
+                    "oldValue":old.mutation.as_ref().map(Xml::to_xml),"newValue":new.mutation.as_ref().map(Xml::to_xml)}));
+            }
+            for (name, field) in &new.fields {
+                let old_value = old
+                    .fields
                     .get(name)
-                    .is_some_and(|old| old.active.is_some() && old.shadow.as_ref() == Some(shadow))
-            {
-                events.push(json!({"type":"move","blockId":shadow,"newParentId":parent_id,"newInputName":name}));
+                    .map(|f| f.id.as_ref().unwrap_or(&f.text));
+                if old_value != Some(field.id.as_ref().unwrap_or(&field.text)) {
+                    events.push(
+                        json!({"type":"change","blockId":id,"element":"field","name":name,
+                        "oldValue":old_value,
+                        "newValue":field.id.as_ref().unwrap_or(&field.text)}),
+                    );
+                }
             }
         }
-    }
-    for (id, new) in &after.blocks {
-        let Some(old) = before.blocks.get(id) else {
-            continue;
-        };
-        if old.mutation != new.mutation {
-            events.push(json!({"type":"change","blockId":id,"element":"mutation",
-                "oldValue":old.mutation.as_ref().map(Xml::to_xml),"newValue":new.mutation.as_ref().map(Xml::to_xml)}));
-        }
-        for (name, field) in &new.fields {
-            let old_value = old
-                .fields
-                .get(name)
-                .map(|f| f.id.as_ref().unwrap_or(&f.text));
-            if old_value != Some(field.id.as_ref().unwrap_or(&field.text)) {
-                events.push(
-                    json!({"type":"change","blockId":id,"element":"field","name":name,
-                    "oldValue":old_value,
-                    "newValue":field.id.as_ref().unwrap_or(&field.text)}),
-                );
-            }
-        }
-    }
+    });
     for (id, comment) in &after.comments {
         if let Some(old) = before.comments.get(id) {
             if comment.at != old.at {
