@@ -29,6 +29,9 @@ jobs:
       - run: node tests/host/share.mjs 1 600 && node tests/host/share.mjs 2 600 && node tests/host/letters.mjs 1 400 && node tests/host/mod.mjs && node tests/host/costumes.mjs
       - run: for t in run compare random costumes; do node --import ./tests/host/high.mjs tests/host/$t.mjs || exit 1; done
         timeout-minutes: 3
+      - run: node compiler/test/reuse.mjs
+      - run: for m in 4 2; do for t in run compare random costumes scan; do REUSE=$m node --import ./tests/host/reuse.mjs tests/host/$t.mjs || exit 1; done; done
+        timeout-minutes: 4
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
