@@ -31,6 +31,11 @@ const visit = async (port, mode) => {
                     v = R._memoryViews(R.rt.memory);
                     if (r === false || !v.i32[i + 9] || !v.u32[i + 7] || n++ % 10) return r;
                     R.penLost = true; pen(v, cmd); const a = read(); R.penLost = true; pen(v, cmd); const same = read(), all = R.costumes.costumes, kept = all.map(c => c && [c.cover, c.noCover]);
+                    const again = change => { for (const c of all) if (c && c.cover) { c.cover = {...c.cover, fisheye: undefined, grid: null, gridSolid: null}; change(c.cover); } R.penLost = true; pen(v, cmd); const p = read(); all.forEach((c, k) => { if (c) [c.cover, c.noCover] = kept[k]; }); return p; };
+                    const onlyParts = again(c => { c.solid = []; c.unproven = false; });
+                    const onlySolid = again(c => { c.box = [0, 0, 1, 1]; c.cells = c.box; c.filled = c.filled.map(() => 1); });
+                    const onlyBox = again(c => { c.solid = []; c.unproven = false; c.cells = c.box; c.filled = c.filled.map(() => 1); });
+                    const nothing = again(c => { c.solid = []; c.unproven = false; c.box = [0, 0, 1, 1]; c.cells = c.box; c.filled = c.filled.map(() => 1); });
                     for (const c of all) if (c) { c.cover = null; c.noCover = true; }
                     R.penLost = true; pen(v, cmd);
                     const b = read();
@@ -40,11 +45,11 @@ const visit = async (port, mode) => {
                         let any = 0, over8 = 0, over32 = 0, most = 0; const at = [];
                         for (let k = 0; k < p.length; k += 4) {
                             const d = Math.max(Math.abs(p[k] - q[k]), Math.abs(p[k + 1] - q[k + 1]), Math.abs(p[k + 2] - q[k + 2]), Math.abs(p[k + 3] - q[k + 3]));
-                            if (!d) continue; any++; if (d > 8) { over8++; if (at.length < 6) at.push([k / 4 % W, k / 4 / W | 0, [...p.slice(k, k + 4)].join('.'), [...q.slice(k, k + 4)].join('.')].join(',')); } if (d > 32) over32++; if (d > most) most = d;
+                            if (!d) continue; any++; if (d > 8) { over8++; if (at.length < 2) at.push([k / 4 % W, k / 4 / W | 0, [...p.slice(k, k + 4)].join('.'), [...q.slice(k, k + 4)].join('.')].join(',')); } if (d > 32) over32++; if (d > most) most = d;
                         }
                         return {any, over8, over32, most, at};
                     };
-                    compared.push({t: Math.round(performance.now() - t0), covers: kept.filter(k => k && k[0]).length, control: diff(a, same), crop: diff(a, b)});
+                    compared.push({t: Math.round(performance.now() - t0), covers: kept.filter(k => k && k[0]).length, control: diff(a, same).any, crop: diff(a, b), onlyParts: diff(onlyParts, b), onlySolid: diff(onlySolid, b), onlyBox: diff(onlyBox, b), nothing: diff(nothing, b)});
                     return r;
                 };
             }
@@ -66,5 +71,5 @@ const report = (name, runs) => runs.forEach((r, k) => console.log(id, name, 'run
 }).join(' | ')));
 const px = (await visit(8124, 'pixels')).flatMap(r => r.compared);
 for (const x of px) console.log(id, 'pixels', JSON.stringify(x));
-console.log(id, 'pixels: frames compared', px.length, 'control differs', px.filter(x => x.control.any).length, 'crop over 8 in', px.filter(x => x.crop.over8).length);
+console.log(id, 'pixels: frames compared', px.length, 'control differs', px.filter(x => x.control).length, 'crop over 8 in', px.filter(x => x.crop.over8).length);
 await browser.close(); process.exit(0);
