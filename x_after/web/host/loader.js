@@ -91,7 +91,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
     writeBytes(bm, inputPtr, projectBytes);
-    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features()) >>> 0;
+    const ctx = bwc.bwc_parse_for(inputPtr, projectBytes.length, features() | (env?.checkReuse ? 4 : 2)) >>> 0;
     if (!ctx) throw new Error('bwc_parse failed');
     const staticSize = bwc.bwc_size(ctx) >>> 0;
     const base = rt.rt_alloc(staticSize) >>> 0;
@@ -140,14 +140,9 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
 
 export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, onProgress}) {
     const needs = projectNeeds(projectBytes);
-    let pictures = pictureAccess(projectBytes, needs.looks);
     const result = await compileProject({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra});
     const {runtime, info, timing} = result;
-    // The masks are by project order. If the compiler ever drops or reorders a target, opening
-    // everything is safer than applying another sprite's answer.
-    if (pictures.targets && (info.targets || []).length !== pictures.targets.length) pictures = unknownPictureAccess();
     result.needs = needs;
-    result.pictureAccess = pictures;
     const rt = runtime.rt;
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     const t0 = now();
@@ -182,14 +177,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
         finished++;
         if (onProgress) onProgress(finished, jobs.length);
     }));
-    const targetInfos = info.targets || [];
-    for (let targetIndex = 0; targetIndex < targetInfos.length; targetIndex++) {
-        const targetInfo = targetInfos[targetIndex];
-        const opensForScript = pictureOpenMask(pictures, targetIndex) !== 0;
-        // At the first hand-over the engine canvas has no earlier picture to keep while a missing
-        // costume opens. Open the costume each already visible target wears, so the first frame is
-        // not blank; a target hidden at first can still be held later with the last frame in place.
-        const opensAtStart = Boolean(pictures.asked && runtime.targets[targetIndex]?.visible);
+    for (const targetInfo of info.targets || []) {
         // The variable block contains both scalar values and list headers. Root the
         // block and each backing list before compiled code can allocate or collect.
         if (targetInfo.vars && targetInfo.varsSize) rt.rt_root_add(targetInfo.vars >>> 0, targetInfo.varsSize >>> 0);
@@ -218,8 +206,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
                     cx: costume.cx,
                     cy: costume.cy,
                     res: costume.res,
-                    worn: i === targetInfo.currentCostume,
-                    script: opensForScript || (opensAtStart && i === targetInfo.currentCostume)
+                    worn: i === targetInfo.currentCostume
                 });
                 if (metricsPtr) {
                     runtime.values.writeF64(metricsPtr + globalId * 32, +measured.width || 0);
@@ -231,6 +218,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
         }
 
         const soundInfos = targetInfo.sounds || [];
+        const targetIndex = (info.targets || []).indexOf(targetInfo);
         for (let i = 0; i < soundInfos.length; i++) {
             const sound = soundInfos[i];
             if (audio) sounds.push(audio.expectSound(`${targetIndex}:${i}`, asset(sound.md5ext), sound));
@@ -248,9 +236,9 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 }
 
 // What a project's blocks ask of the renderer besides drawing sprites: looking at the pictures
-// themselves (the ones a script can read must then be ready before the start), changing graphic
-// effects, and the pen. A project without the blocks for the last two never needs those shaders.
-const LOOKS = /"(?:sensing_touchingobject|event_whentouchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce|videoSensing_(?:videoOn|whenMotionGreaterThan))"/;
+// themselves (which must then all be ready before the start), changing graphic effects, and the pen.
+// A project without the blocks for the last two never needs those shaders.
+const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce|videoSensing_(?:videoOn|whenMotionGreaterThan))"/;
 const EFFECTS = /"opcode"\s*:\s*"looks_(?:seteffectto|changeeffectby)"/;
 const PEN = /"opcode"\s*:\s*"pen_[A-Za-z0-9_]+"/;
 export const projectNeeds = bytes => {
@@ -260,136 +248,6 @@ export const projectNeeds = bytes => {
 };
 export const looksAtPictures = bytes => projectNeeds(bytes).looks;
 
-// The kinds of a costume a script can read. Size is only its rectangle and centre, which the
-// loader knows from the image header or SVG viewBox before the picture is decoded. Outlines and
-// colours both need the decoded picture; the distinction records what the block asks for.
-export const PICTURE_SIZE = 1;
-export const PICTURE_OUTLINE = 2;
-export const PICTURE_COLORS = 4;
-const PICTURE_OPEN = PICTURE_OUTLINE | PICTURE_COLORS;
-
-const noPictureAccess = () => ({looks: false, targets: null, unknown: false, asked: false});
-const unknownPictureAccess = () => ({looks: true, targets: null, unknown: true, asked: true});
-
-// A menu input is constant when it is the literal Scratch writes for a closed dropdown, or the
-// shadow menu block itself. A dropped-in round reporter is a block reference (or a variable/list
-// primitive, kinds 12 and 13) and can produce any sprite name at run time.
-const constantInput = (input, blocks) => {
-    if (!Array.isArray(input)) return {constant: true, value: 0};
-    const value = input[1];
-    if (Array.isArray(value)) {
-        const kind = Number(value[0]);
-        if (kind === 12 || kind === 13) return {constant: false};
-        return {constant: true, value: value[1]};
-    }
-    if (typeof value === 'string') {
-        const block = blocks[value];
-        if (!block || typeof block !== 'object' || Array.isArray(block)) return {constant: true, value: 0};
-        const opcode = String(block.opcode || '');
-        const fields = block.fields && typeof block.fields === 'object' ? Object.values(block.fields) : [];
-        if ((block.shadow || /menu/i.test(opcode)) && fields.length) {
-            const first = fields[0];
-            return {constant: true, value: Array.isArray(first) ? first[0] : first};
-        }
-        return {constant: false};
-    }
-    return {constant: true, value: 0};
-};
-
-/**
- * Which targets' pictures compiled scripts can read. `targets` parallels project.targets and holds
- * a bit mask per target; null means the analysis could not prove anything and every costume must
- * be opened. `asked` is the project-wide signal the old eager path used. Disconnected blocks are
- * counted as live: that is conservative, and keeps a block that
- * the editor reconnects while the project is being prepared from falling outside the set.
- */
-export const pictureAccess = (bytes, knownLooks = null) => {
-    const looks = knownLooks === null ? looksAtPictures(bytes) : knownLooks;
-    if (!looks) return noPictureAccess();
-    if (bytes.length > 0x4000000) return unknownPictureAccess();
-    let project;
-    try {
-        project = JSON.parse(new TextDecoder().decode(bytes));
-    } catch (_) {
-        return unknownPictureAccess();
-    }
-    const targets = Array.isArray(project.targets) ? project.targets : null;
-    if (!targets) return unknownPictureAccess();
-    const masks = targets.map(() => PICTURE_SIZE);
-    let found = false;
-    const open = index => {
-        masks[index] |= PICTURE_OUTLINE;
-        found = true;
-    };
-    const openAll = (includeStage, bits = PICTURE_OPEN) => {
-        for (let i = 0; i < targets.length; i++) {
-            if (includeStage || !targets[i].isStage) masks[i] |= bits;
-        }
-        found = true;
-    };
-    const spriteNamed = name => {
-        for (let i = 0; i < targets.length; i++) {
-            if (!targets[i].isStage && targets[i].name === name) return i;
-        }
-        return -1;
-    };
-
-    for (let owner = 0; owner < targets.length; owner++) {
-        const target = targets[owner];
-        const blocks = target && target.blocks && typeof target.blocks === 'object' ? target.blocks : {};
-        for (const block of Object.values(blocks)) {
-            if (!block || typeof block !== 'object' || Array.isArray(block)) continue;
-            switch (block.opcode) {
-            case 'sensing_touchingcolor':
-            case 'sensing_coloristouchingcolor':
-                // The colour behind the asking sprite can come from any sprite, the backdrop or the pen.
-                openAll(true);
-                break;
-            case 'motion_ifonedgebounce':
-                open(owner);
-                break;
-            case 'videoSensing_whenMotionGreaterThan':
-                open(owner);
-                break;
-            case 'videoSensing_videoOn': {
-                const subject = constantInput(block.inputs && block.inputs.SUBJECT, blocks);
-                if (!subject.constant || String(subject.value) === 'this sprite') open(owner);
-                break;
-            }
-            case 'sensing_touchingobject':
-            case 'event_whentouchingobject': {
-                if (target.isStage) break; // the host answers false before asking the renderer
-                const input = constantInput(block.inputs && block.inputs.TOUCHINGOBJECTMENU, blocks);
-                if (!input.constant) {
-                    openAll(false, PICTURE_OUTLINE);
-                    break;
-                }
-                const object = String(input.value);
-                if (object === '_mouse_' || object === '_edge_') {
-                    open(owner);
-                    break;
-                }
-                const other = spriteNamed(object);
-                if (other !== -1) {
-                    open(owner);
-                    open(other);
-                }
-                // A constant object no sprite has is answered false before any picture is read.
-                break;
-            }
-            }
-        }
-    }
-    return {looks: found, targets: masks, unknown: false, asked: true};
-};
-
-// The mask of one target, conservative when the project analysis had to give up.
-export const pictureOpenMask = (access, targetIndex) => {
-    if (!access || !access.looks) return 0;
-    if (!access.targets || targetIndex >= access.targets.length) return PICTURE_OPEN;
-    return access.targets[targetIndex] & PICTURE_OPEN;
-};
-
 // Reading the whole project just to check it takes as long as compiling it, so look closely only at
 // what does not compile or does not look right.
 async function loadChecked (options) {
@@ -397,12 +255,12 @@ async function loadChecked (options) {
     if (!/^\s*\{\s*"targets"/.test(head)) checkProject(projectBytes);
     try {
         const result = await loadProjectData(options);
-        result.looksAtPictures = result.pictureAccess ? result.pictureAccess.looks : (result.needs ? result.needs.looks : looksAtPictures(projectBytes));
+        result.looksAtPictures = result.needs ? result.needs.looks : looksAtPictures(projectBytes);
         // As above: steps made by hand leave no spare moments to do this in.
         const {costumes} = options.renderer;
         if (result.looksAtPictures && options.audio && options.audio.headless && costumes && costumes.prepareOutline) {
             const end = performance.now() + 1000;
-            while (performance.now() < end && costumes.prepareOutline(true));
+            while (performance.now() < end && costumes.prepareOutline());
         }
         return result;
     } catch (error) {
