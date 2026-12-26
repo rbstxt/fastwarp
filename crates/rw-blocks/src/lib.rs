@@ -6020,4 +6020,169 @@ mod tests {
             "the next project load can warn once more"
         );
     }
+    fn deferred_editor_xml() -> String {
+        let mut out = String::from(
+            "<xml><variables><variable id=\"v\">count</variable></variables>",
+        );
+        for script in 0..3usize {
+            let x = 40.0 + script as f32 * 3000.0;
+            for index in 0..400usize {
+                let id = format!("s{script}_{index}");
+                out.push_str(&format!(
+                    "<block id=\"{id}\" type=\"data_setvariableto\"{}>",
+                    if index == 0 {
+                        format!(" x=\"{x}\" y=\"40\"")
+                    } else {
+                        String::new()
+                    }
+                ));
+                if script == 2 && index == 0 {
+                    out.push_str("<comment id=\"c2\" x=\"6320\" y=\"40\" w=\"200\" h=\"100\">note</comment>");
+                }
+                out.push_str("<field name=\"VARIABLE\" id=\"v\">count</field>");
+                if index + 1 < 400 {
+                    out.push_str("<next>");
+                }
+            }
+            out.push_str("</block>");
+            for _ in 1..400 {
+                out.push_str("</next></block>");
+            }
+        }
+        out.push_str("</xml>");
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_editor_frame(
+        ctx: &Context,
+        editor: &mut Editor,
+        state: &mut AppState,
+        runtime: &mut rw_bridge::NullRuntime,
+        theme: &Theme,
+        screen: Rect,
+    ) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| editor.show(ui, state, runtime, theme),
+        )
+        .drop_without_applying_deltas();
+    }
+
+    fn run_editor_until_caught_up(
+        ctx: &Context,
+        editor: &mut Editor,
+        state: &mut AppState,
+        runtime: &mut rw_bridge::NullRuntime,
+        theme: &Theme,
+        screen: Rect,
+    ) {
+        for _ in 0..80 {
+            if !editor.layout.deferred_pending() {
+                return;
+            }
+            run_editor_frame(ctx, editor, state, runtime, theme, screen);
+        }
+        panic!("deferred editor layout did not catch up");
+    }
+
+    #[test]
+    fn editor_defers_large_workspace_layout_and_catches_up_with_search_undo_and_theme_changes() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        light.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: deferred_editor_xml(),
+        });
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert_eq!(editor.layout.scripts.len(), 3);
+        assert!(editor.layout.deferred_pending());
+        // Script 1 is off-screen and deferred, script 2 has a comment and is built immediately.
+        assert!(!editor.layout.block("s1_0").unwrap().bounds.is_positive());
+        assert!(editor.layout.block("s2_0").unwrap().bounds.is_positive());
+        // Find Bar sees variable uses in the deferred script.
+        let items = editor.find_items(&state);
+        let variable = items
+            .iter()
+            .find(|item| item.label == "count")
+            .expect("find bar lists the variable");
+        assert!(
+            variable.instances.iter().any(|location| matches!(
+                location,
+                rw_addons::blocks::Location::Block { block, .. } if block == "s1_123"
+            )),
+            "find bar must see blocks of a deferred script: {:?}",
+            variable.instances
+        );
+        // Catch up over frames; drop targets and the spatial index then contain the far script.
+        run_editor_until_caught_up(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert!(!editor.layout.scripts[1].chunks.is_empty());
+        let hits: Vec<_> = editor
+            .layout
+            .query_rect(Rect::from_min_size(pos2(3000.0, 40.0), vec2(400.0, 200.0)))
+            .map(|(_, block)| block.id.as_str())
+            .collect();
+        assert!(hits.contains(&"s1_0"), "spatial index misses s1_0: {hits:?}");
+
+        // Undo in the middle of deferred work: the half-materialized edited layout is discarded.
+        let prior = editor.workspace.clone();
+        editor.workspace.blocks.get_mut("s0_0").unwrap().at.x += 80.0;
+        editor.workspace_revision = editor.workspace_revision.wrapping_add(1);
+        editor.layout_dirty = true;
+        editor.flyout_dirty = true;
+        editor.history.undo.push(UndoEntry::Workspace(prior));
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert!(editor.layout.deferred_pending());
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        editor.history(false, &mut runtime);
+        assert!(editor.layout_dirty);
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert!(editor.layout.deferred_pending());
+        run_editor_until_caught_up(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert_eq!(editor.workspace.blocks["s0_0"].at.x, 40.0);
+        assert!((editor.layout.scripts[0].blocks[0].at.x - 40.0).abs() < 0.01);
+
+        // Theme and language change in the middle of catch-up.
+        editor.workspace.blocks.get_mut("s0_0").unwrap().at.x += 30.0;
+        editor.workspace_revision = editor.workspace_revision.wrapping_add(1);
+        editor.layout_dirty = true;
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &light, screen);
+        assert!(editor.layout.deferred_pending());
+        assert!(rw_i18n::set_locale_code("ja"));
+        let dark = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Dark);
+        dark.install(&ctx);
+        run_editor_frame(&ctx, &mut editor, &mut state, &mut runtime, &dark, screen);
+        assert!(editor.layout.deferred_pending());
+        run_editor_until_caught_up(&ctx, &mut editor, &mut state, &mut runtime, &dark, screen);
+        assert!(
+            editor
+                .layout
+                .text
+                .unique_strings
+                .iter()
+                .any(|text| text.chars().any(|c| !c.is_ascii())),
+            "Japanese labels must replace the English ones after the live switch"
+        );
+        assert!(!editor.layout.scripts[1].chunks.is_empty());
+    }
+
 }

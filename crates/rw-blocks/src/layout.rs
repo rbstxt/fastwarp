@@ -6249,4 +6249,404 @@ mod tests {
             );
         }
     }
+    fn deferred_stack_xml(scripts: usize, chain: usize, comment_script: Option<usize>) -> String {
+        let mut out = String::from(
+            "<xml><variables><variable id=\"v\">count</variable></variables>",
+        );
+        for script in 0..scripts {
+            let x = 40.0 + script as f32 * 2600.0;
+            for index in 0..chain {
+                let id = format!("s{script}_{index}");
+                out.push_str(&format!(
+                    "<block id=\"{id}\" type=\"data_setvariableto\"{}>",
+                    if index == 0 {
+                        format!(" x=\"{x}\" y=\"40\"")
+                    } else {
+                        String::new()
+                    }
+                ));
+                if comment_script == Some(script) && index == 0 {
+                    out.push_str(&format!(
+                        "<comment id=\"c{script}\" x=\"{}\" y=\"40\" w=\"200\" h=\"100\">note</comment>",
+                        x + 300.0
+                    ));
+                }
+                out.push_str("<field name=\"VARIABLE\" id=\"v\">count</field>");
+                if index + 1 < chain {
+                    out.push_str("<next>");
+                }
+            }
+            out.push_str("</block>");
+            for _ in 1..chain {
+                out.push_str("</next></block>");
+            }
+        }
+        out.push_str("</xml>");
+        out
+    }
+
+    fn build_deferred_in(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        viewport: Rect,
+    ) -> Layout {
+        let mut out = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            out = Some(Layout::build_with_flatten_deferred(
+                ui.ctx(),
+                workspace,
+                definitions,
+                palette,
+                None,
+                |_, _| Vec::new(),
+                None,
+                Flatten::CANONICAL,
+                viewport,
+            ));
+        })
+        .drop_without_applying_deltas();
+        out.expect("deferred layout")
+    }
+
+    fn finish_deferred(
+        layout: &mut Layout,
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        viewport: Rect,
+    ) {
+        let mut guard = 0;
+        while layout.deferred_pending() {
+            assert!(
+                layout.advance_deferred(
+                    ctx,
+                    workspace,
+                    definitions,
+                    palette,
+                    None,
+                    viewport,
+                    0.0,
+                    |_, _| Vec::new(),
+                ),
+                "deferred work must make progress"
+            );
+            guard += 1;
+            assert!(guard < 64, "deferred work did not finish");
+        }
+        assert!(!layout.deferred_pending());
+    }
+
+    fn assert_rect_near(a: Rect, b: Rect) {
+        assert!(
+            (a.min - b.min).length() < 1e-2 && (a.max - b.max).length() < 1e-2,
+            "rect mismatch: {a:?} vs {b:?}"
+        );
+    }
+
+    fn assert_layouts_equal(a: &Layout, b: &Layout) {
+        assert_eq!(a.scripts.len(), b.scripts.len(), "script count");
+        assert_eq!(a.block_index.len(), b.block_index.len(), "block index count");
+        for (id, pos) in &b.block_index {
+            assert_eq!(a.block_index.get(id), Some(pos), "block index for {id}");
+        }
+        for (sa, sb) in a.scripts.iter().zip(&b.scripts) {
+            assert_eq!(sa.root, sb.root);
+            assert!((sa.opacity - sb.opacity).abs() < 1e-4);
+            assert_rect_near(sa.bounds, sb.bounds);
+            assert_eq!(sa.blocks.len(), sb.blocks.len(), "blocks of {}", sa.root);
+            assert_eq!(sa.chunks.len(), sb.chunks.len(), "chunks of {}", sa.root);
+            for (ca, cb) in sa.chunks.iter().zip(&sb.chunks) {
+                assert_eq!(ca.blocks, cb.blocks);
+                assert_rect_near(ca.bounds, cb.bounds);
+                assert_rect_near(ca.ink, cb.ink);
+            }
+            for (ba, bb) in sa.blocks.iter().zip(&sb.blocks) {
+                assert_eq!(ba.id, bb.id);
+                assert!((ba.at - bb.at).length() < 1e-3, "at of {}", ba.id);
+                assert_rect_near(ba.bounds, bb.bounds);
+                assert_rect_near(ba.ink, bb.ink);
+                assert_eq!(ba.tertiary, bb.tertiary);
+                assert_eq!(ba.measure.colors, bb.measure.colors);
+                assert!(
+                    (ba.measure.outline.size - bb.measure.outline.size).length() < 1e-3,
+                    "outline size of {}",
+                    ba.id
+                );
+                let ra = &a.text.runs[ba.run_range.clone()];
+                let rb = &b.text.runs[bb.run_range.clone()];
+                assert_eq!(ra.len(), rb.len(), "text runs of {}", ba.id);
+                for (run_a, run_b) in ra.iter().zip(rb) {
+                    assert_eq!(
+                        a.text.unique_strings[run_a.string_id as usize],
+                        b.text.unique_strings[run_b.string_id as usize]
+                    );
+                    assert!((run_a.world_pos - run_b.world_pos).length() < 1e-2);
+                    assert_eq!(run_a.color, run_b.color);
+                    assert_eq!(run_a.direction, run_b.direction);
+                    assert!((run_a.world_advance - run_b.world_advance).abs() < 1e-2);
+                }
+                let ia = &a.fallback_images[ba.image_range.clone()];
+                let ib = &b.fallback_images[bb.image_range.clone()];
+                assert_eq!(ia.len(), ib.len());
+                for (img_a, img_b) in ia.iter().zip(ib) {
+                    assert_eq!(img_a.source, img_b.source);
+                    assert_rect_near(img_a.rect, img_b.rect);
+                    assert_eq!(img_a.flip_x, img_b.flip_x);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_scripts_materialize_to_the_same_layout_as_a_fresh_build() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let xml = large_workspace_xml(8, 12);
+        let workspace = Workspace::parse(&xml).expect("valid workspace");
+        let ctx = Context::default();
+        let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+        let definitions = Definitions::new();
+        let palette = Palette::new(&theme, false, false);
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let mut layout =
+            build_deferred_in(&ctx, &workspace, &definitions, palette, viewport);
+        assert_eq!(layout.scripts.len(), 8);
+        assert!(layout.deferred_pending());
+        let pending = layout
+            .scripts
+            .iter()
+            .filter(|script| script.chunks.is_empty() && !script.blocks.is_empty())
+            .count();
+        assert!(pending > 0, "some scripts must start as placeholders");
+
+        // Every non-shadow block is still addressable and in the accessibility tree.
+        let tree = crate::block_a11y::Tree::from_layout(&layout, &workspace);
+        assert_eq!(tree.scripts.len(), 8);
+        let tree_blocks: usize = tree
+            .scripts
+            .iter()
+            .map(|node| node.blocks.len() + 1)
+            .sum();
+        let non_shadow = workspace
+            .blocks
+            .values()
+            .filter(|block| !block.shadow)
+            .count();
+        assert_eq!(tree_blocks, non_shadow);
+        for (id, block) in &workspace.blocks {
+            if !block.shadow {
+                assert!(layout.block(id).is_some(), "block {id} missing before catch-up");
+            }
+        }
+
+        // Advancing with a tiny budget materializes at least one script and leaves work behind.
+        assert!(layout.advance_deferred(
+            &ctx,
+            &workspace,
+            &definitions,
+            palette,
+            None,
+            viewport,
+            0.000_001,
+            |_, _| Vec::new(),
+        ));
+        assert!(layout.deferred_pending());
+        finish_deferred(
+            &mut layout,
+            &ctx,
+            &workspace,
+            &definitions,
+            palette,
+            viewport,
+        );
+
+        let fresh = {
+            let mut out = None;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = Some(Layout::build_with_flatten(
+                    ui.ctx(),
+                    &workspace,
+                    &definitions,
+                    palette,
+                    None,
+                    |_, _| Vec::new(),
+                    None,
+                    Flatten::CANONICAL,
+                ));
+            })
+            .drop_without_applying_deltas();
+            out.expect("fresh layout")
+        };
+        assert_layouts_equal(&layout, &fresh);
+
+        let world = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        layout.cover(world);
+        while layout.cover_pending() {
+            layout.prefetch(world, COVER_PREFETCH_BLOCKS);
+        }
+        assert_matches_fresh(&layout, world, true);
+    }
+
+    #[test]
+    fn deferred_layout_keeps_comments_anchored_and_sees_every_script() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let xml = deferred_stack_xml(3, 400, Some(2));
+        let workspace = Workspace::parse(&xml).expect("valid workspace");
+        let ctx = Context::default();
+        let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+        let definitions = Definitions::new();
+        let palette = Palette::new(&theme, false, false);
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let layout = build_deferred_in(&ctx, &workspace, &definitions, palette, viewport);
+        assert!(layout.deferred_pending());
+        assert_eq!(layout.scripts.len(), 3);
+        // Script 1 is far off-screen and deferred; script 2 has a comment, so it is built now.
+        assert!(!layout.block("s1_0").unwrap().bounds.is_positive());
+        assert!(layout.block("s2_0").unwrap().bounds.is_positive());
+        let comment = workspace.comments.get("c2").expect("comment parsed");
+        assert_eq!(comment.block.as_deref(), Some("s2_0"));
+        let anchor = crate::Editor::comment_anchor(comment, &layout);
+        let (rect, tertiary) = anchor.expect("attached comment keeps its block anchor");
+        assert!(rect.is_positive());
+        assert_ne!(tertiary, Color32::TRANSPARENT);
+
+        // Search's building blocks (the script's block list) still contain every block.
+        let tree = crate::block_a11y::Tree::from_layout(&layout, &workspace);
+        assert_eq!(tree.scripts.len(), 3);
+        assert_eq!(tree.scripts[1].blocks.len(), 399);
+        assert_eq!(tree.scripts[1].root, "s1_0");
+        for index in 0..400 {
+            let id = format!("s1_{index}");
+            assert!(layout.block(&id).is_some(), "pending block {id} missing");
+        }
+    }
+
+    #[test]
+    fn deferred_layout_survives_undo_and_theme_or_language_changes_in_the_middle() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let xml = large_workspace_xml(8, 12);
+        let workspace = Workspace::parse(&xml).expect("valid workspace");
+        let ctx = Context::default();
+        let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        light.install(&ctx);
+        let definitions = Definitions::new();
+        let viewport = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+        let palette = Palette::new(&light, false, false);
+
+        // Edit the workspace and start catching up, then undo in the middle: the editor throws
+        // the half-materialized layout away and builds a new deferred one for the restored state.
+        let mut edited = workspace.clone();
+        let root_id = workspace.roots[0].clone();
+        edited.blocks.get_mut(&root_id).unwrap().at.x += 150.0;
+        let mut interrupted = build_deferred_in(&ctx, &edited, &definitions, palette, viewport);
+        assert!(interrupted.advance_deferred(
+            &ctx,
+            &edited,
+            &definitions,
+            palette,
+            None,
+            viewport,
+            0.000_001,
+            |_, _| Vec::new(),
+        ));
+        assert!(interrupted.deferred_pending());
+        let mut restored = build_deferred_in(&ctx, &workspace, &definitions, palette, viewport);
+        assert!(restored.deferred_pending());
+        assert!(restored.advance_deferred(
+            &ctx,
+            &workspace,
+            &definitions,
+            palette,
+            None,
+            viewport,
+            0.000_001,
+            |_, _| Vec::new(),
+        ));
+        assert!(restored.deferred_pending());
+        finish_deferred(
+            &mut restored,
+            &ctx,
+            &workspace,
+            &definitions,
+            palette,
+            viewport,
+        );
+        let fresh_light = {
+            let mut out = None;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = Some(Layout::build_with_flatten(
+                    ui.ctx(),
+                    &workspace,
+                    &definitions,
+                    palette,
+                    None,
+                    |_, _| Vec::new(),
+                    None,
+                    Flatten::CANONICAL,
+                ));
+            })
+            .drop_without_applying_deltas();
+            out.expect("fresh light layout")
+        };
+        assert_layouts_equal(&restored, &fresh_light);
+
+        // Change language and theme while the first layout was still catching up: the old
+        // pending layout is discarded and the new one catches up in the new locale/theme.
+        assert!(rw_i18n::set_locale_code("ja"));
+        let dark = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Dark);
+        dark.install(&ctx);
+        let dark_palette = Palette::new(&dark, true, false);
+        let mut switched = build_deferred_in(&ctx, &workspace, &definitions, dark_palette, viewport);
+        assert!(switched.deferred_pending());
+        assert!(switched.advance_deferred(
+            &ctx,
+            &workspace,
+            &definitions,
+            dark_palette,
+            None,
+            viewport,
+            0.000_001,
+            |_, _| Vec::new(),
+        ));
+        assert!(switched.deferred_pending());
+        finish_deferred(
+            &mut switched,
+            &ctx,
+            &workspace,
+            &definitions,
+            dark_palette,
+            viewport,
+        );
+        let fresh_dark = {
+            let mut out = None;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                out = Some(Layout::build_with_flatten(
+                    ui.ctx(),
+                    &workspace,
+                    &definitions,
+                    dark_palette,
+                    None,
+                    |_, _| Vec::new(),
+                    None,
+                    Flatten::CANONICAL,
+                ));
+            })
+            .drop_without_applying_deltas();
+            out.expect("fresh dark layout")
+        };
+        assert_layouts_equal(&switched, &fresh_dark);
+        assert!(
+            switched
+                .text
+                .unique_strings
+                .iter()
+                .any(|text| text.chars().any(|c| !c.is_ascii())),
+            "Japanese labels must be present after the language switch"
+        );
+    }
+
 }
