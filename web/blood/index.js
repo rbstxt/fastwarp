@@ -525,7 +525,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (variable) return twin.writeVariable(variable, mine.value);
         const list = twin.listById(id);
         if (!list) return;
-        const {rt, values} = twin;
+        const rt = twin.runtime.rt;
+        const {values} = twin;
         rt.rt_list_clear(list.addr >>> 0);
         if (Array.isArray(mine.value)) for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
         values.refresh();
@@ -539,7 +540,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     // `keys`: which of the sprite's numbers were changed from outside.
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
-        const {rt} = twin;
+        const rt = twin.runtime.rt;
         // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
         if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
