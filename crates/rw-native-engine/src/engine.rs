@@ -325,7 +325,7 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
             let (wasm, code) = embedded.context("this build has no engine built in: give its directory with --engine")?;
             return Ok(match precompiled(engine, code) {
                 Some(m) => m,
-                None => compile(engine, wasm)?,
+                None => compile(engine, &shorter(name, wasm)?)?,
             });
         };
         let path = dir.join(name);
@@ -335,10 +335,13 @@ pub fn modules(engine: &Engine, dir: Option<&Path>) -> Result<Modules> {
                 return Ok(m);
             }
         }
-        compile(engine, &wasm)
+        compile(engine, &shorter(name, &wasm)?)
     };
     Ok(Modules { rt: load("rt.wasm")?, bwc: load("bwc.wasm")? })
 }
+
+/// What is compiled of a module of the engine.
+fn shorter<'a>(name: &str, wasm: &'a [u8]) -> Result<std::borrow::Cow<'a, [u8]>> { Ok(if name.starts_with("rt") { crate::inline::runtime(wasm)?.into() } else { wasm.into() }) }
 
 /// `None` when this processor lacks something the code was compiled for.
 fn precompiled(engine: &Engine, code: &'static [u8]) -> Option<Module> {
@@ -383,7 +386,7 @@ pub fn precompile(dir: &Path, out: Option<&Path>) -> Result<PathBuf> {
     std::fs::create_dir_all(&out)?;
     for name in ["rt", "bwc"] {
         let wasm = std::fs::read(dir.join(name).with_extension("wasm")).with_context(|| format!("{name}.wasm"))?;
-        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&wasm)?)?;
+        std::fs::write(out.join(name).with_extension("cwasm"), engine.precompile_module(&shorter(name, &wasm)?)?)?;
         std::fs::write(out.join(name).with_extension("wasm"), wasm)?;
     }
     Ok(out)
@@ -553,6 +556,10 @@ mod tests {
     const LOCALS: u32 = 8;
     /// The local that ends every loop at some time.
     const LEFT: u32 = LOCALS;
+    /// Where a loop around a `br_table` goes on: an i32.
+    const NEXT: u32 = LOCALS + 1;
+    /// A place in a list: an i32.
+    const PLACE: u32 = LOCALS + 2;
     const ITEM: MemArg = MemArg { offset: 0, align: 3, target: MemArgTarget::Memory(0), ordering: None };
 
     struct Maker {
@@ -574,24 +581,52 @@ mod tests {
 
         fn value(&mut self, depth: u32) {
             let (local, number) = (self.below(LOCALS), self.below(40) as i64);
-            match self.below(if depth == 0 { 3 } else { 8 }) {
+            match self.below(if depth == 0 { 3 } else { 10 }) {
                 0 | 1 => _ = self.put().local_get(local),
                 2 => _ = self.put().i64_const(number),
                 3 => {
                     self.value(depth - 1);
                     self.put().i64_const(31).i64_and().i32_wrap_i64().i32_const(3).i32_shl().i64_load(ITEM);
                 }
+                // From a list, 0 behind its end.
+                9 => {
+                    self.place(depth - 1);
+                    self.put().if_(BlockType::Result(ValType::I64));
+                    self.item();
+                    self.put().i64_load(ITEM).else_().i64_const(0).end();
+                }
+                // Divided by a constant.
+                4 => {
+                    let by = [2, 3, 7, 10, 641, 7919, 100_000, 0x7FFF_FFFF, 0x8000_0001, u32::MAX][self.below(10) as usize];
+                    self.value(depth - 1);
+                    let rest = self.below(2) == 0;
+                    let code = &mut self.put();
+                    code.i32_wrap_i64().i32_const(by as i32);
+                    if rest { code.i32_rem_u() } else { code.i32_div_u() }.i64_extend_i32_u();
+                }
                 kind => {
                     self.value(depth - 1);
                     self.value(depth - 1);
                     match kind {
-                        4 | 5 => self.put().i64_add(),
-                        6 => self.put().i64_sub(),
+                        5 | 6 => self.put().i64_add(),
+                        7 => self.put().i64_sub(),
                         _ => self.put().i64_mul(),
                     };
                 }
             }
         }
+
+        /// Whether a place counted from 1 is within a list. With the signed comparison, place 0 is as well.
+        fn place(&mut self, depth: u32) {
+            self.value(depth);
+            let (within, end, signed) = (self.below(2) == 0, [5, 16, 8000, 0x4000_0000][self.below(4) as usize], self.below(4) == 0);
+            let code = &mut self.put();
+            code.i64_const(if within { 15 } else { 0x1000_000F }).i64_and().i32_wrap_i64().i32_const(1).i32_sub().local_tee(PLACE).i32_const(if within { end } else { end.min(16) });
+            if signed { code.i32_lt_s() } else { code.i32_lt_u() };
+        }
+
+        /// The address of what `place` has found.
+        fn item(&mut self) { self.put().local_get(PLACE).i32_const(3).i32_shl().i32_const(128).i32_add(); }
 
         fn condition(&mut self) {
             self.value(1);
@@ -615,7 +650,7 @@ mod tests {
 
         fn one(&mut self, depth: u32) {
             self.size += 1;
-            let kind = if depth == 0 || self.size > 120 { self.below(4) } else { self.below(11) };
+            let kind = if depth == 0 || self.size > 120 { self.below(5) } else { self.below(13) };
             match kind {
                 0 | 1 => {
                     self.value(2);
@@ -633,7 +668,14 @@ mod tests {
                     let to = self.below(self.around);
                     self.put().br_if(to);
                 }
-                4..=7 => {
+                4 => {
+                    self.place(1);
+                    self.put().if_(BlockType::Empty);
+                    self.item();
+                    self.value(0);
+                    self.put().i64_store(ITEM).end();
+                }
+                5..=8 => {
                     self.condition();
                     self.put().if_(BlockType::Empty);
                     self.around += 1;
@@ -645,6 +687,7 @@ mod tests {
                     self.around -= 1;
                     self.put().end();
                 }
+                9 => self.machine(depth),
                 _ => {
                     self.put().block(BlockType::Empty).loop_(BlockType::Empty);
                     self.around += 2;
@@ -660,9 +703,41 @@ mod tests {
         }
     }
 
+    impl Maker {
+        /// What the compiler makes of a script that can stop in the middle: parts that go on with each other by number.
+        fn machine(&mut self, depth: u32) {
+            const PARTS: u32 = 4;
+            let first = self.below(PARTS) as i32;
+            self.put().i32_const(first).local_set(NEXT).block(BlockType::Empty).loop_(BlockType::Empty);
+            self.around += 2;
+            let all = self.around;
+            self.put().local_get(LEFT).i64_const(1).i64_sub().local_tee(LEFT).i64_eqz().br_if(all - 1);
+            for _ in 0..PARTS {
+                self.put().block(BlockType::Empty);
+            }
+            self.put().local_get(NEXT).br_table(0..PARTS, PARTS + 1);
+            for left in (0..PARTS).rev() {
+                self.put().end();
+                self.around += left;
+                self.some(depth - 1);
+                if self.below(4) > 0 {
+                    let (one, other) = (self.below(PARTS + 1) as i32, self.below(PARTS + 1) as i32);
+                    self.condition();
+                    self.put().if_(BlockType::Empty).i32_const(one).local_set(NEXT).br(left + 1).end();
+                    if self.below(2) == 0 {
+                        self.put().i32_const(other).local_set(NEXT).br(left);
+                    }
+                }
+                self.around -= left;
+            }
+            self.around -= 2;
+            self.put().end().end();
+        }
+    }
+
     /// A function of random loops, arms and jumps, some of them marked as cold.
     fn random_loops(seed: u64) -> Vec<u8> {
-        let mut maker = Maker { random: seed, code: Function::new([(LOCALS + 1 - 2, ValType::I64)]), hints: Vec::new(), around: 1, size: 0 };
+        let mut maker = Maker { random: seed, code: Function::new([(LOCALS + 1 - 2, ValType::I64), (2, ValType::I32)]), hints: Vec::new(), around: 1, size: 0 };
         maker.put().i64_const(3000).local_set(LEFT).block(BlockType::Empty);
         for _ in 0..3 {
             maker.some(4);
@@ -687,7 +762,8 @@ mod tests {
         module.finish()
     }
 
-    /// Loops whose cold arms get their own copy of the rest (superblock.rs in cranelift-codegen) come to the same.
+    /// Loops whose cold arms get their own copy of the rest, and those around a `br_table` (superblock.rs in
+    /// cranelift-codegen), come to the same, and so do divisions by constants and list positions.
     #[test]
     fn optimized_loops_come_to_the_same() {
         let of = |level| {

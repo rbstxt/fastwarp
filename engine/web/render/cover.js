@@ -184,16 +184,24 @@ export const coverPixels = (data, w, h) => {
 export const findCover = costume => {
     const {width, height, type, source} = costume;
     const scale = Math.min(type === 'bitmap' ? 1 : Infinity, SIZE / Math.max(width, height));
-    // Shrinking a bitmap could lose single dots, so bitmaps are read at full size.
-    const w = Math.max(1, type === 'bitmap' ? costume.pixelWidth : Math.floor(width * scale));
-    const h = Math.max(1, type === 'bitmap' ? costume.pixelHeight : Math.floor(height * scale));
-    canvas ||= document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const context = canvas.getContext('2d', {willReadFrequently: true});
-    if (type !== 'bitmap') context.setTransform(scale, 0, 0, scale, 0, 0);
-    context.drawImage(source, 0, 0);
-    const data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
+    let w, h, data;
+    const silhouette = costume.silhouette;
+    if (type === 'bitmap' && silhouette && !silhouette._lazyData && silhouette._colorData) {
+        w = silhouette._width;
+        h = silhouette._height;
+        data = new Uint32Array(silhouette._colorData.buffer, silhouette._colorData.byteOffset, w * h);
+    } else {
+        // Shrinking a bitmap could lose single dots, so bitmaps are read at full size.
+        w = Math.max(1, type === 'bitmap' ? costume.pixelWidth : Math.floor(width * scale));
+        h = Math.max(1, type === 'bitmap' ? costume.pixelHeight : Math.floor(height * scale));
+        canvas ||= document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const context = canvas.getContext('2d', {willReadFrequently: true});
+        if (type !== 'bitmap') context.setTransform(scale, 0, 0, scale, 0, 0);
+        context.drawImage(source, 0, 0);
+        data = new Uint32Array(context.getImageData(0, 0, w, h).data.buffer);
+    }
 
     const {left, right, top, bottom, filled, color, opaque} = coverPixels(data, w, h);
     if (right < 0) return {box: [], cells: [], filled, color: null, opaque: null, solid: NOTHING};
@@ -234,55 +242,41 @@ export const proveSolid = costume => {
  * The shader asks, for each place on screen, which place of the costume shows there; this follows the
  * edge of the box the other way.
  */
-// The points moveBox walks along the edge of the box, from the middle with edges at 1.
-export const boxPath = box => {
-    const [left, top, right, bottom] = box;
-    const steps = 24, path = new Float64Array((steps * 4 + 1) * 2);
-    for (let i = 0; i <= steps * 4; i++) {
-        const side = Math.min(3, Math.floor(i / steps)), t = (i / steps) - side;
-        const x = side === 0 ? left + ((right - left) * t) : side === 1 ? right : side === 2 ? right - ((right - left) * t) : left;
-        const y = side === 0 ? top : side === 1 ? top + ((bottom - top) * t) : side === 2 ? bottom : bottom - ((bottom - top) * t);
-        path[i * 2] = (x * 2) - 1;
-        path[i * 2 + 1] = (y * 2) - 1;
-    }
-    return path;
+const fisheyeEdge = (fixed, lo, hi, q, minimum) => {
+    if (fixed === 0) return 0;
+    const loSq = lo * lo, hiSq = hi * hi;
+    const nearSq = lo <= 0 && hi >= 0 ? 0 : Math.min(loSq, hiSq);
+    const farSq = Math.max(loSq, hiSq);
+    const useNear = ((fixed > 0) === minimum) === (q > 0);
+    const lengthSq = (fixed * fixed) + (useNear ? nearSq : farSq);
+    return fixed * (lengthSq < 1 ? Math.pow(lengthSq, q) : 1);
 };
 
-export const moveBox = (box, fisheye, whirled, path = null) => {
+const placeMoved = v => Math.max(0, Math.min(1, (v + 1) / 2));
+
+export const moveBox = (box, fisheye, whirled) => {
     if (!box.length) return box;
-    const steps = 24, points = path || boxPath(box), look = fisheye !== 1;
-    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, farSq = 0, gapSq = 0, lastX = 0, lastY = 0;
-    for (let i = 0; i <= steps * 4; i++) {
-        let x = points[i * 2], y = points[i * 2 + 1];
-        if (look) {
-            const lengthSq = (x * x) + (y * y);
-            if (lengthSq > 0 && lengthSq < 1) {
-                const k = Math.pow(Math.sqrt(lengthSq), (1 / fisheye) - 1);
-                x *= k; y *= k;
-            }
-        }
-        const distSq = (x * x) + (y * y);
-        if (distSq > farSq) farSq = distSq;
-        if (i) {
-            const dx = x - lastX, dy = y - lastY, stepSq = (dx * dx) + (dy * dy);
-            if (stepSq > gapSq) gapSq = stepSq;
-        }
-        lastX = x; lastY = y;
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
+    const L = (box[0] * 2) - 1, T = (box[1] * 2) - 1, R = (box[2] * 2) - 1, B = (box[3] * 2) - 1;
+    let x0, x1, y0, y1;
+    if (fisheye === 1) {
+        x0 = L; x1 = R; y0 = T; y1 = B;
+    } else {
+        const q = ((1 / fisheye) - 1) * 0.5;
+        x0 = fisheyeEdge(L, T, B, q, true);
+        x1 = fisheyeEdge(R, T, B, q, false);
+        y0 = fisheyeEdge(T, L, R, q, true);
+        y1 = fisheyeEdge(B, L, R, q, false);
     }
     if (whirled) { // turns everything within reach of the middle, so any side can hold it
+        let farSq = Math.max(L * L, R * R) + Math.max(T * T, B * B);
+        if (fisheye !== 1 && farSq > 0 && farSq < 1) farSq = Math.pow(farSq, 1 / fisheye);
         const far = Math.sqrt(farSq);
         if (-far < x0) x0 = -far;
         if (far > x1) x1 = far;
         if (-far < y0) y0 = -far;
         if (far > y1) y1 = far;
     }
-    const slack = 0.01 + (Math.sqrt(gapSq) / 2);
-    const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
-    return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
+    return [placeMoved(x0 - 0.01), placeMoved(y0 - 0.01), placeMoved(x1 + 0.01), placeMoved(y1 + 0.01)];
 };
 
 const GRID = 6;
@@ -316,7 +310,7 @@ const eachPiece = (box, n, fisheye, see) => {
                     const lengthSq = (x * x) + (y * y);
                     let ax, ay;
                     if (lengthSq > 0 && lengthSq < 1) {
-                        const scale = Math.pow(Math.sqrt(lengthSq), power);
+                        const scale = Math.pow(lengthSq, power * 0.5);
                         ax = ((x * scale) + 1) / 2;
                         ay = ((y * scale) + 1) / 2;
                     } else {

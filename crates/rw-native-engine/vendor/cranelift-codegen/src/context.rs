@@ -20,7 +20,7 @@ use crate::loop_analysis::LoopAnalysis;
 use crate::machinst::{CompiledCode, CompiledCodeStencil};
 use crate::nan_canonicalization::do_nan_canonicalization;
 use crate::remove_constant_phis::do_remove_constant_phis;
-use crate::superblock::{known_branches, split_loops};
+use crate::superblock::{calls_aside, join_blocks, known_branches, same_params, split_loops, thread_choices, unused_ways};
 use crate::result::{CodegenResult, CompileResult};
 use crate::settings::{FlagsOrIsa, OptLevel};
 use crate::trace;
@@ -193,8 +193,41 @@ impl Context {
         // FastWarp: see superblock.rs.
         if opt_level != OptLevel::None {
             self.func.dfg.resolve_all_aliases();
+            let mut joined = false;
+            let threaded = thread_choices(&mut self.func, |func| {
+                let mut cfg = ControlFlowGraph::with_function(func);
+                let mut domtree = DominatorTree::with_function(func, &cfg);
+                eliminate_unreachable_code(func, &mut cfg, |block| domtree.is_reachable(block));
+                cfg.compute(func);
+                domtree.compute(func, &cfg);
+                if join_blocks(func, &cfg, &domtree) {
+                    joined = true;
+                    cfg.compute(func);
+                    domtree.compute(func, &cfg);
+                }
+                (cfg, domtree)
+            });
+            if threaded || joined {
+                self.compute_cfg();
+                self.compute_domtree();
+                self.eliminate_unreachable_code(isa)?;
+                self.compute_cfg();
+                self.compute_domtree();
+                self.verify_if(isa)?;
+            }
             self.compute_loop_analysis();
             if split_loops(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis) {
+                self.compute_cfg();
+                self.compute_domtree();
+                self.verify_if(isa)?;
+            }
+            for _ in 0..3 {
+                if !unused_ways(&mut self.func, &self.cfg, &self.domtree) {
+                    break;
+                }
+                self.compute_cfg();
+                self.compute_domtree();
+                self.eliminate_unreachable_code(isa)?;
                 self.compute_cfg();
                 self.compute_domtree();
                 self.verify_if(isa)?;
@@ -205,6 +238,10 @@ impl Context {
         self.func.dfg.resolve_all_aliases();
 
         if opt_level != OptLevel::None {
+            if same_params(&mut self.func, &self.domtree) {
+                self.func.dfg.resolve_all_aliases();
+                self.verify_if(isa)?;
+            }
             self.egraph_pass(isa, ctrl_plane)?;
             // FastWarp: what comes to nothing by this is left out with the blocks that nothing leads to any more.
             if known_branches(&mut self.func, &self.cfg, &self.domtree) {
@@ -215,8 +252,13 @@ impl Context {
                 self.func.dfg.resolve_all_aliases();
                 self.compute_cfg();
                 self.compute_domtree();
+                if same_params(&mut self.func, &self.domtree) {
+                    self.func.dfg.resolve_all_aliases();
+                    self.verify_if(isa)?;
+                }
                 self.compute_loop_analysis();
             }
+            calls_aside(&mut self.func, &self.cfg, &self.domtree, &self.loop_analysis);
         }
 
         Ok(())

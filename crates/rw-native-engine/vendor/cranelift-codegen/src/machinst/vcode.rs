@@ -733,10 +733,11 @@ impl<I: VCodeInst> VCode<I> {
     /// FastWarp: for the first block of each short innermost loop how many
     /// instructions the loop has, moves of the register allocator included, and
     /// 0 for all other blocks. Only what lies outside cold blocks counts.
-    fn short_loops(&self, edits_per_block: &[u32]) -> Vec<u32> {
+    fn short_loops(&self, edits_per_block: &[u32]) -> (Vec<u32>, Vec<bool>) {
         let warm = |b: usize| !self.block_order.is_cold(BlockIndex::new(b));
         let n = self.num_blocks();
         let mut insts = vec![0; n];
+        let mut inside = vec![false; n];
         // From the end of the function: the start of the loop seen last.
         let mut next_loop = n;
         let mut last = vec![0; n];
@@ -756,11 +757,79 @@ impl<I: VCodeInst> VCode<I> {
                     .sum();
                 if count <= MAX_LOOP_INSTS {
                     insts[first] = count;
+                    inside[first..last[first]].fill(count <= 2 * MAX_SHORT_INSTS);
                 }
             }
             next_loop = first;
         }
-        insts
+        (insts, inside)
+    }
+
+    /// FastWarp: turns loops that jump from their last block to their first one, so that they end with a block that
+    /// decides about going on instead: it jumps back to what came behind it, and the last block runs on into the first.
+    /// Each round then has one jump less, and who enters the loop one more. `code` is an order of blocks, and what
+    /// `short_loops` says of a loop goes with its new first block. (V8's `ComputeAssemblyOrder` does so for the first
+    /// block of a loop.)
+    fn turn_loops(&self, code: &mut [BlockIndex], loop_insts: &mut [u32]) {
+        let succs = |b: BlockIndex| &self.block_succs[self.block_succ_range.get(b.index())];
+        let mut place = vec![usize::MAX; self.num_blocks()];
+        for (i, b) in code.iter().enumerate() {
+            place[b.index()] = i;
+        }
+        let mut ends = vec![0; code.len()];
+        for (i, &b) in code.iter().enumerate() {
+            for s in succs(b) {
+                let first = place[s.index()];
+                if first <= i {
+                    ends[first] = i;
+                }
+            }
+        }
+        // Inner loops start behind those around them, and stay in one piece.
+        let mut inside = vec![false; code.len()];
+        for first in (1..code.len()).rev() {
+            let last = ends[first];
+            if last <= first {
+                continue;
+            }
+            if succs(code[last]) == [code[first]] {
+                let behind = code.get(last + 1).copied();
+                let mut found = None;
+                for at in (first..last).rev() {
+                    if inside[at] {
+                        continue;
+                    }
+                    let next = code[at + 1];
+                    let out = match *succs(code[at]) {
+                        [a, b] if a == next && b != next => b,
+                        [a, b] if b == next && a != next => a,
+                        _ => continue,
+                    };
+                    if (first..=last).contains(&place[out.index()]) {
+                        continue;
+                    }
+                    // Best where who leaves the loop only has to run on.
+                    if found.is_none() || Some(out) == behind {
+                        found = Some(at);
+                    }
+                    if Some(out) == behind {
+                        break;
+                    }
+                }
+                if let Some(at) = found {
+                    let (old, new) = (code[first].index(), code[at + 1].index());
+                    code[first..=last].rotate_left(at + 1 - first);
+                    for i in first..=last {
+                        place[code[i].index()] = i;
+                    }
+                    if loop_insts[old] > 0 {
+                        loop_insts[new] = loop_insts[new].max(loop_insts[old]);
+                        loop_insts[old] = 0;
+                    }
+                }
+            }
+            inside[first..last].fill(true);
+        }
     }
 
     /// Emit the instructions to a `MachBuffer`, containing fixed-up
@@ -810,8 +879,6 @@ impl<I: VCodeInst> VCode<I> {
                 final_order.push(block);
             }
         }
-        final_order.extend(cold_blocks.clone());
-
         // Compute/save info we need for the prologue: clobbers and
         // number of spillslots.
         //
@@ -863,7 +930,14 @@ impl<I: VCodeInst> VCode<I> {
         };
         let mut total_bb_padding = 0;
 
-        let loop_insts = self.short_loops(&ra_edits_per_block);
+        let (mut loop_insts, in_loop) = self.short_loops(&ra_edits_per_block);
+        // Places of values are looked up as if the blocks were in order.
+        if self.debug_value_labels.is_empty() {
+            self.turn_loops(&mut final_order, &mut loop_insts);
+        }
+        final_order.extend(cold_blocks.iter().copied());
+        // Where the length of a comparison is found out before it is emitted.
+        let mut measure: Option<MachBuffer<I>> = None;
 
         for &block in final_order.iter() {
             trace!("emitting block {:?}", block);
@@ -1121,6 +1195,38 @@ impl<I: VCodeInst> VCode<I> {
                             debug_assert!(allocs.next().is_none());
 
                             log::trace!("emitting: {:?}", self.insts[iix.index()]);
+
+                            // FastWarp: x64 takes a comparison and its branch as one, and loses two cycles in every round
+                            // of a loop where the pair lies across two lines of the cache. The pair goes to the next one.
+                            if in_loop[block.index()] && !self.block_order.is_cold(block) {
+                                let next = iix.next();
+                                let branch = (next.index() < self.block_ranges.get(block.index()).end)
+                                    .then(|| self.insts[next.index()].cond_branch_size())
+                                    .flatten();
+                                if let Some(branch) = branch {
+                                    let measure = measure.get_or_insert_with(|| {
+                                        let mut m = MachBuffer::new();
+                                        m.reserve_labels_for_blocks(self.num_blocks());
+                                        m.register_constants(&self.constants);
+                                        m
+                                    });
+                                    let before = measure.cur_offset();
+                                    self.insts[iix.index()].emit(
+                                        &mut MachBuffers::new(measure, None),
+                                        &self.emit_info,
+                                        &mut state.clone(),
+                                    );
+                                    let pair = measure.cur_offset() - before + branch;
+                                    let at = buffer.cur_offset() % 64;
+                                    if at + pair > 64 && pair < 32 {
+                                        let end = buffer.cur_offset() + 64 - at;
+                                        while buffer.cur_offset() < end {
+                                            let nop = I::gen_nop((end - buffer.cur_offset()) as usize);
+                                            nop.emit(&mut buffer, &self.emit_info, &mut Default::default());
+                                        }
+                                    }
+                                }
+                            }
 
                             // Emit the instruction!
                             emit_inst(
@@ -2099,7 +2205,7 @@ const MAX_LOOP_INSTS: u32 = 256;
 /// FastWarp: how many bytes to leave out at `at` before a loop of `insts`
 /// instructions, so that it does not touch one line of the cache more than it
 /// has to: x64 runs small loops at about half speed otherwise. How long the
-/// loop becomes is not known yet; 5 bytes an instruction are rather too many.
+/// loop becomes is not known yet: 4 to 5 bytes an instruction.
 fn loop_padding(at: CodeOffset, insts: u32) -> CodeOffset {
     const LINE: CodeOffset = 64;
     // The processor keeps decoded instructions by windows of 32 bytes. A loop of 31 instructions took 1.4 times as
@@ -2107,7 +2213,6 @@ fn loop_padding(at: CodeOffset, insts: u32) -> CodeOffset {
     if insts > MAX_SHORT_INSTS {
         return at.next_multiple_of(32) - at;
     }
-    let size = insts * 5;
-    let crosses = at % LINE + size > size.next_multiple_of(LINE);
+    let crosses = [insts * 4, insts * 5].iter().any(|&size| at % LINE + size > size.next_multiple_of(LINE));
     if crosses { at.next_multiple_of(LINE) - at } else { 0 }
 }

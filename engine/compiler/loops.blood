@@ -1,0 +1,452 @@
+/// リストの連続コピー (memory.copy) と、基本ブロック内の添字付き要素キャッシュ・境界検査共有。
+namespace bwc
+
+fn is_var(c: C, i: u64, v: u64) -> bool { c.ns[i].op == Op.Var && c.ns[i].a == v }
+
+fn is_one(c: C, i: u64) -> bool { c.ns[i].op == Op.Num && c.ns[i].f == 1.0 }
+
+pub fn is_var_plus_one(c: C, i: u64, v: u64) -> bool {
+    let n = c.ns[i]
+    n.op == Op.Add && ((is_var(c, n.a, v) && is_one(c, n.b)) || (is_var(c, n.b, v) && is_one(c, n.a)))
+}
+
+/// 変数 v の今の値を i32 として積む
+fn push_var_i32(mut c: C, v: u64) {
+    let r = var_bounds(c, v)
+    if r.lo == r.hi {
+        c.i32(r.lo)
+    } else if c.locd[v] != NONE {
+        c.get_(c.locd[v])
+    } else if (c.vs[v].m & 56) != 0 {
+        read(mut c, v)
+        c.b(0xBD)
+        to_num(mut c)
+        c.b(0xFC)
+        c.b(2)
+    } else {
+        read(mut c, v)
+        c.b(0xFC)
+        c.b(2)
+    }
+}
+
+/// 積まれている i32 を変数 v へ書く
+fn store_var_i32(mut c: C, v: u64) {
+    if c.locd[v] != NONE {
+        drop_icse_var(mut c, v)
+        drop_lcache_var(mut c, v)
+        c.set_(c.locd[v])
+        c.have[v] = (c.have[v] | 13) & (NONE - 112)
+    } else {
+        c.b(0xB7)
+        keep_var(mut c, v)
+    }
+}
+
+/// repeat (N) { i += 1; dst[i] = src[i] } (または後置加算) を memory.copy 1 命令にする。
+pub fn copy_loop(mut c: C, s: S) -> bool {
+    if s.y || breaks(c) || c.cold || !c.warp || s.b == 0 { return false }
+    let s1 = c.ss[s.b]
+    if s1.nx == 0 { return false }
+    let s2 = c.ss[s1.nx]
+    if s2.nx != 0 { return false }
+    let pre_inc = s1.op == Sp.Set && s2.op == Sp.Replace
+    let post_inc = s1.op == Sp.Replace && s2.op == Sp.Set
+    if !pre_inc && !post_inc { return false }
+    let inc = if pre_inc { s1 } else { s2 }
+    let rep = if pre_inc { s2 } else { s1 }
+    let iv = inc.a
+    let dst = rep.a
+    if c.vs[iv].list || !is_var_plus_one(c, inc.b, iv) || !is_var(c, rep.b, iv) { return false }
+    let gn = c.ns[rep.c]
+    if gn.op != Op.Get || !is_var(c, gn.b, iv) { return false }
+    let src = gn.a
+    if dst == src || !is_pure_list(c, src) { return false }
+    if c.imp[s.a] || !effect_free(c, s.a) { return false }
+    let rn = int_bounds(c, s.a)
+    let rs = var_bounds(c, iv)
+    if rn.lo > rn.hi || rn.hi > 200000 || rs.lo > rs.hi { return false }
+    let delta: i64 = if pre_inc { 1 } else { 0 }
+    let max_n: i64 = if rn.hi > 0 { rn.hi } else { 0 }
+    if rs.lo + delta < 1 || rs.hi + max_n > 2147483647 { return false }
+    let dst_ok = is_cleared(c, dst, rep.b) || (length(c, dst) != NONE && (max_n == 0 || rs.hi + delta + max_n - 1 <= length(c, dst).to_i64()))
+    let src_ok = is_cleared(c, src, gn.b) || (length(c, src) != NONE && (max_n == 0 || rs.hi + delta + max_n - 1 <= length(c, src).to_i64()))
+    if !dst_ok || !src_ok { return false }
+
+    clear_icse(mut c)
+    drop_lcache_list(mut c, dst)
+    let tn = local(mut c, TI)
+    integer(mut c, s.a)
+    c.set_(tn)
+    let always = rn.lo >= 1
+    if !always {
+        need_data(mut c, dst)
+        need_data(mut c, src)
+        if c.locd[iv] == NONE && (c.have[iv] & 1) == 0 {
+            read(mut c, iv)
+            c.b(0x1A)
+        }
+        c.get_(tn)
+        c.i32(0)
+        c.b(0x4A)
+        if_(mut c)
+    }
+    let ts = local(mut c, TI)
+    push_var_i32(mut c, iv)
+    c.set_(ts)
+    let off = local(mut c, TI)
+    c.get_(ts)
+    if delta == 0 {
+        c.i32(1)
+        c.b(0x6B)
+    }
+    c.i32(3)
+    c.b(0x74)
+    c.set_(off)
+    read_data(mut c, dst)
+    c.get_(off)
+    c.b(0x6A)
+    read_data(mut c, src)
+    c.get_(off)
+    c.b(0x6A)
+    c.get_(tn)
+    c.i32(3)
+    c.b(0x74)
+    c.b(0xFC)
+    c.b(0x0A)
+    c.b(0x00)
+    c.b(0x00)
+    c.get_(ts)
+    c.get_(tn)
+    c.b(0x6A)
+    store_var_i32(mut c, iv)
+    stir(mut c, dst)
+    drop_items(mut c, dst)
+    free(mut c, TI, off)
+    free(mut c, TI, ts)
+    if !always {
+        end(mut c)
+        drop_items(mut c, dst)
+        remember_bounds(mut c, iv, bounded_range(rs.lo, rs.hi + max_n))
+    } else {
+        remember_bounds(mut c, iv, bounded_range(rs.lo + rn.lo, rs.hi + rn.hi))
+    }
+    free(mut c, TI, tn)
+    true
+}
+
+/// 添字付きリスト要素 L[v + off] のキャッシュ操作。
+/// pin より前の要素は外側スコープ(分岐前)と共有しているため、ローカルを上書き・解放しない。
+pub fn clear_lcache(mut c: C) {
+    while c.lcache.len() > 0 {
+        let e = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+        if !e.pinned { free(mut c, TD, e.loc) }
+    }
+    c.bchecked.clear()
+}
+
+pub fn trunc_lcache(mut c: C, mark: u64, bmark: u64) {
+    while c.lcache.len() > mark {
+        let e = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+        if !e.pinned { free(mut c, TD, e.loc) }
+    }
+    while c.bchecked.len() > bmark { let _ = c.bchecked.pop() ?? IxRange { l: 0, v: 0, lo: 0, hi: 0 } }
+}
+
+pub fn drop_lcache_var(mut c: C, v: u64) {
+    let i: u64 = 0
+    while i < c.lcache.len() {
+        if c.lcache[i].v == v {
+            let last = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+            if i < c.lcache.len() {
+                if !c.lcache[i].pinned { free(mut c, TD, c.lcache[i].loc) }
+                c.lcache[i] = last
+            } else {
+                if !last.pinned { free(mut c, TD, last.loc) }
+            }
+        } else {
+            i += 1
+        }
+    }
+    let j: u64 = 0
+    while j < c.bchecked.len() {
+        if c.bchecked[j].v == v {
+            let last = c.bchecked.pop() ?? IxRange { l: 0, v: 0, lo: 0, hi: 0 }
+            if j < c.bchecked.len() { c.bchecked[j] = last }
+        } else {
+            j += 1
+        }
+    }
+}
+
+pub fn drop_lcache_list(mut c: C, l: u64) {
+    let i: u64 = 0
+    while i < c.lcache.len() {
+        if c.lcache[i].l == l {
+            let last = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+            if i < c.lcache.len() {
+                if !c.lcache[i].pinned { free(mut c, TD, c.lcache[i].loc) }
+                c.lcache[i] = last
+            } else {
+                if !last.pinned { free(mut c, TD, last.loc) }
+            }
+        } else {
+            i += 1
+        }
+    }
+    let j: u64 = 0
+    while j < c.bchecked.len() {
+        if c.bchecked[j].l == l {
+            let last = c.bchecked.pop() ?? IxRange { l: 0, v: 0, lo: 0, hi: 0 }
+            if j < c.bchecked.len() { c.bchecked[j] = last }
+        } else {
+            j += 1
+        }
+    }
+}
+
+pub fn lcache_get(c: C, l: u64, v: u64, off: i64) -> u64 {
+    for e in c.lcache {
+        if e.l == l && e.v == v && e.off == off { return e.loc }
+    }
+    NONE
+}
+
+pub fn lcache_put(mut c: C, l: u64, v: u64, off: i64) {
+    if c.cold || c.lcache.len() >= 12 { return }
+    let loc = local(mut c, TD)
+    c.tee_(loc)
+    c.lcache.push(IxEl { l: l, v: v, off: off, loc: loc, pinned: false })
+}
+
+/// L[v + off] = h (f64 ローカル) の書き込み後:
+/// 同じベース変数 v の別オフセット (off2 != off) はエイリアスしないので保持し、
+/// 同じオフセット off には書き込んだ値をフォワードする。
+pub fn lcache_store(mut c: C, l: u64, v: u64, off: i64, val_loc: u64) {
+    let i: u64 = 0
+    while i < c.lcache.len() {
+        let e = c.lcache[i]
+        if e.l == l && (e.v != v || e.off == off) {
+            let last = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+            if i < c.lcache.len() {
+                if !e.pinned { free(mut c, TD, e.loc) }
+                c.lcache[i] = last
+            } else {
+                if !last.pinned { free(mut c, TD, last.loc) }
+            }
+        } else {
+            i += 1
+        }
+    }
+    if !c.cold && c.lcache.len() < 12 {
+        let loc = local(mut c, TD)
+        c.get_(val_loc)
+        c.set_(loc)
+        c.lcache.push(IxEl { l: l, v: v, off: off, loc: loc, pinned: false })
+    }
+}
+
+/// 分岐に入る前のキャッシュを保存し、分岐内から元のローカルが壊されないよう pinned 印を付ける
+pub fn lcache_enter_branch(mut c: C) -> Vec<IxEl> {
+    let saved = c.lcache.clone()
+    for i in 0..c.lcache.len() { c.lcache[i].pinned = true }
+    saved
+}
+
+/// 分岐の片側を終えて、分岐前のキャッシュへ戻す (分岐内で増えた分だけ解放)
+pub fn lcache_reset_branch(mut c: C, saved: Vec<IxEl>) {
+    while c.lcache.len() > 0 {
+        let e = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+        if !e.pinned { free(mut c, TD, e.loc) }
+    }
+    for e in saved { c.lcache.push(IxEl { l: e.l, v: e.v, off: e.off, loc: e.loc, pinned: true }) }
+}
+
+/// 分岐合流後: 分岐内で書き換えられたリストまたはベース変数に依存するエントリだけを捨てる
+pub fn lcache_exit_branch(mut c: C, saved: Vec<IxEl>, saved_bc: Vec<IxRange>, m: Vec<u64>) {
+    while c.lcache.len() > 0 {
+        let e = c.lcache.pop() ?? IxEl { l: 0, v: 0, off: 0, loc: 0, pinned: false }
+        if !e.pinned { free(mut c, TD, e.loc) }
+    }
+    for e in saved {
+        if (m[e.l] & 38) != 0 || (m[e.v] & 6) != 0 {
+            if !e.pinned { free(mut c, TD, e.loc) }
+        } else {
+            c.lcache.push(e)
+        }
+    }
+    c.bchecked.clear()
+    for b in saved_bc {
+        if (m[b.l] & 6) == 0 && (m[b.v] & 6) == 0 { c.bchecked.push(b) }
+    }
+}
+
+/// L[v + off] が現在の基本ブロック内の先行する境界検査で範囲内と分かっているか
+pub fn is_bchecked(c: C, l: u64, idx: u64) -> bool {
+    if c.bchecked.len() == 0 { return false }
+    let la = linear_var(c, idx)
+    if la.0 == NONE || la.0 == NO_LIN { return false }
+    for b in c.bchecked {
+        if b.l == l && b.v == la.0 && la.1 >= b.lo && la.1 <= b.hi { return true }
+    }
+    false
+}
+
+/// 1 つの式や文の中で同じリスト L と同じ i32 変数 v の複数オフセット (off_min..off_max) を読む場合、
+/// まとめて 1 回だけ範囲検査を行い c.bchecked に登録する。
+fn collect_list_offs(c: C, i: u64, mut hits: Vec<(u64, u64, i64)>) {
+    let n = c.ns[i]
+    if n.op == Op.Get {
+        if !in_bounds(c, n.a, n.b) && is_pure_list(c, n.a) {
+            let la = linear_var(c, n.b)
+            if la.0 != NONE && la.0 != NO_LIN { hits.push((n.a, la.0, la.1)) }
+        }
+        collect_list_offs(c, n.b, mut hits)
+        return
+    }
+    if is_binary(n.op) || (n.op is .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains) {
+        collect_list_offs(c, n.a, mut hits)
+        collect_list_offs(c, n.b, mut hits)
+        return
+    }
+    if is_arith(n.op) || (n.op is .Not | .StrLen) { collect_list_offs(c, n.a, mut hits) }
+}
+
+fn collect_stmt_offs(c: C, s: S, mut hits: Vec<(u64, u64, i64)>) {
+    match s.op {
+        .Set | .Push => collect_list_offs(c, s.b, mut hits),
+        .Replace => {
+            if !in_bounds(c, s.a, s.b) && is_pure_list(c, s.a) {
+                let la = linear_var(c, s.b)
+                if la.0 != NONE && la.0 != NO_LIN { hits.push((s.a, la.0, la.1)) }
+            }
+            collect_list_offs(c, s.b, mut hits)
+            collect_list_offs(c, s.c, mut hits)
+        }
+        .If => {
+            collect_list_offs(c, s.a, mut hits)
+            if s.b != 0 && c.ss[s.b].nx == 0 { collect_stmt_offs(c, c.ss[s.b], mut hits) }
+            if s.c != 0 && c.ss[s.c].nx == 0 { collect_stmt_offs(c, c.ss[s.c], mut hits) }
+        }
+        _ => {}
+    }
+}
+
+/// 非 proven ループで同じリスト L の L[v + lo] .. L[v + hi] を複数回参照するとき、
+/// 1 回の境界検査で全体を範囲内と確定させるガードを張る (失敗時は通常の文へ)。
+pub fn try_coalesce_bounds(mut c: C, stmt_i: u64) -> bool {
+    if c.cold || c.apiece || breaks(c) || !c.warp { return false }
+    let s = c.ss[stmt_i]
+    if !(s.op is .Set | .Replace | .If) || s.y { return false }
+    if s.op == Sp.If && (has_call(c, s.a) || s.b == 0) { return false }
+    if s.op == Sp.Set && has_call(c, s.b) { return false }
+    if s.op == Sp.Replace && (has_call(c, s.b) || has_call(c, s.c)) { return false }
+    let hits: Vec<(u64, u64, i64)> = []
+    collect_stmt_offs(c, s, mut hits)
+    if s.op == Sp.If {
+        let cur = s.b
+        let cnt: u64 = 0
+        while cur != 0 && cnt < 4 {
+            collect_stmt_offs(c, c.ss[cur], mut hits)
+            cur = c.ss[cur].nx
+            cnt += 1
+        }
+    }
+    if hits.len() < 2 { return false }
+    // 同じ (l, v) で 2 回以上アクセスされているペアを探す
+    let best_l: u64 = NONE
+    let best_v: u64 = NONE
+    let best_lo: i64 = 0
+    let best_hi: i64 = 0
+    let best_cnt: u64 = 0
+    for i in 0..hits.len() {
+        let l = hits[i].0
+        let v = hits[i].1
+        if v == best_v && l == best_l { continue }
+        let lo = hits[i].2
+        let hi = hits[i].2
+        let n: u64 = 0
+        for j in 0..hits.len() {
+            if hits[j].0 == l && hits[j].1 == v {
+                if hits[j].2 < lo { lo = hits[j].2 }
+                if hits[j].2 > hi { hi = hits[j].2 }
+                n += 1
+            }
+        }
+        if n > best_cnt && hi - lo <= 8 {
+            best_l = l
+            best_v = v
+            best_lo = lo
+            best_hi = hi
+            best_cnt = n
+        }
+    }
+    if best_cnt < 2 || best_l == NONE { return false }
+    // 同じ位置だけへの複数回のアクセスは、検査が1回減るだけ。本体をもう一度書くと
+    // ループの中のコードが増え、x64のV8ではかえって遅くなる(実プロジェクトの計測)
+    if best_hi == best_lo { return false }
+    let rv = var_bounds(c, best_v)
+    if rv.lo > rv.hi || rv.lo + best_lo - 1 < -2147483648 || rv.hi + best_hi - 1 > 2147483647 { return false }
+    // すでに c.bchecked に含まれていれば何もしない
+    for b in c.bchecked {
+        if b.l == best_l && b.v == best_v && best_lo >= b.lo && best_hi <= b.hi { return false }
+    }
+    // 1 回の境界検査: (v + lo - 1) <u len && (v + hi - 1) <u len
+    // (lo == hi のときは 1 回だけ)
+    let m = Vec.filled<u64>(c.vs.len() + 1, 0)
+    walk_one(c, s, mut m)
+    split(mut c, m)
+    need_data(mut c, best_l)
+    let tv = local(mut c, TI)
+    let tlen = local(mut c, TI)
+    push_var_i32(mut c, best_v)
+    c.set_(tv)
+    read(mut c, best_l)
+    c.set_(tlen)
+    c.get_(tv)
+    if best_lo - 1 != 0 {
+        c.i32(best_lo - 1)
+        c.b(0x6A)
+    }
+    c.get_(tlen)
+    c.b(0x49)
+    if best_hi != best_lo {
+        c.get_(tv)
+        if best_hi - 1 != 0 {
+            c.i32(best_hi - 1)
+            c.b(0x6A)
+        }
+        c.get_(tlen)
+        c.b(0x49)
+        c.b(0x71)
+    }
+    free(mut c, TI, tlen)
+    free(mut c, TI, tv)
+
+    let twice = c.twice
+    let mark = c.spilled.len()
+    c.twice = true
+    let saved_lc = lcache_enter_branch(mut c)
+    let saved_bc = c.bchecked.clone()
+    let before = c.have.clone()
+    if_(mut c)
+    c.bchecked.push(IxRange { l: best_l, v: best_v, lo: best_lo, hi: best_hi })
+    one_stmt_inner(mut c, stmt_i)
+    settle(mut c, before, m)
+    let then = std.mem.take(mut c.have)
+    unspill(mut c, mark)
+    c.twice = twice
+    c.bchecked = saved_bc.clone()
+    lcache_reset_branch(mut c, saved_lc)
+    c.have = before.clone()
+    else_(mut c)
+    // coldは式の遅い側だけの印。文に使うと、中のループや追加の覚え方が崩れて結果が変わる
+    c.apiece = true
+    one_stmt_inner(mut c, stmt_i)
+    c.apiece = false
+    settle(mut c, before, m)
+    end(mut c)
+    meet(mut c, then)
+    lcache_exit_branch(mut c, saved_lc, saved_bc, m)
+    true
+}

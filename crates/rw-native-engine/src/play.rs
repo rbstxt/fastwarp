@@ -109,7 +109,8 @@ pub fn play(engine: &Engine, rt: &Module, compiler: &mut Compiler, spec: &Spec) 
     let mut p = NativeProject::load_with_assets(engine, rt, compiler, json, &options, assets, Box::new(CpuRenderer::default()))?;
     let trace = spec.trace.as_deref().and_then(|name| p.list_named(name));
     if spec.still {
-        p.store.data_mut().step_ms = 120.0;
+        // A busy machine may take a while before the first frame has its code.
+        p.store.data_mut().step_ms = 2000.0;
     }
     // `page.js` begins its random numbers anew with the flag.
     p.store.data_mut().random = crate::project::Random::made_up(spec.seed);
@@ -163,7 +164,7 @@ fn act(p: &mut NativeProject, action: &Action) -> Result<()> {
 /// Every sprite and clone in the order they came in, with its variables and lists.
 fn state(p: &mut NativeProject, list_items: Option<u32>) -> Result<Json> {
     let mut out = Vec::new();
-    for id in p.store.data().in_order().to_vec() {
+    for id in host::in_order(p.mem(), p.store.data()) {
         let host = p.store.data();
         let Some(target) = host.targets.get(id) else { continue };
         let sprite = &host.sprites[target.sprite as usize];

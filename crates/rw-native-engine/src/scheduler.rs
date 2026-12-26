@@ -13,8 +13,8 @@
 //! next; what tells one thread from the one before is the record's generation. Only when a script starts anew
 //! while its old thread still has something to do, such as when it restarts itself, does it get another record.
 
-use crate::host::{Cx, Host, TargetId, io, mem, split, sync_redraw, update_msecs};
-use crate::inject::{self, ctl, exit, receivers, state, thread::{LEFT_BEHIND, NOWHERE}, waited};
+use crate::host::{Cx, Host, TargetId, from_front, io, mem, split, sync_redraw, target_at, update_msecs};
+use crate::inject::{self, body, ctl, exit, receivers, state, thread::{LEFT_BEHIND, NOWHERE}, waited};
 use crate::values::{Mem, MemMut};
 use crate::watch::{self, Watcher};
 use std::collections::HashSet;
@@ -97,12 +97,15 @@ pub struct Table {
     /// Where records and frames are taken from.
     records: Room,
     frames: Room,
+    /// And clones, and their variables and lists.
+    pub clones: Room,
+    pub variables: Room,
 }
 
 /// Memory that is given out piece by piece and never taken back. As one block for many frames it is also one root for
 /// the garbage collector, and the runtime goes through the list of those whenever a custom block stops in the middle.
 #[derive(Default)]
-struct Room {
+pub struct Room {
     at: u32,
     end: u32,
     blocks: u32,
@@ -129,7 +132,7 @@ pub fn install(cx: &mut Cx, scripts: usize) -> Result<()> {
     grow(cx, 64)
 }
 
-/// Sprites came, went or changed their order, or a script got another record.
+/// Sprites with scripts that others start came, went or changed their order, or a script got another record.
 pub fn layout_changed(cx: &mut Cx) {
     let (m, h) = split(cx);
     let at = h.threads.ctl + ctl::LAYOUT;
@@ -150,7 +153,7 @@ fn grow(cx: &mut Cx, room: u32) -> Result<()> {
     if old != 0 { free.call(cx.as_context_mut(), old as i32) } else { Ok(()) }
 }
 
-fn take_room(cx: &mut Cx, room: fn(&mut Table) -> &mut Room, bytes: u32, root: bool) -> Result<u32> {
+pub fn take_room(cx: &mut Cx, room: fn(&mut Table) -> &mut Room, bytes: u32, root: bool) -> Result<u32> {
     let bytes = bytes.next_multiple_of(16);
     let r = room(&mut cx.data_mut().threads);
     if r.end - r.at < bytes {
@@ -207,22 +210,21 @@ fn new_record(cx: &mut Cx, script: u32, target: u32) -> Result<u32> {
 /// The record of a script of this very sprite or clone.
 fn record_of(cx: &mut Cx, target: TargetId, script: u32) -> Result<u32> {
     let h = cx.data();
-    let local = h.scripts[script as usize].local as usize;
     let t = h.targets.get(target).expect("only sprites that are there start scripts");
-    let at = t.records[local];
+    let at = mem(cx).u32(t.body + body::RECORDS + h.scripts[script as usize].local * 4);
     if at != 0 {
         return Ok(at);
     }
     let ptr = t.ptr;
     let at = new_record(cx, script, ptr)?;
-    set_record(cx.data_mut(), target, script, at);
+    set_record(cx, target, script, at);
     Ok(at)
 }
 
-fn set_record(h: &mut Host, target: TargetId, script: u32, at: u32) {
-    let local = h.scripts[script as usize].local as usize;
-    if let Some(target) = h.targets.get_mut(target) {
-        target.records[local] = at;
+fn set_record(cx: &mut Cx, target: TargetId, script: u32, at: u32) {
+    let (m, h) = split(cx);
+    if let Some(target) = h.targets.get(target) {
+        MemMut(m).set_u32(target.body + body::RECORDS + h.scripts[script as usize].local * 4, at);
     }
 }
 
@@ -236,7 +238,7 @@ pub fn active(cx: &Cx) -> Option<ThreadId> {
 /// The sprite or clone whose thread runs right now.
 pub fn active_target(cx: &Cx) -> Option<TargetId> {
     let target = mem(cx).u32(active(cx)?.record + crate::inject::thread::TARGET);
-    cx.data().target_at(target as i32)
+    target_at(cx, target as i32)
 }
 
 /// Whether the running thread has been taken out of the list for a new one of the same script.
@@ -400,9 +402,8 @@ fn put(m: &mut [u8], h: &mut Host, place: u32, at: u32) {
 fn replace(cx: &mut Cx, at: u32, target: TargetId, script: u32) -> Result<u32> {
     let ptr = record(split(cx).0, at).target;
     let new = new_record(cx, script, ptr)?;
-    let h = cx.data_mut();
-    h.threads.left.push(at);
-    set_record(h, target, script, new);
+    cx.data_mut().threads.left.push(at);
+    set_record(cx, target, script, new);
     layout_changed(cx);
     Ok(new)
 }
@@ -459,7 +460,7 @@ pub fn start(cx: &mut Cx, starts: u32, only: Option<TargetId>, started: Option<&
 pub fn start_from(cx: &mut Cx, starts: u32, only: Option<TargetId>, from: u32, mut started: Option<&mut Vec<ThreadId>>) -> Result<()> {
     let restarts = cx.data().starts(starts).restarts;
     if let Some(target) = only {
-        let Some(sprite) = cx.data().targets.get(target).filter(|t| !t.disposed).map(|t| t.sprite as usize) else { return Ok(()) };
+        let Some(sprite) = cx.data().targets.get(target).map(|t| t.sprite as usize) else { return Ok(()) };
         for s in 0..cx.data().starts(starts).scripts[sprite].len() {
             let script = cx.data().starts(starts).scripts[sprite][s];
             let at = record_of(cx, target, script)?;
@@ -481,9 +482,10 @@ fn refresh(cx: &mut Cx, starts: u32, to: &mut Receivers) -> Result<()> {
     }
     to.of.clear();
     let h = cx.data();
-    for id in h.layers.iter().rev() {
-        let Some(target) = h.targets.get(*id).filter(|t| !t.disposed) else { continue };
-        to.of.extend(h.starts(starts).scripts[target.sprite as usize].iter().map(|script| (*id, *script)));
+    for target in from_front(mem(cx), h) {
+        let Some(id) = h.targets.key_at(mem(cx).u32(target + body::SLOT)) else { continue };
+        let sprite = h.targets.get(id).map_or(0, |t| t.sprite as usize);
+        to.of.extend(h.starts(starts).scripts[sprite].iter().map(|script| (id, *script)));
     }
     let len = to.of.len() as u32;
     if to.at == 0 || to.room < len {
@@ -753,6 +755,10 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
     }
     MemMut(m).set_f64(h.io + io::FRAME_START, start);
     MemMut(m).set_i32(c + ctl::FIRST, 1);
+    // The last frame was drawn in between, which can give costumes other pictures and puts lines on the pen layer.
+    MemMut(m).set_u32(h.look() + crate::ahead::look::VALID, 0);
+    let follows = if h.said != 0 { inject::follows::BUBBLES } else if turbo || limit.is_some() { inject::follows::PASSES } else { inject::follows::END };
+    MemMut(m).set_u32(c + ctl::FOLLOWS, follows);
     let pass = h.wasm().pass.clone().expect("the project is there before it runs");
     loop {
         let (m, h) = split(cx);
@@ -790,6 +796,7 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
                     h.failed(error);
                     let mut words = MemMut(m);
                     words.set_u32(c + ctl::ACTIVE, 0);
+                    words.set_u32(c + ctl::ALONE, 0);
                     // What was counted is lost: one more pass makes up for it.
                     for (word, value) in [(ctl::RUNNING, 1), (ctl::IDLE, 0), (ctl::OVER, 1)] {
                         words.set_u32(c + word, value);
@@ -802,7 +809,13 @@ pub fn step_threads(cx: &mut Cx) -> Result<()> {
         };
         settle(cx)?;
         sync_redraw(cx);
-        if code == exit::REST && limit.is_none() {
+        if code == exit::REST {
+            // The passes that would go the same way count in a recording, as in the engine's own host.
+            if let Some(limit) = limit {
+                let (m, h) = split(cx);
+                MemMut(m).set_u32(c + ctl::PASSES, limit);
+                h.passes = h.passes.map(|(wanted, _)| (wanted, wanted));
+            }
             break;
         }
     }

@@ -35,6 +35,7 @@
 //! As all of the code is written anew here, its functions are also put in the order of order.rs.
 
 use crate::exnref::{leb_u32, read_leb};
+use crate::inline::{Body, Call, Signature, copy_small};
 use crate::order::Order;
 use anyhow::Result;
 use rayon::prelude::*;
@@ -46,8 +47,8 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
     // Functions that the compiler itself puts first, before the first one that a table holds, are the exact
     // versions of its operators; calling one is as good as calling the runtime.
     let mut first_script = first_script.unwrap_or(u32::MAX);
-    // The number of parameters by type, and the types of the functions with code.
-    let (mut params, mut types) = (Vec::new(), Vec::new());
+    // By type, and the types of the functions with code.
+    let (mut signatures, mut types) = (Vec::new(), Vec::new());
     let mut runtime = Vec::new();
     // But these of them are the fast way themselves.
     let mut fast = Vec::new();
@@ -71,7 +72,7 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
             Payload::TypeSection(section) => {
                 for group in section {
                     for ty in group?.into_types() {
-                        params.push(if let wasmparser::CompositeInnerType::Func(f) = ty.composite_type.inner { f.params().len() as u32 } else { 0 });
+                        signatures.push(if let wasmparser::CompositeInnerType::Func(f) = ty.composite_type.inner { (f.params().to_vec(), f.results().to_vec()) } else { Signature::default() });
                     }
                 }
             }
@@ -119,14 +120,15 @@ pub fn add(module: &[u8], first_script: Option<u32>) -> Result<(Vec<u8>, Order)>
     }
     let is_slow = |f: u32| runtime.get(f as usize).copied().unwrap_or(f < first_script && !fast.contains(&f));
     let one = |(body, ty): (&FunctionBody, &u32)| {
-        let ops = crate::exnref::ops(body)?;
-        rewrite(body, params[*ty as usize], &ops, &cold_arms(&ops, &is_slow), &order)
+        let (ops, said) = heard(crate::exnref::ops(body)?);
+        rewrite(body, signatures[*ty as usize].0.len() as u32, &ops, &cold_arms(&ops, &is_slow, &said), &order)
     };
-    let functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
+    let mut functions = bodies.par_iter().zip(&types).map(one).collect::<Result<Vec<_>>>()?;
+    copy_small(&mut functions, |f| &signatures[types[f] as usize])?;
     let (mut hints, mut hinted, mut code) = (Vec::new(), 0u32, Vec::with_capacity(module.len()));
     leb_u32(&mut code, functions.len() as u32);
     for (place, &f) in order.old.iter().enumerate() {
-        let (body, own) = &functions[f as usize];
+        let Body { bytes: body, hints: own, .. } = &functions[f as usize];
         leb_u32(&mut code, body.len() as u32);
         code.extend_from_slice(body);
         if !own.is_empty() {
@@ -172,6 +174,7 @@ struct Arm {
     /// The same, less what hardly ever runs.
     usually_calls: bool,
     loads: bool,
+    loops: bool,
     tests_nan: bool,
     constants: u32,
     operators: u32,
@@ -198,8 +201,38 @@ struct Open {
 
 type Op<'a> = (Operator<'a>, std::ops::Range<usize>);
 
+/// Two operators that do nothing, in front of an `if` that the compiler has given a hint: by this number and the next one.
+const SAID: i32 = 0x0FA5_7C0D;
+
+/// Says whether the `if` after this is likely.
+pub fn said(likely: bool) -> Vec<u8> {
+    let mut out = vec![0x41];
+    signed(&mut out, (SAID + likely as i32) as i64);
+    out.push(0x1A);
+    out
+}
+
+/// The operators without what `said` made, and what it said, by the index of the `if`.
+fn heard(ops: Vec<Op>) -> (Vec<Op>, std::collections::HashMap<usize, bool>) {
+    let mut said = std::collections::HashMap::new();
+    let is = |op: &Op| matches!(op.0, Operator::I32Const { value: SAID | SAID_LIKELY });
+    if !ops.iter().any(is) {
+        return (ops, said);
+    }
+    let mut out: Vec<Op> = Vec::with_capacity(ops.len());
+    for op in ops {
+        if let Operator::I32Const { value: value @ (SAID | SAID_LIKELY) } = op.0 {
+            said.insert(out.len(), value == SAID_LIKELY);
+        } else if !(matches!(op.0, Operator::Drop) && said.contains_key(&out.len())) {
+            out.push(op);
+        }
+    }
+    (out, said)
+}
+const SAID_LIKELY: i32 = SAID + 1;
+
 /// By the index of the operator.
-fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
+fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool, said: &std::collections::HashMap<usize, bool>) -> Vec<Cold> {
     let mut cold = vec![Cold::None; ops.len()];
     let mut open: Vec<Open> = Vec::new();
     for (i, (op, _)) in ops.iter().enumerate() {
@@ -217,7 +250,10 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                 open.push(Open { at: Some(i), undecided: (!nan).then_some(i), arms: Default::default(), has_else: false });
             }
             Operator::BrIf { .. } if is_nan(&ops[..i]).is_some() => cold[i] = Cold::Then,
-            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => open.push(Open { at: None, undecided: None, arms: Default::default(), has_else: false }),
+            Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => {
+                arm.loops |= matches!(op, Operator::Loop { .. });
+                open.push(Open { at: None, undecided: None, arms: Default::default(), has_else: false });
+            }
             Operator::Else => {
                 if let Some(o) = open.last_mut() {
                     o.has_else = true;
@@ -238,6 +274,15 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                         Cold::None
                     };
                 }
+                // What is seen here has more to it than what the compiler says, which goes by calls alone. An arm that is a loop of
+                // the project is not slow because of the calls in there: most of the time may be spent in it.
+                if let Some(at) = o.undecided
+                    && cold[at] == Cold::None
+                    && let Some(likely) = said.get(&at)
+                    && !o.arms[*likely as usize].loops
+                {
+                    cold[at] = if *likely { Cold::Else } else { Cold::Then };
+                }
                 if let Some(outer) = open.last_mut() {
                     let to = &mut outer.arms[outer.has_else as usize];
                     let seldom = o.at.map(|at| cold[at]);
@@ -245,6 +290,7 @@ fn cold_arms(ops: &[Op], is_slow: &impl Fn(u32) -> bool) -> Vec<Cold> {
                         to.calls |= arm.calls;
                         to.usually_calls |= arm.usually_calls && seldom != Some(cold);
                         to.loads |= arm.loads;
+                        to.loops |= arm.loops;
                         to.operators += arm.operators;
                     }
                 }
@@ -526,7 +572,7 @@ impl New<'_> {
 fn depth(open: &[New], old: u32) -> u32 { old + open.iter().rev().take(old as usize + 1).map(|o| o.deeper[o.in_else as usize]).sum::<u32>() }
 
 /// The function's new body, and its hints: offsets from the start of the body, and whether the branch is likely.
-fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], order: &Order) -> Result<(Vec<u8>, Vec<(u32, bool)>)> {
+fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], order: &Order) -> Result<Body> {
     let (start, bytes) = (body.range().start, body.as_bytes());
     let first = ops.first().map_or(bytes.len(), |(_, r)| r.start - start);
     let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 8);
@@ -546,6 +592,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
     // Up to where the operators are replaced already.
     let mut done = 0;
     let mut hints = Vec::new();
+    let (mut calls, mut busy) = (Vec::new(), 0);
     let mut open: Vec<New> = Vec::new();
     // Whether the code here is cold.
     let mut now = false;
@@ -584,6 +631,7 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
         out.push(0x66);
     };
     for (i, (op, range)) in ops.iter().enumerate() {
+        busy += !now as u32;
         match op {
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index } => {
                 less.retain(|(a, b, _)| a != local_index && b != local_index);
@@ -811,6 +859,11 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             hints.push((out.len() as u32, cold[i] == Cold::Else));
         }
         match op {
+            Operator::Call { function_index } if let Some(function) = function_index.checked_sub(order.imports) => {
+                calls.push(Call { at: out.len() as u32, function, cold: now });
+                out.push(0x10);
+                leb_u32(&mut out, order.index(*function_index));
+            }
             Operator::Call { function_index } | Operator::ReturnCall { function_index } | Operator::RefFunc { function_index } => {
                 out.push(bytes[range.start - start]);
                 leb_u32(&mut out, order.index(*function_index));
@@ -921,7 +974,8 @@ fn rewrite<'a>(body: &FunctionBody, params: u32, ops: &[Op<'a>], cold: &[Cold], 
             mark(&mut out, &mut hints);
         }
     }
-    Ok((out, hints))
+    let hard = |op: &Operator| matches!(op, Operator::Loop { .. } | Operator::TryTable { .. } | Operator::ReturnCall { .. } | Operator::ReturnCallIndirect { .. });
+    Ok(Body { bytes: out, hints, calls, busy, plain: !ops.iter().any(|(op, _)| hard(op)) })
 }
 
 fn cold_else_is_unhinted(ops: &[Op], cold: &[Cold], at: usize) -> bool {
@@ -994,6 +1048,80 @@ mod tests {
             assert!(asked[1] <= asked[0] + 20, "{k}: {asked:?}");
         }
         assert_eq!(rewritten, 15);
+    }
+
+    /// The compiler has its own way to make 32-bit integers of floats (`CvtFloatToUintSeq` on x64).
+    #[test]
+    fn floats_become_the_nearest_unsigned_integers() {
+        let engine = crate::engine::engine().unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let wasm = b"\0asm\x01\0\0\0\x01\x0B\x02\x60\x01\x7C\x01\x7F\x60\x01\x7D\x01\x7F\x03\x03\x02\0\x01\x07\x09\x02\x01f\0\0\x01g\0\x01\x0A\x0F\x02\x06\0\x20\0\xFC\x03\x0B\x06\0\x20\0\xFC\x01\x0B";
+        let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+        let wide = instance.get_typed_func::<f64, u32>(&mut store, "f").unwrap();
+        let narrow = instance.get_typed_func::<f32, u32>(&mut store, "g").unwrap();
+        let edges = [0.0, 0.5, 1.0, 2f64.powi(31), 2f64.powi(32), 2f64.powi(63), 2f64.powi(64), 1e300, f64::INFINITY, f64::NAN, f64::MIN_POSITIVE];
+        let mut random = 1u64;
+        for i in 0..1_000_000 {
+            random = random.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let bits = random >> 11 << 11 | random >> 53;
+            let edge = edges[i % edges.len()];
+            let x = match i % 3 {
+                0 => f64::from_bits(edge.to_bits().wrapping_add_signed((bits % 5) as i64 - 2)),
+                1 => (bits >> 20) as f64 / (1u64 << (bits % 20)) as f64,
+                _ => f64::from_bits(bits),
+            };
+            let x = if bits & 1 << 40 == 0 { x } else { -x };
+            assert_eq!(wide.call(&mut store, x).unwrap(), x as u32, "{x:e}");
+            assert_eq!(narrow.call(&mut store, x as f32).unwrap(), x as f32 as u32, "{x:e}");
+        }
+    }
+
+    /// Bounds that are constants need no look for NaN and -0 (`fmin` and `fmax` on x64).
+    #[test]
+    fn bounds_keep_nan_and_the_sign_of_zero() {
+        let engine = crate::engine::engine().unwrap();
+        let mut store = wasmtime::Store::new(&engine, ());
+        let number = |n: f64| [&[0x44][..], &n.to_le_bytes()].concat();
+        let random = |state: &mut u64| {
+            *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            *state >> 11 << 11 | *state >> 53
+        };
+        let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan();
+        let mut state = 1;
+        for (low, high) in [(-1.0, 2e9), (1.0, 3.0), (0.0, 5.0), (-0.0, 0.0), (-7.5, -0.0), (f64::NEG_INFINITY, f64::INFINITY), (f64::NAN, 1.0), (1.0, f64::NAN)] {
+            // min, max, and how the compiler bounds a position (`unwrapped`): max(min(x, high), low), low for NaN. The constants once
+            // on each side.
+            let bodies = [
+                [&[0, 0x20, 0][..], &number(high), &[0xA4, 0x0B]].concat(),
+                [&[0][..], &number(high), &[0x20, 0, 0xA4, 0x0B]].concat(),
+                [&[0, 0x20, 0][..], &number(low), &[0xA5, 0x0B]].concat(),
+                [&[0][..], &number(low), &[0x20, 0, 0xA5, 0x0B]].concat(),
+                [&[1, 1, 0x7C, 0x20, 0][..], &number(high), &[0xA4], &number(low), &[0xA5, 0x21, 1], &number(low), &[0x20, 1, 0x20, 1, 0x20, 1, 0x62, 0x1B, 0x0B]].concat(),
+                [&[1, 1, 0x7C, 0x20, 0][..], &number(high), &[0xA4], &number(low), &[0xA5, 0x22, 1], &number(low), &[0x20, 1, 0x20, 1, 0x61, 0x1B, 0x0B]].concat(),
+            ];
+            let count = bodies.len() as u8;
+            let mut wasm = [&b"\0asm\x01\0\0\0\x01\x06\x01\x60\x01\x7C\x01\x7C\x03"[..], &[count + 1, count], &[0; 6], &[7, 1 + 4 * count, count]].concat();
+            (0..count).for_each(|i| wasm.extend([1, b'a' + i, 0, i]));
+            let code: Vec<u8> = bodies.iter().flat_map(|body| [&[body.len() as u8][..], body].concat()).collect();
+            assert!(code.len() > 126);
+            wasm.extend([10, (code.len() + 1) as u8 & 127 | 128, ((code.len() + 1) >> 7) as u8, count]);
+            wasm.extend(code);
+            let instance = wasmtime::Instance::new(&mut store, &wasmtime::Module::new(&engine, wasm).unwrap(), &[]).unwrap();
+            let functions: Vec<_> = (0..count).map(|i| instance.get_typed_func::<f64, f64>(&mut store, &((b'a' + i) as char).to_string()).unwrap()).collect();
+            let edges = [0.0, -0.0, 1.0, -1.0, 3.0, 5.0, 2e9, -7.5, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -f64::NAN, f64::MIN_POSITIVE, -f64::MIN_POSITIVE];
+            for i in 0..100_000 {
+                let bits = random(&mut state);
+                let x = if i < edges.len() { edges[i] } else if i % 2 == 0 { edges[bits as usize % edges.len()] + (bits >> 60) as f64 } else { f64::from_bits(bits) };
+                // As in WebAssembly: NaN with NaN, and -0 below 0.
+                let (min, max) = (|a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else if a == b { f64::from_bits(a.to_bits() | b.to_bits()) } else { a.min(b) }, |a: f64, b: f64| if a.is_nan() || b.is_nan() { f64::NAN } else if a == b { f64::from_bits(a.to_bits() & b.to_bits()) } else { a.max(b) });
+                let bounded = max(min(x, high), low);
+                let bounded = if bounded.is_nan() { low } else { bounded };
+                for (function, wanted) in functions.iter().zip([min(x, high), min(x, high), max(x, low), max(x, low), bounded, bounded]) {
+                    let got = function.call(&mut store, x).unwrap();
+                    assert!(same(got, wanted), "{x} within {low} and {high}: {got}, not {wanted}");
+                }
+            }
+        }
     }
 
     /// Remainders of integers, where 32 bits do not do.

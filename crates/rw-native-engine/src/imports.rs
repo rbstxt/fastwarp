@@ -63,7 +63,7 @@ fn start_and_wait(cx: &mut Cx, starts: u32, wait: i32, from: u32) -> Result<i32>
 }
 
 fn clone(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
-    let Some(this) = cx.data().target_at(ptr) else { return Ok(()) };
+    let Some(this) = host::target_at(cx, ptr) else { return Ok(()) };
     match host::to_clone(cx, this, name)? {
         Some(source) => host::make_clone(cx, source),
         None => Ok(()),
@@ -78,8 +78,7 @@ fn clone_at(cx: &mut Cx, index: i32) -> Result<()> {
 }
 
 fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
-    let h = cx.data();
-    let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_original)) else { return Ok(0) };
+    let Some(id) = host::target_at(cx, ptr).filter(|t| cx.data().targets.get(*t).is_some_and(|t| !t.is_original)) else { return Ok(0) };
     let active = scheduler::active(cx);
     host::dispose(cx, id, active)?;
     // A script that has restarted itself is no longer among those that end here: it goes on to where it stops next.
@@ -87,8 +86,7 @@ fn delete_clone(cx: &mut Cx, ptr: i32) -> Result<i32> {
 }
 
 fn distance(cx: &mut Cx, ptr: i32, name: i64) -> Result<f64> {
-    let h = cx.data();
-    let Some(id) = h.target_at(ptr).filter(|t| h.targets.get(*t).is_some_and(|t| !t.is_stage)) else { return Ok(10000.0) };
+    let Some(id) = host::target_at(cx, ptr).filter(|t| cx.data().targets.get(*t).is_some_and(|t| !t.is_stage)) else { return Ok(10000.0) };
     let name = host::name(cx, name)?;
     // "random position" is no place here.
     let Some((x, y)) = (if &*name == "_random_" { named_place(cx, &name) } else { host::place_of(cx, &name) }) else { return Ok(10000.0) };
@@ -99,7 +97,7 @@ fn distance(cx: &mut Cx, ptr: i32, name: i64) -> Result<f64> {
 fn named_place(cx: &Cx, name: &str) -> Option<(f64, f64)> { cx.data().target_named(name).map(|t| (host::f64_of(cx, t, at::X), host::f64_of(cx, t, at::Y))) }
 
 fn goto(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
-    if cx.data().target_at(ptr).is_none() {
+    if host::target_at(cx, ptr).is_none() {
         return Ok(());
     }
     let name = host::name(cx, name)?;
@@ -109,7 +107,7 @@ fn goto(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
 }
 
 fn towards(cx: &mut Cx, ptr: i32, name: i64) -> Result<()> {
-    let Some(id) = cx.data().target_at(ptr) else { return Ok(()) };
+    let Some(id) = host::target_at(cx, ptr) else { return Ok(()) };
     let name = host::name(cx, name)?;
     let direction = if &*name == "_random_" {
         js_round(cx.data_mut().random.next() * 360.0) - 180.0
@@ -164,7 +162,13 @@ fn backdrop(cx: &mut Cx, value: i64, wait: i32) -> Result<i32> {
 }
 
 fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
-    let Some(id) = cx.data().target_at(ptr) else { return Ok(0) };
+    let Some(id) = host::target_at(cx, ptr) else { return Ok(0) };
+    // A block with a name of its own means the same sound each time.
+    let own = host::own_text(cx, value);
+    let sprite = cx.data().targets.get(id).unwrap().sprite as usize;
+    if let Some(&known) = own.and_then(|text| cx.data().sprites[sprite].sound_names.get(&text)) {
+        return play(cx, id, known, wait);
+    }
     let (name, number) = match Value::from_bits(value as u64) {
         // A sound's number is read from the text of the number: "2e-7" is 2.
         Value::Number(n) if n != 0.0 && n.abs() < 1e-6 => (Some(text(cx, value)?), None),
@@ -173,7 +177,16 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
         Value::Str(_) => (Some(text(cx, value)?), None),
     };
     let h = cx.data_mut();
-    let Some(index) = sound_index(h, id, name.as_deref(), number) else { return Ok(0) };
+    let index = sound_index(h, id, name.as_deref(), number);
+    if let Some(text) = own {
+        h.sprites[sprite].sound_names.insert(text, index);
+    }
+    play(cx, id, index, wait)
+}
+
+fn play(cx: &mut Cx, id: TargetId, index: Option<usize>, wait: i32) -> Result<i32> {
+    let Some(index) = index else { return Ok(0) };
+    let h = cx.data_mut();
     let target = h.targets.get(id).unwrap();
     let sound = &h.sprites[target.sprite as usize].sounds[index];
     if !sound.there {
@@ -181,23 +194,25 @@ fn sound(cx: &mut Cx, ptr: i32, value: i64, wait: i32) -> Result<i32> {
     }
     let now = h.clock.now();
     let player = h.audio.play(id, (target.sprite, index as u32), sound.seconds, target.pitch, wait != 0, now);
+    host::know(cx, id);
     Ok(if wait != 0 { host::new_handle(cx, Handle::Promise(Promise::Sound(player))) } else { 0 })
 }
 
 fn sound_effect(cx: &mut Cx, ptr: i32, which: i32, value: f64, change: i32) -> i32 {
     let limit = if cx.data_mut().has_misc_limits() { 360.0 } else { 1000.0 };
+    let Some(id) = host::target_at(cx, ptr) else { return 0 };
     let h = cx.data_mut();
-    let Some(id) = h.target_at(ptr) else { return 0 };
     let Some(target) = h.targets.get_mut(id) else { return 0 };
     let (effect, limit) = if which == 0 { (&mut target.pitch, limit) } else { (&mut target.pan, 100.0) };
     *effect = clamp(value + if change != 0 { *effect } else { 0.0 }, -limit, limit);
     let pitch = target.pitch;
     h.audio.set_pitch(id, pitch, h.clock.now());
+    host::effects_changed(cx, id);
     host::next_frame(cx)
 }
 
 fn volume(cx: &mut Cx, ptr: i32, value: f64, change: i32) -> i32 {
-    let Some(id) = cx.data().target_at(ptr) else { return 0 };
+    let Some(id) = host::target_at(cx, ptr) else { return 0 };
     let before = if change != 0 { host::f64_of(cx, id, at::VOLUME) } else { 0.0 };
     mem_mut(cx).set_f64(ptr as u32 + at::VOLUME, clamp(before + value, 0.0, 100.0));
     host::next_frame(cx)
@@ -238,7 +253,7 @@ fn key(cx: &mut Cx, value: i64) -> Result<i32> {
 
 fn say(cx: &mut Cx, ptr: i32, value: i64, think: i32) -> Result<()> {
     let text = said(cx, value)?;
-    if let Some(target) = cx.data().target_at(ptr) {
+    if let Some(target) = host::target_at(cx, ptr) {
         host::say(cx, target, &text, think != 0);
     }
     Ok(())
@@ -314,26 +329,27 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("broadcast", |cx, _t: i32, message: i64, wait: i32| -> i32 { broadcast(&mut cx, message, wait) });
     h!("clone", |cx, t: i32, name: i64| -> () { clone(&mut cx, t, name) });
     h!("clone_myself", |cx, t: i32| -> () {
-        let this = cx.data().target_at(t);
+        let this = host::target_at(&cx, t);
         this.map_or(Ok(()), |this| host::make_clone(&mut cx, this))
     });
     h!("clone_at", |cx, index: i32| -> () { clone_at(&mut cx, index) });
     h!("delete_clone", |cx, t: i32| -> i32 { delete_clone(&mut cx, t) });
     h!("stop_others", |cx, t: i32| -> () {
-        let (target, active) = (cx.data().target_at(t), scheduler::active(&cx));
+        let (target, active) = (host::target_at(&cx, t), scheduler::active(&cx));
         target.map_or(Ok(()), |t| host::stop_scripts_of(&mut cx, t, active))
     });
     h!("stop_all", |cx| -> () { host::stop_all(&mut cx) });
     h!("key", |cx, value: i64| -> i32 { key(&mut cx, value) });
     h!("ask", |cx, t: i32, question: i64| -> i32 {
-        let Some(target) = cx.data().target_at(t) else { return Ok(0) };
+        let Some(target) = host::target_at(&cx, t) else { return Ok(0) };
         let question = text(&mut cx, question)?;
         Ok(host::ask(&mut cx, target, question))
     });
     h!("touching", |cx, t: i32, object: i64| -> i32 {
-        let Some(target) = cx.data().target_at(t) else { return Ok(0) };
-        let object = host::name(&mut cx, object)?;
-        Ok(host::touching(&mut cx, target, &object) as i32)
+        let Some(target) = host::target_at(&cx, t) else { return Ok(0) };
+        let touches = host::touching(&mut cx, target, object)?;
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(touches as i32)
     });
     h!("touching_color", |cx, t: i32| -> i32 { Ok(host::touching_color(&mut cx, t)? as i32) });
     h!("distance", |cx, t: i32, name: i64| -> f64 { distance(&mut cx, t, name) });
@@ -347,19 +363,21 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     });
     h!("sound_effect", |cx, t: i32, which: i32, value: f64, change: i32| -> i32 { Ok(sound_effect(&mut cx, t, which, value, change)) });
     h!("sound_effects_clear", |cx, t: i32| -> () {
+        let id = host::target_at(&cx, t);
         let h = cx.data_mut();
-        if let Some(id) = h.target_at(t)
+        if let Some(id) = id
             && let Some(target) = h.targets.get_mut(id)
         {
             (target.pitch, target.pan) = (0.0, 0.0);
             h.audio.set_pitch(id, 0.0, h.clock.now());
+            host::effects_changed(&mut cx, id);
         }
         Ok(())
     });
     h!("volume", |cx, t: i32, value: f64, change: i32| -> i32 { Ok(volume(&mut cx, t, value, change)) });
     h!("of", |cx, object: i64, property: i64, _t: i32| -> i64 { of(&mut cx, object, property) });
     h!("layer", |cx, t: i32, mode: i32, amount: f64| -> () {
-        if let Some(target) = cx.data().target_at(t) {
+        if let Some(target) = host::target_at(&cx, t) {
             host::layer(&mut cx, target, mode, amount);
         }
         Ok(())
@@ -396,7 +414,9 @@ pub fn define(linker: &mut Linker<Host>) -> Result<()> {
     h!("ext_do", |cx, t: i32, kind: i32, a: i64, b: i64| -> i32 { extensions::run(&mut cx, t, kind, a, b) });
     linker.func_wrap("rt", "rt_bounce", |mut caller: Caller<'_, Host>, t: i32| -> Result<()> {
         let mut cx = caller.as_context_mut();
-        cx.data().target_at(t).map_or(Ok(()), |t| host::bounce(&mut cx, t))
+        host::target_at(&cx, t).map_or(Ok(()), |t| host::bounce(&mut cx, t))?;
+        crate::ahead::forget_if_changed(&mut cx);
+        Ok(())
     })?;
     Ok(())
 }

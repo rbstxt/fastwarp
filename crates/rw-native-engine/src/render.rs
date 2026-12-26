@@ -55,14 +55,26 @@ pub trait Renderer: Send {
     fn touching_point(&mut self, mem: &[u8], target: u32, x: f64, y: f64) -> bool;
     fn touching_targets(&mut self, mem: &[u8], target: u32, others: &[u32]) -> bool;
     fn touching_color(&mut self, mem: &[u8], query: &ColorQuery<'_>) -> bool;
+    /// After `touching_color`: the number of the scene behind the sprite that asked, if that is as it was at the question before and
+    /// the sprite is a small one. Then `ahead` can tell what it would see elsewhere.
+    fn settled(&self) -> Option<u32> { None }
+    /// The colors under the sprite that asks at each of these places, as exactly as a question tells them apart: those of a place end in
+    /// `seen` where `ends` says. Stops at a place that it cannot tell anything about.
+    fn ahead(&mut self, _mem: &[u8], _query: &ColorQuery<'_>, _places: &[(f64, f64)], _seen: &mut Vec<u32>, _ends: &mut Vec<usize>) {}
+    /// Goes up when a costume gets another picture, though nothing about the sprites has changed.
+    fn changes(&self) -> u32 { 0 }
     /// Index into `targets` of the topmost one at this point, or -1.
     fn pick(&mut self, mem: &[u8], x: f64, y: f64, targets: &[u32]) -> i32;
     /// Takes the pen commands out of the buffer at `cmd`; the host resets the buffer afterwards.
     fn flush_pen(&mut self, mem: &[u8], cmd: u32);
     fn draw_frame(&mut self, mem: &[u8], cmd: u32, targets: &[u32]);
+    /// Lets the work beside the scripts go on, until it is done or this moment has come.
+    fn rest(&mut self, _until: std::time::Instant) {}
     fn set_bubble(&mut self, _target: u32, _text: Option<&str>, _think: bool) {}
     /// The project has no block that looks at colors: nobody but the screen will want the pen layer.
     fn colors_are_never_asked(&mut self) {}
+    /// The project has a block that asks whether something touches something.
+    fn touching_is_asked(&mut self) {}
     /// False when nothing but the targets and the pen can have changed the picture.
     fn stale(&self) -> bool { false }
 }

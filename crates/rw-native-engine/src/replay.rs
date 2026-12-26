@@ -2,6 +2,9 @@
 //! what its sprites held at some of the frames: the protocol of scratch-bench's `projects/REPLAY.md`, by which
 //! runtimes are compared on real projects. `engine/tools/conform/replay-page.js` does the same in a browser.
 //!
+//! Threads that paint or decode beside the scripts get the rest of each frame's time, as they would in a play at its real
+//! speed, and that counts as drawing. Scripts that need more, or that ask before it is done, wait for them as always.
+//!
 //! In a replay time stands still while a frame runs, a frame makes as many passes over the scripts as were recorded,
 //! random numbers are the same each time and sounds are off. TurboWarp is what the state is compared with, so lists have
 //! no limit, as there.
@@ -82,6 +85,8 @@ struct Progress {
     frames: usize,
     drifted: usize,
     script_ms: f64,
+    /// What the frames had left of their time and work beside the scripts took: painting pen lines, decoding pictures.
+    draw_ms: f64,
     /// Real time without what looking at the state took.
     frame_ms: f64,
     marks: Vec<String>,
@@ -89,7 +94,7 @@ struct Progress {
 
 impl Progress {
     fn line(&self, id: &str, recorded: usize, state: &str) -> String {
-        format!("{id} | {:.1} | 0 | {:.1} | {}/{recorded} | {} | {state} | {}", self.script_ms, self.frame_ms, self.frames, self.drifted, self.marks.join(","))
+        format!("{id} | {:.1} | {:.1} | {:.1} | {}/{recorded} | {} | {state} | {}", self.script_ms, self.draw_ms, self.frame_ms, self.frames, self.drifted, self.marks.join(","))
     }
 }
 
@@ -143,10 +148,14 @@ pub fn replay(engine: &wasmtime::Engine, modules: crate::engine::Modules, path: 
         player.hold(&mut p.cx(), frame);
         p.step()?;
         let script_ms = begun.elapsed().as_secs_f64() * 1000.0;
+        // The next frame would only begin when this one's time is over. Other threads have that long for what they do.
+        p.store.data_mut().renderer.rest(begun + Duration::from_secs_f64(interval / 1000.0));
+        let draw_ms = begun.elapsed().as_secs_f64() * 1000.0 - script_ms;
         let made = p.store.data().passes.map_or(0, |passes| passes.1);
         frame += 1;
         let mut progress = progress.lock().unwrap();
         progress.script_ms += script_ms;
+        progress.draw_ms += draw_ms;
         progress.frames = frame;
         progress.drifted += (made != recording.passes[frame - 1]) as usize;
         progress.frame_ms = (started.elapsed() - looking).as_secs_f64() * 1000.0;
@@ -217,7 +226,7 @@ impl Player {
                     self.grab(cx, x, y);
                 }
             } else if let Some((id, from, sprite)) = self.drag
-                && let Some(ptr) = cx.data().targets.get(id).filter(|t| !t.disposed).map(|t| t.ptr)
+                && let Some(ptr) = cx.data().targets.get(id).map(|t| t.ptr)
             {
                 let goto = cx.data().wasm().goto_forced.clone();
                 goto.call(cx.as_context_mut(), (ptr as i32, x - from.0 + sprite.0, y - from.1 + sprite.1))?;
@@ -274,10 +283,12 @@ fn slide(p: &mut NativeProject, target: Option<&str>, id: &str, value: &Json) ->
 /// Every sprite as text, by the rules of the protocol ("State").
 fn state(p: &mut NativeProject) -> Result<String> {
     let (m, h) = (p.mem(), p.store.data());
-    let place = |id: TargetId| h.layers.iter().filter(|t| h.targets.get(**t).is_some_and(|t| !t.is_stage)).position(|t| *t == id).unwrap_or(0);
+    // How many sprites and clones besides the stage are behind one.
+    let layers: Vec<u32> = host::from_front(p.mem(), h).filter(|body| h.targets.get(h.stage).is_none_or(|stage| stage.body != *body)).collect();
+    let place = |body: u32| layers.iter().rev().position(|other| *other == body).unwrap_or(0);
     let (mut stage, mut sprites) = (Vec::new(), Vec::new());
-    for id in h.in_order() {
-        let Some(target) = h.targets.get(*id).filter(|t| !t.disposed) else { continue };
+    for id in host::in_order(p.mem(), h) {
+        let Some(target) = h.targets.get(id) else { continue };
         let (sprite, ptr) = (&h.sprites[target.sprite as usize], target.ptr);
         let mut fields = vec![if target.is_stage { "stage" } else if target.is_original { "sprite" } else { "clone" }.to_owned()];
         if target.is_stage {
@@ -288,7 +299,7 @@ fn state(p: &mut NativeProject) -> Result<String> {
             fields.push((m.i32(ptr + at::VISIBLE) != 0).to_string());
             fields.push(["all around", "left-right", "don't rotate"].get(m.i32(ptr + at::ROTATION_STYLE) as usize).unwrap_or(&"all around").to_string());
             fields.push((m.i32(ptr + at::DRAGGABLE) & 1 != 0).to_string());
-            fields.push(place(*id).to_string());
+            fields.push(place(target.body).to_string());
         }
         fields.push(m.i32(ptr + at::COSTUME).to_string());
         fields.extend((0..7).map(|i| number(m.f64(ptr + EFFECTS + i * 8))));

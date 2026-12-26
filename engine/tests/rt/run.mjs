@@ -522,10 +522,32 @@ section('numbers as texts and back', () => {
   let grown = rt.str('#'.repeat(60)), want = '#'.repeat(60);
   for (let i = 0; i < 3000; i++) { const x = i % 3 ? i / 8 : 1 / (i + 1); grown = rt.e[i % 2 ? 'rt_join_own' : 'rt_join'](grown, f64bits(x)); want += x; if (i % 100 === 0) check(rt.readstr(grown) === want, 'numbers behind a growing text', String(i)); }
   check(rt.readstr(grown) === want && text(0.25, 'rt_string') === '0.25', 'numbers behind a growing text', 'end');
+  // Four numbers of one line of the table keep their texts next to each other; a fifth takes a place from one.
+  // The first line holds a number from the start.
+  const near = new RT();
+  const line = x => Number((BigInt.asUintN(64, f64bits(x) * 0x9e3779b97f4a7c15n) >> 53n) & 2047n), lines = new Map();
+  for (let i = 1; i < 9000; i++) { const l = line(i / 4); if (!lines.has(l)) lines.set(l, []); lines.get(l).push(i / 4); }
+  for (const [l, xs] of lines) {
+    const some = xs.slice(0, l ? 4 : 3), first = some.map(x => near.e.rt_string(f64bits(x)));
+    for (let round = 0; round < 2; round++) check(some.every((x, i) => near.e.rt_string(f64bits(x)) === first[i]), 'texts of four numbers stay', String(xs));
+    for (const x of [...xs, ...xs]) check(near.readstr(near.e.rt_string(f64bits(x))) === String(x), 'texts of many numbers', String(x));
+  }
 });
 
 section('text operators', () => {
   const rt = sharedRT;
+  // Medium-length keys use the same small-join cache as shorter ones. Inputs of 33
+  // units or a one-character append must miss that cache.
+  {
+    const a = rt.enc('engine.camera'), b = rt.enc('.start');
+    const one = BigInt.asUintN(64, rt.e.rt_join(a, b)), two = BigInt.asUintN(64, rt.e.rt_join(a, b));
+    check(one === two && rt.readstr(one) === 'engine.camera.start', 'medium join cache hit', rt.readstr(one));
+    const longA = rt.enc('engine.camera.with.a.longer.prefix'), longB = rt.enc('.start');
+    const long1 = BigInt.asUintN(64, rt.e.rt_join(longA, longB)), long2 = BigInt.asUintN(64, rt.e.rt_join(longA, longB));
+    check(long1 !== long2 && rt.readstr(long1) === 'engine.camera.with.a.longer.prefix.start', 'overlong join misses cache', rt.readstr(long1));
+    const app1 = BigInt.asUintN(64, rt.e.rt_join(a, rt.enc('x'))), app2 = BigInt.asUintN(64, rt.e.rt_join(a, rt.enc('x')));
+    check(app1 !== app2 && rt.readstr(app1) === 'engine.camerax', 'one-character append misses small join cache', rt.readstr(app1));
+  }
   for (let i = 0; i < 2000; i++) {
     const v = [randValue(), randValue(), randValue(), randValue(), randValue()];
     const got = rt.readstr(rt.e.rt_join5(...v.map(x => rt.enc(x))));
@@ -1359,6 +1381,21 @@ section('allocator and GC', () => {
     const same = rt.e.rt_join_own(rt.enc(''), grown2);
     rt.e.rt_join_own(rt.e.rt_join_own(same, rt.enc('')), rt.enc('more'));
     check(rt.readstr(grown2) === before, 'an input is not taken over', '');
+    // A row made again is the one from before, unless that one has grown since or a different one is asked for.
+    const [dash, dashes] = [rt.enc('-'), n => rt.e.rt_join_run(rt.enc(''), dash, BigInt(n))];
+    for (const start of ['>', '', 5, -0.5]) for (const piece of ['-', 'ab', 7]) {
+      const [from, more] = [rt.enc(start), rt.enc(piece)], row = n => rt.e.rt_join_run(from, more, BigInt(n)), want = n => start + String(piece).repeat(n);
+      check([0, -1].every(n => BigInt.asUintN(64, row(n)) === BigInt.asUintN(64, from)), 'text joined not at all', start);
+      for (const n of [3, 3, 100, 3, 100, 100, 1]) check(rt.readstr(row(n)) === want(n), 'text joined n times', `${start} ${piece} ${n}`);
+      let grown = row(100);
+      for (let i = 0; i < 3; i++) {
+        grown = rt.e.rt_join_own(grown, rt.enc('x'));
+        const again = row(100);
+        check(rt.readstr(again) === want(100), 'a row made again after the first one has grown', i);
+        check(rt.readstr(grown) === want(100) + 'x'.repeat(i + 1), 'the row that has grown', i);
+      }
+    }
+    check(rt.readstr(dashes(4)) === '----', 'a row of dashes');
     clear();
   }
   // Text growing at its front, at both ends, and from older versions, against plain JS strings.

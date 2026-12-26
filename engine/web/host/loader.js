@@ -33,6 +33,10 @@ function readBytes (memory, ptr, len) {
     return new Uint8Array(memory.buffer).slice(ptr, ptr + len);
 }
 
+function viewBytes (memory, ptr, len) {
+    return new Uint8Array(memory.buffer, ptr, len);
+}
+
 function bwcMemory (bwc) {
     if (!bwc.memory) throw new Error('bwc.wasm does not export memory');
     return bwc.memory;
@@ -46,7 +50,8 @@ function decodeBwcResult (bwc, res) {
     const [wasmPtr, wasmLen, imagePtr, imageLen, infoPtr, infoLen, errorPtr, errorLen] = words;
     return {
         wasm: readBytes(memory, wasmPtr, wasmLen),
-        image: readBytes(memory, imagePtr, imageLen),
+        // Not a copy: compileProject moves it on at once and lets go of it, or it would keep the whole memory of the compiler.
+        image: viewBytes(memory, imagePtr, imageLen),
         info: utf8decode.decode(readBytes(memory, infoPtr, infoLen)),
         error: utf8decode.decode(readBytes(memory, errorPtr, errorLen))
     };
@@ -80,7 +85,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     if (rt.rt_init) rt.rt_init();
     // The state behind "item random of list" (C_RNG in rt.blood); it must not be zero.
     const random = (env && env.random) || Math.random;
-    new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >> 2);
+    new Uint32Array(rt.memory.buffer).set([(random() * 0x100000000) | 1, random() * 0x100000000], (1024 + 40) >>> 2);
     t0 = now();
     const bm = bwcMemory(bwc);
     const inputPtr = bwc.bwc_alloc(projectBytes.length) >>> 0;
@@ -117,6 +122,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     });
 
     runtime.image = {from: base, to: base + output.image.length};
+    output.image = null;
 
     t0 = now();
     const rtImport = {};

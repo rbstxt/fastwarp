@@ -1,7 +1,7 @@
 import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import {Input} from '../../web/host/input.js';
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles, coverPixels, moveBox, boxPath} from '../../web/render/cover.js';
+import {clearHoles, coverPixels, moveBox} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
@@ -508,20 +508,19 @@ console.log('ok - holes in costumes');
         const place = v => Math.max(0, Math.min(1, (v + 1) / 2));
         return [place(x0 - slack), place(y0 - slack), place(x1 + slack), place(y1 + slack)];
     };
-    for (const box of [[], [0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7]]) {
-        if (!box.length) {
-            for (const fisheye of [0.5, 1, 2]) for (const whirled of [false, true]) assert.deepEqual(moveBox(box, fisheye, whirled), []);
-            continue;
-        }
-        const path = boxPath(box);
-        for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2]) {
-            for (const whirled of [false, true]) {
-                const want = referenceMoveBox(box, fisheye, whirled);
-                const got = moveBox(box, fisheye, whirled), cached = moveBox(box, fisheye, whirled, path);
-                for (let i = 0; i < 4; i++) {
-                    assert.ok(Math.abs(got[i] - want[i]) < 1e-12, `moveBox ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
-                    assert.equal(cached[i], got[i], `moveBox cached ${box} fisheye ${fisheye} whirled ${whirled}[${i}]`);
-                }
+    // Where a place of the costume shows
+    const moved = (x, y, fisheye) => {
+        const length = Math.hypot(x, y), k = length > 0 && length < 1 ? Math.pow(length, (1 / fisheye) - 1) : 1;
+        return [((x * k) + 1) / 2, ((y * k) + 1) / 2];
+    };
+    for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2, 8]) for (const whirled of [false, true]) {
+        assert.deepEqual(moveBox([], fisheye, whirled), []);
+        for (const box of [[0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7], [0.6, 0.55, 0.9, 0.7], [0, 0.1, 0.2, 0.3]]) {
+            const got = moveBox(box, fisheye, whirled), loose = referenceMoveBox(box, fisheye, whirled), what = `moveBox ${box} fisheye ${fisheye} whirled ${whirled}`;
+            assert.ok(got[0] > loose[0] - 1e-9 && got[1] > loose[1] - 1e-9 && got[2] < loose[2] + 1e-9 && got[3] < loose[3] + 1e-9, `${what} is wider than walking along its edge`);
+            for (let i = 0; i <= 40; i++) for (let j = 0; j <= 40; j++) {
+                const at = moved((box[0] + ((box[2] - box[0]) * i / 40)) * 2 - 1, (box[1] + ((box[3] - box[1]) * j / 40)) * 2 - 1, fisheye);
+                for (let k = 0; k < 2; k++) assert.ok(Math.max(0, at[k]) >= got[k] - 1e-9 && Math.min(1, at[k]) <= got[k + 2] + 1e-9, `${what} leaves out ${at}`);
             }
         }
     }
@@ -683,7 +682,7 @@ console.log('ok - holes in costumes');
 
 // Small compiled projects exercising the fixed compiler/runtime behaviours.
 const compiledWasm = name => readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url));
-async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text} = {}) {
+async function compileBuilt (builder, {renderer = null, audio = null, edit = null, clock = null, env = {}, spell = text => text, rtImportsExtra = {}} = {}) {
     const json = builder.json();
     if (edit) edit(json);
     let t = 1000000;
@@ -693,7 +692,8 @@ async function compileBuilt (builder, {renderer = null, audio = null, edit = nul
         bwcBytes: compiledWasm('bwc'),
         renderer,
         audio,
-        env: {now: clock || (() => ++t), random: () => 0.5, ...env}
+        env: {now: clock || (() => ++t), random: () => 0.5, ...env},
+        rtImportsExtra
     })).runtime;
 }
 function readBuiltVar (runtime, name) {
@@ -1056,6 +1056,76 @@ await (async () => {
         }
     }
 
+    // Such a loop keeps its variables to itself while it goes round. Whoever comes in between finds them as they are, and what he
+    // leaves counts; and it goes on in the loop, and with the variables, that it was left in.
+    {
+        const add = (b, x, y) => b.expr('operator_add', {NUM1: x, NUM2: y});
+        const times = (b, x, y) => b.expr('operator_multiply', {NUM1: x, NUM2: y});
+        const until = (b, condition, ...body) => b.stmt('control_repeat_until', {CONDITION: condition, SUBSTACK: b.chain(body)});
+        const is = (b, x, y) => b.expr('operator_equals', {OPERAND1: x, OPERAND2: y});
+        const start = async (names, make) => {
+            const b = new ProjectBuilder('warp_goes_on');
+            for (const v of [...names, 'go', 'done']) b.variable(v, 0);
+            const v = name => b.variableExpr(name);
+            b.flag([b.callProc(b.procedure('all', [], [...make(b, v), b.setVar('done', 1)], {warp: true, y: 300}), [])]);
+            let t = 1000000;
+            const runtime = await compileBuilt(b, {clock: () => ++t});
+            runtime.greenFlag();
+            const step = () => { stepBuilt(runtime); return Object.fromEntries([...names, 'done'].map(name => [name, readBuiltVar(runtime, name)])); };
+            const set = (name, value) => {
+                runtime.values.refresh();
+                runtime.values.writeF64(builtTarget(runtime).variableAddress(builtTarget(runtime).info.variables.find(x => x.name === name)), value);
+            };
+            return {runtime, step, set};
+        };
+
+        const other = await start(['n', 'rounds', 'seen', 'seenItem', 'seenRounds'], (b, v) => {
+            b.list('l', [0]);
+            b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([
+                b.setVar('seen', v('n')), b.setVar('seenItem', b.itemExpr('l', 1)), b.setVar('seenRounds', v('rounds')), b.setVar('n', 5), b.replaceList('l', 1, 7)])})]);
+            return [until(b, is(b, v('go'), 1), b.changeVar('n', 1), b.changeVar('rounds', 1), b.replaceList('l', 1, add(b, b.itemExpr('l', 1), 2)))];
+        });
+        for (let k = 0, last = {n: 0, rounds: 0}, item = 0; k < 3; k++) {
+            const now = other.step(), rounds = now.rounds - last.rounds;
+            assert.ok(rounds > 1000);
+            assert.deepEqual([now.seen, now.seenItem, now.seenRounds], [last.n, item, last.rounds], 'another script sees what the loop has done');
+            assert.equal(now.n, 5 + rounds, 'the loop goes on with what another script has written');
+            [last, item] = [now, 7 + rounds * 2];
+        }
+
+        const calls = await start(['n', 'm', 'a', 'bad', 'rounds'], (b, v) => {
+            const bump = b.procedure('bump', [['by', 's']], [b.changeVar('n', b.argExpr('by')), b.setVar('m', times(b, v('n'), 2))], {warp: true, y: 600});
+            const not = (x, y) => b.stmt('control_if', {CONDITION: b.expr('operator_not', {OPERAND: is(b, x, y)}), SUBSTACK: b.changeVar('bad', 1)});
+            return [until(b, is(b, v('go'), 1), b.setVar('a', v('n')), b.callProc(bump, [3]), not(v('n'), add(b, v('a'), 3)), b.changeVar('n', 1),
+                not(v('m'), add(b, times(b, v('a'), 2), 6)), b.changeVar('rounds', 1))];
+        });
+        for (let k = 0, last = 0; k < 3; k++) {
+            const now = calls.step();
+            assert.ok(now.rounds > last + 1000);
+            assert.deepEqual([now.bad, now.n, now.m], [0, now.rounds * 4, now.rounds * 8 - 2], 'a block that the loop calls writes its variable');
+            last = now.rounds;
+        }
+
+        // Neither of these can end by its own work.
+        const nested = await start(['inner', 'outer', 'after', 'open'], (b, v) => [
+            until(b, is(b, v('go'), 1), b.changeVar('outer', 1), until(b, is(b, v('open'), 1), b.changeVar('inner', 1)), b.changeVar('after', 1))]);
+        const first = nested.step(), second = nested.step();
+        assert.ok(first.inner > 1000 && second.inner > first.inner + 1000);
+        assert.deepEqual([second.outer, second.after], [1, 0], 'goes on in the inner loop');
+        nested.set('open', 1);
+        const third = nested.step();
+        assert.ok(third.outer > 1000);
+        assert.deepEqual([third.inner, third.after], [second.inner, third.outer], 'then in the outer one');
+        nested.set('open', 0);
+        const fourth = nested.step();
+        assert.ok(fourth.inner > third.inner + 1000);
+        assert.deepEqual([fourth.outer, fourth.after, fourth.done], [third.outer + 1, third.after, 0], 'and in the inner one again');
+        nested.set('open', 1);
+        nested.set('go', 1);
+        const end = nested.step();
+        assert.deepEqual([end.outer, end.after, end.inner, end.done], [fourth.outer, fourth.outer, fourth.inner, 1], 'and comes to its end');
+    }
+
     // So is one that waits for the time of day. The 500 ms are those of the whole turn, not of each block.
     for (const [name, holds, turns] of [['one of 700 ms', [700], 1], ['two of 300 ms', [300, 300], 1], ['one of 300 ms', [300], 0]]) {
         const b = new ProjectBuilder('warp_clock');
@@ -1073,6 +1143,28 @@ await (async () => {
         runtime.greenFlag();
         stepBuilt(runtime, 3);
         assert.equal(readBuiltVar(runtime, 'saw'), turns, `a warp block that waits by the clock, ${name}`);
+    }
+
+    // The 500 ms of a warp block start again every time its thread runs, also when the last
+    // warp block finished before the guard. The parked second script keeps the one-thread budget
+    // away without running between the warp thread's turns and clearing the clock state itself.
+    {
+        const b = new ProjectBuilder('warp_reset_between_turns');
+        for (const v of ['n', 'done', 'other', 'from']) b.variable(v, 0);
+        const days = () => b.expr('sensing_dayssince2000');
+        const passed = () => b.expr('operator_multiply', {NUM1: b.expr('operator_subtract', {NUM1: days(), NUM2: b.variableExpr('from')}), NUM2: 86400000});
+        const hold = b.procedure('hold', [], [
+            b.setVar('from', days()),
+            b.stmt('control_repeat_until', {CONDITION: b.expr('operator_gt', {OPERAND1: passed(), OPERAND2: 20}), SUBSTACK: b.changeVar('n', 1)})
+        ], {warp: true});
+        b.flag([b.stmt('control_forever', {SUBSTACK: b.chain([b.callProc(hold, []), b.changeVar('done', 1)])})]);
+        b.flag([b.stmt('control_wait_until', {CONDITION: b.expr('operator_gt', {OPERAND1: b.variableExpr('other'), OPERAND2: 0})})]);
+        let t = 1000000;
+        const runtime = await compileBuilt(b, {clock: () => ++t});
+        runtime.scheduler.passLimit = 30;
+        runtime.greenFlag();
+        stepBuilt(runtime);
+        assert.equal(readBuiltVar(runtime, 'done'), 30);
     }
 
     // Deleting at "random" moves the items, unlike "last": what is added next goes behind what is left.
@@ -1708,6 +1800,22 @@ await (async () => {
         assert.deepEqual(lengths, [6, 6]);
     }
 
+    // A script that starts itself over without yielding leaves its replacement in the table.
+    {
+        const {lengths, log} = await play((b, log) => [['flag', send(b, 'm')], ['m', b.changeVar('a', 1),
+            b.stmt('control_if', {CONDITION: less(b, 'a', 3), SUBSTACK: send(b, 'm')}), log(b.variableExpr('a'))]], 4);
+        assert.deepEqual(log, [1, 2, 3]);
+        assert.deepEqual(lengths, [1, 2, 3, 3]);
+    }
+
+    // The last script of a pass ends after what it did ended another one's wait, which goes on in the same frame.
+    {
+        const until = b => b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('a'), OPERAND2: S(1)})});
+        const {lengths} = await play((b, log) => [['flag', until(b), log('x')], ['m', b.setVar('a', 1)]], 4,
+            {act: {2: runtime => runtime.startHats('broadcast', 'm')}});
+        assert.deepEqual(lengths, [0, 0, 1, 1]);
+    }
+
     // Whoever waits for a script goes on in the frame in which that script's promise is kept.
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', volume(b)]], 3)).lengths, [0, 1, 1]);
     assert.deepEqual((await play((b, log) => [['flag', send(b, 'm', true), log('x')], ['m', ask(b)]], 4, {act: {2: runtime => runtime.submitAnswer('')}})).lengths, [0, 0, 1, 1]);
@@ -1785,4 +1893,343 @@ await (async () => {
     for (const deltaY of [-3, 0, 1]) input.wheel(deltaY);
     assert.deepEqual(started, [['key', 'up arrow'], ['key', 'down arrow']]);
     console.log('ok - the wheel');
+
+    // Wasm broadcast and pass fast paths: the ordinary one-receiver broadcast stays in the project module,
+    // while several receivers and counted replay passes must still cross to rt.
+    {
+        const make = name => {
+            const b = new ProjectBuilder(name);
+            b.variable('hits', 0);
+            const go = b.broadcast('go');
+            const send = b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go});
+            b.flag([b.stmt('control_repeat', {TIMES: 20, SUBSTACK: send})]);
+            attachBody(b, topHat(b, 'event_whenbroadcastreceived', {fields: {BROADCAST_OPTION: [go[1], go[2]]}}), [b.changeVar('hits', 1)]);
+            return b;
+        };
+        let runtime, sendCalls = 0, passCalls = 0, injectBudget = false, injected = false, sendsAtInject = -1;
+        const rtImportsExtra = {
+            rt_send: (...args) => (sendCalls++, runtime.rt.rt_send(...args)),
+            rt_pass: (...args) => (passCalls++, runtime.rt.rt_pass(...args)),
+            rt_tick: (...args) => {
+                const r = runtime.rt.rt_tick(...args);
+                if (injectBudget && !injected) {
+                    const {i32, io} = runtime.scheduler;
+                    i32[io + 104] = i32[io + 105] = 3;
+                    injected = true;
+                    sendsAtInject = sendCalls;
+                }
+                return r;
+            }
+        };
+        let clockCalls = 0;
+        const clock = () => 1000000 + Math.floor(clockCalls++ / 200) * 30;
+        runtime = await compileBuilt(make('wasm_send_pass_hit'), {clock, rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.i32[runtime.scheduler.s + 15] = 256;
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'hits'), 20);
+        const passes = runtime.scheduler.i32[runtime.scheduler.s + 14];
+        assert.ok(passes > 20, `passes ${passes}`);
+        assert.ok(passCalls <= 2, `rt_pass calls ${passCalls} in ${passes} passes`);
+        assert.ok(sendCalls <= 2, `rt_send calls ${sendCalls}`);
+
+        const b = new ProjectBuilder('wasm_send_pass_miss');
+        b.variable('hits', 0);
+        const go = b.broadcast('go');
+        b.flag([b.stmt('event_broadcastandwait', {BROADCAST_INPUT: go})]);
+        for (const y of [40, 120]) attachBody(b, topHat(b, 'event_whenbroadcastreceived', {
+            fields: {BROADCAST_OPTION: [go[1], go[2]]}, y
+        }), [b.changeVar('hits', 1)]);
+        runtime = await compileBuilt(b, {rtImportsExtra});
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        assert.equal(readBuiltVar(runtime, 'hits'), 2);
+        assert.ok(sendCalls >= 1, 'two receivers miss the one-receiver fast path');
+
+        runtime = await compileBuilt(make('wasm_send_pass_budget'), {clock, rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.i32[runtime.scheduler.s + 15] = 256;
+        injectBudget = true;
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'hits'), 20);
+        assert.ok(injected, 'budget injection did not run');
+        assert.equal(sendCalls, sendsAtInject, 'a broadcast with loop budget still uses the send fast path');
+
+        runtime = await compileBuilt(make('wasm_send_pass_counted'), {rtImportsExtra});
+        runtime.greenFlag();
+        runtime.scheduler.passLimit = 8;
+        const before = passCalls;
+        stepBuilt(runtime, 1);
+        assert.equal(runtime.scheduler.i32[runtime.scheduler.s + 14], 8);
+        assert.ok(passCalls > before, 'counted replay passes miss the inline pass fast path');
+
+        const pen = new ProjectBuilder('wasm_pass_pen_miss');
+        pen.flag([pen.stmt('control_forever', {SUBSTACK: pen.stmt('pen_clear')})]);
+        runtime = await compileBuilt(pen, {rtImportsExtra});
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        const beforePen = passCalls;
+        stepBuilt(runtime, 1);
+        assert.equal(passCalls, beforePen + 1, 'a pending pen command misses the inline pass fast path');
+    }
+    console.log('ok - wasm broadcast and pass fast paths');
+
+    // Wasm clone fast path: creation, hat start, deletion, pool reuse, layer order, limits, touching,
+    // stop-others, deletion while waiting, local vars/lists, monitors, and fallback paths.
+    {
+        // 1. Same-frame clone churn stays 100% in wasm with zero JS makeClone/disposeTarget calls.
+        const b = new ProjectBuilder('wasm_clone_churn');
+        b.variable('hits', 0);
+        const menu = name => b.block('control_create_clone_of_menu', {fields: {CLONE_OPTION: [name, null]}, shadow: true});
+        b.flag([
+            b.stmt('control_repeat', {
+                TIMES: 200,
+                SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: menu('tester')})
+            })
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.changeVar('hits', 1),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.variables.v_hits = sprite.variables.v_hits;
+                delete sprite.variables.v_hits;
+                sprite.visible = false;
+            }
+        });
+        let makeCalls = 0, delCalls = 0;
+        const orig = runtime.originalTargets[1];
+        const origMake = orig.makeClone.bind(orig);
+        orig.makeClone = () => (makeCalls++, origMake());
+        const origDel = runtime.disposeTarget.bind(runtime);
+        runtime.disposeTarget = (...a) => (delCalls++, origDel(...a));
+        runtime.greenFlag();
+        stepBuilt(runtime, 12);
+        const hitsVar = runtime.targets[0].variableByName('hits');
+        assert.equal(runtime.targets[0].readVariable(hitsVar), 200, 'all 200 clones ran');
+        assert.equal(runtime.cloneCounter, 0, 'all clones deleted');
+        assert.equal(makeCalls, 0, 'wasm fast path avoided JS makeClone');
+        assert.equal(delCalls, 0, 'wasm fast path avoided JS disposeTarget');
+        const sp = (runtime.scheduler.i32[runtime.scheduler.s + 22] >>> 2) + 12;
+        assert.equal(runtime.scheduler.i32[sp + 10], 1, 'pool reused one body');
+    }
+
+    {
+        // 2. Clones of clones, exact layer order after mid-chain deletion, and touching sees live clones.
+        const b = new ProjectBuilder('wasm_clone_layers_touching');
+        b.variable('gen', 0);
+        b.variable('touched', 0);
+        b.flag([
+            b.setVar('gen', 1),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('sensing_touchingobject', {TOUCHINGOBJECTMENU: S('tester')}),
+                SUBSTACK: b.setVar('touched', 1)
+            })
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('motion_setx', {X: b.variableExpr('gen')}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_lt', {OPERAND1: b.variableExpr('gen'), OPERAND2: 3}),
+                SUBSTACK: b.chain([
+                    b.changeVar('gen', 1),
+                    b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+                ])
+            }),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.expr('motion_xposition'), OPERAND2: 1}),
+                SUBSTACK: b.stmt('control_delete_this_clone')
+            })
+        ]);
+        let seenCandidates = null;
+        const renderer = {
+            touchingTargets (memory, selfPtr, candidates) {
+                seenCandidates = candidates.slice();
+                return candidates.length > 0;
+            }
+        };
+        const runtime = await compileBuilt(b, {
+            renderer,
+            edit: json => { json.targets[1].visible = false; }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 6);
+        // Original (x=0) -> clone1 (x=1, deleted) -> clone2 (x=2) -> clone3 (x=3).
+        // Layer order back-to-front: Stage, clone3 (x=3), clone2 (x=2), original (x=0).
+        assert.deepEqual(runtime.executableTargets.map(t => t.isStage ? 'stage' : t.x), ['stage', 3, 2, 0]);
+        assert.equal(runtime.cloneCounter, 2);
+        assert.equal(builtTarget(runtime).readVariable(builtTarget(runtime).variableByName('touched')), 1);
+        assert.equal(seenCandidates.length, 3, 'touching sees original + 2 surviving clones');
+    }
+
+    {
+        // 3. 300 clone limit holds on wasm fast path, and deleting frees slots for new clones.
+        const b = new ProjectBuilder('wasm_clone_limit');
+        b.variable('ran', 0);
+        b.variable('drop', 0);
+        b.flag([
+            b.stmt('control_repeat', {TIMES: 310, SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})}),
+            b.setVar('drop', 1),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('drop', 0),
+            b.stmt('control_repeat', {TIMES: 5, SUBSTACK: b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.changeVar('ran', 1),
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('drop'), OPERAND2: 1})}),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                for (const id of ['v_ran', 'v_drop']) { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 20);
+        const ranVar = runtime.targets[0].variableByName('ran');
+        assert.equal(runtime.targets[0].readVariable(ranVar), 305, '300 before limit + 5 after clearing');
+        assert.equal(runtime.cloneCounter, 5);
+    }
+
+    {
+        // 4. Local scalar + list copying on wasm fast path, monitor isolation, and frame-end pool flush.
+        const b = new ProjectBuilder('wasm_clone_vars_lists');
+        b.variable('local_v', 'orig');
+        b.list('local_l', [10, 'hi']);
+        b.list('out');
+        b.flag([
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')})
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.addList('out', b.variableExpr('local_v')),
+            b.addList('out', b.expr('data_lengthoflist', {}, {LIST: ['local_l', 'l_local_l']})),
+            b.setVar('local_v', 'mutated'),
+            b.addList('local_l', 'extra'),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.lists.l_out = sprite.lists.l_out;
+                delete sprite.lists.l_out;
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 4);
+        const stage = runtime.targets[0], orig = runtime.originalTargets[1];
+        const out = stage.readListItems(stage.listById('l_out'), 0, 10);
+        assert.deepEqual(out, ['orig', 2, 'orig', 2], 'second clone sees original vars/lists, not first clone mutations');
+        assert.equal(orig.readVariable(orig.variableByName('local_v')), 'orig', 'original scalar untouched for monitors');
+        assert.deepEqual(orig.readListItems(orig.listById('l_local_l'), 0, 10), [10, 'hi'], 'original list untouched');
+        assert.equal(runtime.scheduler.i32[runtime.scheduler.s + 31], 0, 'dirty pool flushed at frame end');
+    }
+
+    {
+        // 5. Two clone hats: deletion while another thread waits, stop other scripts, and delete inside a custom block.
+        const b = new ProjectBuilder('wasm_clone_multi_hat');
+        b.variable('gate', 0);
+        b.variable('mode', 0);
+        b.list('log');
+        const delProc = b.procedure('kill_now', [], [b.stmt('control_delete_this_clone'), b.addList('log', S('bad-after-proc-del'))]);
+        b.flag([
+            b.setVar('mode', 1),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('mode', 2),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('mode', 3),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('gate', 1),
+            b.stmt('control_wait', {DURATION: 0}),
+            // Deleting the original does nothing and keeps running.
+            b.stmt('control_delete_this_clone'),
+            b.addList('log', S('orig-alive'))
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('gate'), OPERAND2: 1})}),
+            b.addList('log', S('leaked-wait'))
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 1}),
+                SUBSTACK: b.chain([b.stmt('control_delete_this_clone'), b.addList('log', S('bad-after-del'))])
+            }),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 2}),
+                SUBSTACK: b.chain([b.stmt('control_stop', {}, {STOP_OPTION: ['other scripts in sprite', null]}), b.addList('log', S('stop-others-ok')), b.stmt('control_delete_this_clone')])
+            }),
+            b.stmt('control_if', {
+                CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('mode'), OPERAND2: 3}),
+                SUBSTACK: b.chain([b.callProc(delProc, []), b.addList('log', S('bad-after-call'))])
+            })
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                for (const id of ['v_gate', 'v_mode']) { stage.variables[id] = sprite.variables[id]; delete sprite.variables[id]; }
+                stage.lists.l_log = sprite.lists.l_log;
+                delete sprite.lists.l_log;
+                sprite.visible = false;
+            }
+        });
+        runtime.greenFlag();
+        stepBuilt(runtime, 8);
+        const stage = runtime.targets[0];
+        assert.deepEqual(stage.readListItems(stage.listById('l_log'), 0, 20), ['stop-others-ok', 'orig-alive']);
+        assert.equal(runtime.cloneCounter, 0);
+    }
+
+    {
+        // 6. Fallback inputs that must miss the wasm fast path: sound effects, extension state,
+        //    and deleting a materialized clone across frames (then returning its body to the wasm pool).
+        const b = new ProjectBuilder('wasm_clone_fallbacks');
+        b.variable('kill', 0);
+        b.flag([
+            b.stmt('sound_seteffectto', {VALUE: 42}, {EFFECT: ['PITCH', null]}),
+            b.stmt('control_create_clone_of', {CLONE_OPTION: S('_myself_')}),
+            b.stmt('control_wait', {DURATION: 0}),
+            b.setVar('kill', 1)
+        ]);
+        attachBody(b, topHat(b, 'control_start_as_clone'), [
+            b.stmt('control_wait_until', {CONDITION: b.expr('operator_equals', {OPERAND1: b.variableExpr('kill'), OPERAND2: 1})}),
+            b.stmt('control_delete_this_clone')
+        ]);
+        const runtime = await compileBuilt(b, {
+            edit: json => {
+                const [stage, sprite] = json.targets;
+                stage.variables.v_kill = sprite.variables.v_kill;
+                delete sprite.variables.v_kill;
+                sprite.visible = false;
+            }
+        });
+        let makeCalls = 0, delCalls = 0;
+        const orig = runtime.originalTargets[1];
+        const origMake = orig.makeClone.bind(orig);
+        orig.makeClone = () => (makeCalls++, origMake());
+        const origDel = runtime.disposeTarget.bind(runtime);
+        runtime.disposeTarget = (...a) => (delCalls++, origDel(...a));
+        runtime.greenFlag();
+        stepBuilt(runtime, 2);
+        const clone = runtime.targets.find(t => !t.isOriginal && !t.isStage);
+        assert.ok(clone, 'fallback created clone with sound effects');
+        assert.equal(clone.soundEffects.pitch, 42, 'sound effect pitch copied via JS fallback');
+        assert.equal(makeCalls, 1, 'B_SLOW forced JS makeClone fallback');
+        stepBuilt(runtime, 3);
+        assert.equal(runtime.cloneCounter, 0, 'materialized clone deleted via JS fallback');
+        assert.equal(delCalls, 1, 'materialized clone used JS disposeTarget fallback');
+    }
+    console.log('ok - wasm clone fast paths and fallbacks');
 })();

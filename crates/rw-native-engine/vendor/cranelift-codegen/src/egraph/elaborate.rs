@@ -7,7 +7,7 @@ use crate::ctxhash::NullCtx;
 use crate::dominator_tree::DominatorTree;
 use crate::hash_map::Entry as HashEntry;
 use crate::inst_predicates::is_pure_for_egraph;
-use crate::ir::{Block, Function, Inst, Value, ValueDef};
+use crate::ir::{Block, Function, Inst, Opcode, Value, ValueDef};
 use crate::loop_analysis::{Loop, LoopAnalysis};
 use crate::scoped_hash_map::ScopedHashMap;
 use crate::trace;
@@ -488,6 +488,7 @@ impl<'a> Elaborator<'a> {
         value_to_best_value: &SecondaryMap<Value, BestEntry>,
         func: &mut Function,
         remat_copies: &mut FxHashMap<(Block, Value), Value>,
+        loop_analysis: &LoopAnalysis,
         insert_block: Block,
         before: Inst,
         arg: &mut ElaboratedValue,
@@ -502,7 +503,9 @@ impl<'a> Elaborator<'a> {
         // Elaboration may have cloned the instruction producing `arg`. The
         // remat set contains original values, so look up the clone's original
         // best value before checking whether it should be rematerialized.
-        if arg.in_block != insert_block && remat_values.contains(&value_to_best_value[arg.value].1)
+        if arg.in_block != insert_block
+            && remat_values.contains(&value_to_best_value[arg.value].1)
+            && !Self::is_step_seen_from_outside(func, loop_analysis, *arg, insert_block)
         {
             let new_value = match remat_copies.entry((insert_block, arg.value)) {
                 HashEntry::Occupied(o) => *o.get(),
@@ -526,6 +529,28 @@ impl<'a> Elaborator<'a> {
         } else {
             false
         }
+    }
+
+    /// FastWarp: whether `arg` is the next value of a loop's counter (its header's block parameter plus a constant) and
+    /// `block` is outside that loop. Computing it again there would keep the old value alive past the step, and with
+    /// both alive on the way out, they cannot share a register: every round would then end with a copy and a jump.
+    fn is_step_seen_from_outside(
+        func: &Function,
+        loop_analysis: &LoopAnalysis,
+        arg: ElaboratedValue,
+        block: Block,
+    ) -> bool {
+        let Some(lp) = loop_analysis.innermost_loop(arg.in_block) else {
+            return false;
+        };
+        let Some(inst) = func.dfg.value_def(arg.value).inst() else {
+            return false;
+        };
+        !loop_analysis.is_in_loop(block, lp)
+            && matches!(func.dfg.insts[inst].opcode(), Opcode::Iadd | Opcode::Isub)
+            && func.dfg.inst_args(inst).iter().any(|&x| {
+                matches!(func.dfg.value_def(x), ValueDef::Param(b, _) if b == loop_analysis.loop_header(lp))
+            })
     }
 
     fn process_elab_stack(&mut self) {
@@ -720,6 +745,7 @@ impl<'a> Elaborator<'a> {
                             &self.value_to_best_value,
                             &mut self.func,
                             &mut self.remat_copies,
+                            self.loop_analysis,
                             insert_block,
                             before,
                             arg_value,
@@ -872,6 +898,7 @@ impl<'a> Elaborator<'a> {
                     &self.value_to_best_value,
                     &mut self.func,
                     &mut self.remat_copies,
+                    self.loop_analysis,
                     block,
                     inst,
                     &mut new_arg,

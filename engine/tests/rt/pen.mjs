@@ -55,8 +55,8 @@ for (let n = 0; n < steps && bad < 5; n++) {
 }
 console.log(`pen colours: ${lines} lines, ${bad} bad`);
 
-// A picture of very many colours: past some number of them every colour there is has its own place. Each is set
-// twice, to be worked out and then remembered, with its neighbour (they share a byte) in between.
+// A picture of very many colours. Each is set twice so the small runtime cache is exercised,
+// with its neighbour in between.
 {
   const t = sprite(), pen = new Pen(), step = +(process.env.COLOR_STEP ?? 37);
   let seen = 0, wrong = 0;

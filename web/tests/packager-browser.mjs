@@ -31,6 +31,24 @@ const watch = (page, name, errors) => {
     });
 };
 const projectLoaded = page => page.waitForFunction(() => window.fastwarpPackagerDebug?.().includes('project=true'));
+// The red pixels on whichever stage is showing: the engine's canvas, or scratch-vm's.
+const redPixels = page => page.evaluate(async () => {
+    window.vm.runtime.requestRedraw?.();
+    const image = new Image();
+    image.src = await new Promise(resolve => window.vm.renderer.requestSnapshot(resolve));
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d');
+    context.drawImage(image, 0, 0);
+    const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
+    let count = 0;
+    for (let at = 0; at < data.length; at += 4) {
+        if (data[at] > 200 && data[at + 1] < 80 && data[at + 2] < 80) count++;
+    }
+    return count;
+});
 
 // Presses the green flag of an exported page and counts the pixels of its red sprite.
 const runExported = async (url, name, localOnly) => {
@@ -66,23 +84,28 @@ const runExported = async (url, name, localOnly) => {
         })).catch(String));
         throw error;
     }
-    const red = await page.evaluate(async () => {
-        const image = new Image();
-        image.src = await new Promise(resolve => window.vm.renderer.requestSnapshot(resolve));
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = image.naturalWidth;
-        canvas.height = image.naturalHeight;
-        const context = canvas.getContext('2d');
-        context.drawImage(image, 0, 0);
-        const {data} = context.getImageData(0, 0, canvas.width, canvas.height);
-        let count = 0;
-        for (let at = 0; at < data.length; at += 4) {
-            if (data[at] > 200 && data[at + 1] < 80 && data[at + 2] < 80) count++;
-        }
-        return count;
-    });
+    const red = await redPixels(page);
     assert.ok(red > 100, `${name}: red sprite pixels visible, got ${red}`);
+    // A lost context keeps the exported project running, and the restore draws it again.
+    const kept = await page.evaluate(() => new Promise((resolve, reject) => {
+        const canvas = window.vm.blood.canvas;
+        const gl = canvas.getContext('webgl2');
+        const ext = gl && gl.getExtension('WEBGL_lose_context');
+        if (!ext) return reject(new Error('WEBGL_lose_context is not available'));
+        const restored = new Promise(done => canvas.addEventListener('webglcontextrestored', () => setTimeout(done, 0), {once: true}));
+        canvas.addEventListener('webglcontextlost', async () => {
+            await new Promise(done => setTimeout(done, 1000));
+            const running = window.vm.blood.running === true && window.vm.blood.status === 'bloodwarp';
+            ext.restoreContext();
+            await restored;
+            resolve(running);
+        }, {once: true});
+        ext.loseContext();
+    }));
+    assert.equal(kept, true, `${name}: keeps running while its context is lost`);
+    await page.waitForTimeout(200);
+    const redAgain = await redPixels(page);
+    assert.ok(redAgain > 100, `${name}: red sprite pixels visible after the restore, got ${redAgain}`);
     assert.deepEqual(errors, []);
     const elsewhere = requests.filter(request => localOnly || !request.startsWith(site));
     assert.deepEqual(elsewhere, [], `${name}: requests`);

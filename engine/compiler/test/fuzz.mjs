@@ -1,5 +1,5 @@
 // ランダムなプロジェクトを本物のTurboWarpと自作コンパイラで走らせ、出力リストを突き合わせる
-// usage: node fuzz.mjs [seed] [件数] [大きさ] [num]   num: 数値の代入とifが続く形を多く作る(batch.blood用)
+// usage: node fuzz.mjs [seed] [件数] [大きさ] [num|wide]   num: 数値の代入とifが続く形を多く作る(batch.blood用)   wide: スケジューラも通す広い形だけ
 import fs from 'fs'; import { createRequire } from 'module'; import { mock, fill } from './mockrt.mjs'; import { check as checkHints } from './hints.mjs';
 const root = new URL('../../', import.meta.url).pathname, req = createRequire(import.meta.url);
 const quiet = console.warn; console.warn = console.info = () => {}; const VM = req(root + 'tools/ref/dist/vm.cjs');
@@ -7,6 +7,7 @@ const bwc = new WebAssembly.Module(fs.readFileSync(root + 'dist/bwc.wasm'));
 let s = +(process.argv[2] ?? 1), rnd = () => (s = s * 48271 % 2147483647) / 2147483647, ri = n => Math.floor(rnd() * n), pick = a => a[ri(a.length)];
 const lits = ['0', '1', '-1', '2', '3', '10', '0.5', '-2.5', '1.5', '100', '1e3', '1.0', '007', '-0', '', ' ', 'abc', 'ABC', 'Hello World', 'hello world', 'hellO wORLE', 'hello', 'HELLO wor\u00c9', 'hello wor\u00e9', '@bcdefgh', '`bcdefgh', 'true', 'false', 'Infinity', '-Infinity', 'NaN', '0x10', '1e400', ' 5 ', '9007199254740993', '0.1', '0.30000000000000004', '1e-7', '1e21', '123456789012345678', 'last', 'apple', '4296015872', '\t', 'é', 'É', '😀x', '5', '0.000001', '1e-6', '.5', '5.', '+3', '-', '1_0'];
 const numeric = process.argv[5] === 'num';
+const wide = process.argv[5] === 'wide';
 export function gen(n) {
   let id = 0; const blocks = {}; const V = ['a', 'b', 'c', 'n'], Ls = ['L', 'M'], params = ['p', 'q'];
   const lit = () => [1, [10, pick(lits)]], B = (o, inputs = {}, fields = {}, x = {}) => { const k = 'b' + id++; blocks[k] = { opcode: o, next: null, parent: null, inputs, fields, shadow: false, topLevel: false, ...x }; return k; };
@@ -110,6 +111,7 @@ export async function tw(p, frames = 40) {
 // PAUSES=1: every custom block without screen refresh starts with a loop that never ends, behind a condition that never
 // holds. Scratch would leave such a loop after 500 ms, so the whole block is compiled as one that can pause, and the
 // loops in it that never pause must still answer the same.
+// 2 lets only the first block of each project pause: a block that may pause calls ones that never do.
 const pausing = p => {
   p = structuredClone(p);
   for (const { blocks } of p.targets) for (const [k, b] of Object.entries(blocks)) {
@@ -118,6 +120,7 @@ const pausing = p => {
     blocks[k + '_if'] = block('control_if', { CONDITION: [2, k + '_down'], SUBSTACK: [2, k + '_ever'] }, b.next);
     blocks[k + '_down'] = block('sensing_mousedown', {}); blocks[k + '_ever'] = block('control_forever', {});
     b.next = k + '_if';
+    if (process.env.PAUSES === '2') break;
   }
   return p;
 };
@@ -128,6 +131,7 @@ export function bw(p) {
   // Relaxed SIMD in one of the two runs of every seed.
   const c = e.bwc_parse_for(q, src.length, process.env.PAUSES ? 0 : 1) >>> 0, m = mock(), base = m.alloc(e.bwc_size(c)); e.bwc_emit(c, base); const r = new Uint32Array(e.memory.buffer, c, 8), b = i => new Uint8Array(e.memory.buffer, r[i], r[i + 1]).slice();
   const h = checkHints(b(0)); hinted += h.hints; told += h.told; untold += h.bare;
+  bw.mock = m;
   new Uint8Array(m.memory.buffer).set(b(2), base); const info = JSON.parse(new TextDecoder().decode(b(4))), mod = new WebAssembly.Module(b(0)), I = new WebAssembly.Instance(mod, fill(mod, m)).exports;
   paused += +info.scripts.some(x => x.hat === 'flag' && x.frame);
   const th = info.scripts.filter(x => x.hat === 'flag').map(x => ({ x, f: x.frame ? m.alloc(x.frame) : 0 })); for (let k = 0; k < 5000 && th.length; k++) if (!I.run(th[0].x.func, info.targets[th[0].x.target].ptr, th[0].f)) th.shift();
@@ -314,6 +318,10 @@ export async function shrink (p) { for (let again = true; again;) { again = fals
   if (!again) for (const k of Object.keys(p.targets.at(-1).blocks)) { const b = p.targets.at(-1).blocks[k]; for (const i of Object.keys(b.inputs)) if (typeof b.inputs[i][1] === 'string' && i !== 'custom_block' && !/SUBSTACK/.test(i)) { for (const lit of [[1, [10, '1']], [1, [10, '']], [1, [10, 'x']]]) { const q = structuredClone(p); q.targets.at(-1).blocks[k].inputs[i] = lit; if (await differ(q)) { p = q; again = true; break; } } if (again) break; } if (again) break; } }
   return p; }
 if (process.argv[1] === new URL(import.meta.url).pathname) {
+  if (wide) {
+    const wideBad = await (await import('./wide.mjs')).checkWide(rnd, +(process.argv[3] ?? 100), { save: root + 'out' });
+    process.exit(wideBad ? 1 : 0);
+  }
   if (!numeric) await (await import('./ranges.mjs')).checkRanges(bw, tw);
   (await import('./values.mjs')).checkValues(bw);
   (await import('./exact.mjs')).checkExact(bw);
@@ -325,11 +333,12 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
   const reachBad = +(await (await import('./reach.mjs')).checkReach(bw, tw, rnd, 400));
   const countBad = +(await (await import('./counting.mjs')).checkCounting(bw, tw, rnd, 600));
   const helpersBad = +(await (await import('./helpers.mjs')).checkHelpers(bw, tw, rnd, 1000));
+  const listLoopsBad = +(await (await import('./listloops.mjs')).checkListLoops(bw, tw));
   const N = +(process.argv[3] ?? 200), size = +(process.argv[4] ?? 30); let bad = 0, items = 0, zero = 0;
   { const p = targeted(), a = await tw(p), b = bw(p); for (const n of Object.keys(a)) if (JSON.stringify(norm(a[n])) !== JSON.stringify(norm(b[n]))) { bad++; console.log('TARGETED DIFF', n, 'TW', JSON.stringify(a[n]), 'BW', JSON.stringify(b[n])); } }
   for (let k = 0; k < N; k++) { const at = s, p = gen(size); let a, b; try { a = await tw(p); } catch (x) { bad++; if (bad < 4) console.log('TW FAILED', at, String(x.stack ?? x).slice(0, 300)); continue; } try { b = bw(p); } catch (x) { bad++; if (bad < 6) { console.log('CRASH seed', at, String(x).slice(0, 200)); fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } continue; }
     let diff; for (const n of Object.keys(a)) { const x = norm(a[n]), y = norm(b[n]); if (Array.isArray(x)) { items += x.length; if (x.length !== y.length) diff ??= `${n} length ${x.length} ${y.length}`; x.forEach((q, i) => { if (!same(q, y[i])) diff ??= `${n}[${i}] TW ${JSON.stringify(q)} ${q} / BW ${JSON.stringify(y[i])} ${y[i]}`; else if (!Object.is(q, y[i])) zero++; }); } else if (!same(x, y)) diff ??= `${n} TW ${x} / BW ${y}`; }
     if (diff) { bad++; if (bad < 8) { console.log('DIFF seed', at, diff); if (bad < 5) { const m = await shrink(p); console.log('  ' + dump(m) + '\n  L=' + JSON.stringify(m.targets[0].lists.id_L[1]) + ' sprite ' + (m.targets.length > 1) + ' M=' + JSON.stringify(m.targets.at(-1).lists.id_M[1]) + ' vars ' + JSON.stringify(Object.values(m.targets[0].variables)) + '\n  ' + await differ(m)); } fs.writeFileSync(root + `out/fuzz-${at}.json`, JSON.stringify(p)); } } }
   console.log(`${N} projects, ${items} values, ${bad} bad, signed-zero-only ${zero}`); console.log(`${hinted} branch hints, all on their branches, in ${told} functions; ${untold} could have had some`); if (process.env.PAUSES) console.log(`${paused} projects compiled to pause`);
-  process.exit(bad || (process.env.PAUSES && !paused) || !items || !hinted || untold * 100 > told || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad ? 1 : 0);
+  process.exit(bad || (process.env.PAUSES && !paused) || !items || !hinted || untold * 100 > told || modBad || typeBad || readBad || steadyBad || aheadBad || reachBad || countBad || helpersBad || listLoopsBad ? 1 : 0);
 }

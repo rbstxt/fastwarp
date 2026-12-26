@@ -355,6 +355,15 @@
 (rule (apply_div_const_magic_u32 opcode numerator divisor)
       (apply_div_const_magic_u32_inner opcode numerator divisor (div_const_magic_u32 divisor)))
 
+;; FastWarp: with 64 bits, two multiplications give the remainder: the lower half of the first is the fraction of
+;; numerator / divisor. It is exact for all of 32 bits (Lemire, Kaser and Kurz, "Faster remainder by direct computation",
+;; 2019).
+(decl fraction_of_u64 (u32) u64)
+(extern constructor fraction_of_u64 fraction_of_u64)
+(rule 1 (apply_div_const_magic_u32 (Opcode.Urem) numerator divisor)
+      (let ((fraction Value (imul $I64 (uextend $I64 numerator) (iconst_u $I64 (fraction_of_u64 divisor)))))
+        (ireduce $I32 (umulhi $I64 fraction (iconst_u $I64 divisor)))))
+
 ;; q0 = umuli numerator, mul_by
 (decl apply_div_const_magic_u32_inner (Opcode Value u32 DivConstMagicU32) Value)
 (rule (apply_div_const_magic_u32_inner opcode
@@ -389,6 +398,14 @@
                                            q0)
       (let ((q3 Value (ushr $I32 q0 (iconst_u $I32 shift_by))))
         (apply_div_const_magic_u32_finish opcode numerator divisor q3)))
+
+;; FastWarp: one multiplication with 64 bits instead of these.
+(rule 1 (apply_div_const_magic_u32_maybe_add (Opcode.Udiv)
+                                             numerator
+                                             divisor
+                                             (DivConstMagicU32.U32 _mul_by true _shift_by)
+                                             _q0)
+      (ireduce $I32 (umulhi $I64 (uextend $I64 numerator) (iconst_u $I64 (fraction_of_u64 divisor)))))
 
 ;; qf = if shift_by == 0 {
 ;;     q3

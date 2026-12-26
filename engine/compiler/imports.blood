@@ -115,7 +115,12 @@ pub const RT_JOIN_RUN: u64 = 111
 pub const RT_LETTERS: u64 = 112
 pub const H_CLONE_MYSELF: u64 = 113
 pub const H_CLONE_AT: u64 = 114
-pub const IMPORTS: u64 = 115
+pub const RT_CLONE_AT: u64 = 115
+pub const RT_CLONE_MYSELF: u64 = 116
+pub const RT_DELETE_CLONE: u64 = 117
+pub const RT_SPELL_AT: u64 = 118
+pub const RT_GOTO2: u64 = 119
+pub const IMPORTS: u64 = 120
 
 pub fn import_table() -> Vec<str> {
     [
@@ -226,13 +231,18 @@ pub fn import_table() -> Vec<str> {
         "rt_fix10:f>f",
         "rt_send:Ii>i",
         "rt_busy:i>i",
-        "rt_pass:f>i",
+        "rt_pass:ifiii>i",
         "rt_tick:ff>i",
         "rt_has_letter:Ii>i",
         "rt_list_delete_run:iII>",
         "rt_join_run:III>I",
         "rt_letters:I>i",
         "clone_myself:i>",
-        "clone_at:i>"
+        "clone_at:i>",
+        "rt_clone_at:i>i",
+        "rt_clone_myself:i>i",
+        "rt_delete_clone:i>i",
+        "rt_spell_at:II>I",
+        "rt_goto2:iffff>"
     ]
 }

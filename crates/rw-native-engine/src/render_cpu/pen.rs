@@ -1,5 +1,5 @@
 //! The pen layer. Commands are only noted; they are painted when a question needs the layer, because most
-//! projects that draw with the pen never look at it.
+//! projects that draw with the pen never look at it. A log that gets too long is painted beside the scripts (painter.rs).
 //!
 //! Lines follow the line mode of scratch-render's shaders/sprite.vert and sprite.frag (MPL-2.0).
 
@@ -7,13 +7,20 @@ use super::costume::Picture;
 use super::effects::{shader_color, shader_point};
 use super::math::Affine;
 use crate::render::Bounds;
+use rayon::prelude::*;
+use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// Floats per line and stamp in the command buffer (engine/docs/architecture.md).
 pub const LINE: usize = 10;
 pub const STAMP: usize = 16;
 
-/// Commands kept at most between two wipes, in floats. A project that never wipes gets them painted then.
-const MOST_KEPT: usize = 4 << 20;
+/// Commands kept at most between two wipes, in floats. A project that never wipes gets them painted then. Twice as much
+/// is there while another log is being painted.
+const MOST_KEPT: usize = 2 << 20;
+/// Each full log makes room for a longer one, up to this. Where lines cover each other, a longer one takes no longer to
+/// paint, and a project that fills them again and again has its last ones painted, not all.
+const MOST_AFTER_ALL: usize = 8 << 20;
 
 /// The layer is painted in squares this wide, and only those that somebody looks at: a question is mostly about
 /// a sprite's small box, and a frame can hold many thousand lines.
@@ -87,6 +94,10 @@ pub struct Pen {
     pub empty: bool,
     /// Counts the changes of the picture.
     pub revision: u32,
+    /// The layer is where an earlier log is painted.
+    pub away: bool,
+    /// So long may the log get.
+    pub most: usize,
 }
 
 /// The parts of a command buffer, read from the runtime's memory.
@@ -132,7 +143,7 @@ fn same(a: &[f32], b: &[u8]) -> bool {
 
 impl Pen {
     pub fn new(width: f64, height: f64) -> Pen {
-        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), bins: Bins::default(), looked: 0, empty: true, revision: 0 }
+        Pen { width: width.round().max(1.0) as usize, height: height.round().max(1.0) as usize, layer: Vec::new(), tiles: Vec::new(), log: Log::default(), bins: Bins::default(), looked: 0, empty: true, revision: 0, away: false, most: MOST_KEPT }
     }
 
     /// Takes the waiting commands. True when the kept ones should be painted now.
@@ -151,6 +162,7 @@ impl Pen {
             log.lines.clear();
             log.stamps.clear();
             log.wiped = true;
+            self.away = false;
             self.tiles.fill(UNWIPED);
             self.forget_bins();
             self.empty = true;
@@ -168,7 +180,7 @@ impl Pen {
         append(&mut log.lines, new.lines);
         append(&mut log.stamps, new.stamps);
         // What came with a wipe is no more than the runtime holds itself; only additions can go on forever.
-        !new.wipe && log.lines.len() + log.stamps.len() > MOST_KEPT
+        !new.wipe && log.lines.len() + log.stamps.len() > self.most
     }
 
     /// The whole layer.
@@ -220,12 +232,26 @@ impl Pen {
 
     /// Forgets the commands when there are many, so that they stay few. The whole layer has to show them.
     pub fn trim(&mut self) {
-        if self.log.lines.len() + self.log.stamps.len() > MOST_KEPT {
+        if self.log.lines.len() + self.log.stamps.len() > self.most {
             self.log = Log::default();
-            self.tiles.fill(0);
-            self.forget_bins();
+            self.clear();
         }
     }
+
+    /// Forgets the commands, which the whole layer has to show.
+    pub fn clear(&mut self) {
+        let log = &mut self.log;
+        (log.runs.clear(), log.lines.clear(), log.stamps.clear());
+        log.wiped = false;
+        self.tiles.fill(0);
+        self.forget_bins();
+    }
+
+    /// Goes on where this one ends, with buffers for its log, while the layer is with this one.
+    pub fn next(&self, log: Log) -> Pen { Pen { width: self.width, height: self.height, layer: Vec::new(), tiles: Vec::new(), log, bins: Bins::default(), looked: 0, empty: self.empty, revision: self.revision, away: true, most: (self.most * 2).min(MOST_AFTER_ALL.max(self.most)) } }
+
+    /// The layer comes back from one that has cleared its log.
+    pub fn take_layer(&mut self, from: Pen) { (self.layer, self.tiles) = (from.layer, from.tiles) }
 
     fn forget_bins(&mut self) {
         if self.bins.runs != 0 {
@@ -287,6 +313,33 @@ impl Pen {
             }
         }
         out.into_iter()
+    }
+
+    /// Paints squares from `squares` whose commands are all lines, on several threads if they are many, and leaves the others.
+    pub fn paint_lines(&mut self, squares: &mut Vec<(Rect, usize, usize)>) {
+            let (width, height, lines, lists) = (self.width, self.height, &self.log.lines[..], &self.bins.lists);
+        let mut rows: Vec<Vec<(Rect, &[(u32, u32)])>> = vec![Vec::new(); height.div_ceil(TILE)];
+        let stamps = !self.log.stamps.is_empty();
+        squares.retain(|&(square, at, from)| {
+            let commands = &lists[at][from..];
+            let other = stamps && commands.iter().any(|c| c.1 & 1 != 0);
+            if !other {
+                rows[square.top / TILE].push((square, commands));
+            }
+            other
+        });
+        let count: usize = rows.iter().flatten().map(|square| square.1.len()).sum();
+        let paint = |(band, squares): (&mut [u8], Vec<(Rect, &[(u32, u32)])>)| for (square, commands) in squares {
+            if !last_lines(band, lines, commands, square, width, height) {
+                commands.iter().for_each(|c| line(band, square.top, width, height, square, &lines[c.1 as usize / 2 * LINE..][..LINE]));
+            }
+        };
+        let bands = TILE * width * 4;
+        if count > 1 << 13 && rows.len() > 1 {
+            self.layer.par_chunks_mut(bands).zip(rows).for_each(paint);
+        } else {
+            self.layer.chunks_mut(bands).zip(rows).for_each(paint);
+        }
     }
 
     /// The command number `i` of the square `at`.
@@ -433,15 +486,10 @@ impl Cover {
     }
 }
 
-/// Which rows of a block of the layer a line has to be painted in.
-#[derive(Clone, Copy)]
+/// Which rows of a square a line has to be painted in: a bit for each. The line is counted from the first that was looked at.
 struct Piece {
-    /// Counted from the first line that was looked at.
     line: u32,
-    across: u16,
-    down: u8,
-    /// A bit for each row.
-    rows: u8,
+    rows: u32,
 }
 
 /// A line as `line` sees it, with the middle of the first pixel of a part of the layer at 0.
@@ -474,169 +522,213 @@ impl Shape {
         let (off, across) = (along - along.max(0.0).min(self.length), py * self.nx - px * self.ny);
         off * off + across * across
     }
+
+    /// Where in a row a slanted line can be, a little too much, within `left` and `right`.
+    #[inline(always)]
+    fn within(&self, y: f32, left: f32, right: f32) -> (f32, f32) {
+        let (py, reach) = (y - self.y0, self.reach + 1.0);
+        let (a, b) = ((-reach - py * self.nx) / -self.ny, (reach - py * self.nx) / -self.ny);
+        let (c, d) = ((-reach - py * self.ny) / self.nx, (self.length + reach - py * self.ny) / self.nx);
+        (left.max(a.min(b) + self.x0).max(c.min(d) + self.x0), right.min(a.max(b) + self.x0).min(c.max(d) + self.x0))
+    }
 }
 
-/// How far two different pictures below may be apart, in the pixels of a row of a block.
+/// How far two different pictures below may be apart, in eight pixels of a row.
 type Apart = [f32; BLOCK];
 
-/// What `Cover` does, for each pixel, among rows of a layer that has only lines: what of them can still be seen.
+/// Bits from one up to before another.
+#[inline(always)]
+fn bits(from: usize, to: usize) -> u64 { (u64::MAX >> (64 - to)) & (u64::MAX << from) }
+
+/// `Square`s are wider than high, as most pictures are painted row by row.
+const WIDE: usize = 64;
+
+/// What `Cover` does, for each pixel of a square of a layer that has only lines: what of them can still be seen.
 ///
 /// Thick lines on a grid leave gaps, and the blocks around those never count as covered, though all but a few pixels
 /// there are. Here only the pixels that are left are looked at, line after line from the newest on.
-struct Uncovered {
+struct Square {
+    part: Rect,
+    /// The rows with pixels that are left, and which those are.
+    rows: u32,
+    open: [u64; TILE],
+    apart: [[Apart; WIDE / BLOCK]; TILE],
+    /// All of `apart` is 1.
+    fresh: bool,
     /// The newest first.
     pieces: Vec<Piece>,
-    /// Lines before this one are painted as a whole: there was too much to note.
-    whole: usize,
 }
 
-impl Uncovered {
-    /// Too many to be worth it. They take 8 MB.
-    const MOST: usize = 1 << 20;
-
-    /// `row`: takes a row of a block, tells which pixels the line touches that can be seen, and how far they may be apart below.
-    #[inline(always)]
-    fn look(lines: &[&[f32]], part: Rect, width: usize, height: usize, row: impl Fn(&Shape, f32, f32, &mut Apart) -> (u32, bool)) -> Uncovered {
-        let (columns, rows) = ((part.right - part.left).div_ceil(BLOCK), (part.bottom - part.top).div_ceil(BLOCK));
-        // By rows of blocks, and in which rows not all may be anything.
-        let mut apart: Vec<Apart> = vec![[255.0; BLOCK]; columns * rows * BLOCK];
-        let mut open = vec![0u8; columns * rows];
-        for y in 0..part.bottom - part.top {
-            for x in 0..part.right - part.left {
-                let block = y / BLOCK * columns + x / BLOCK;
-                apart[block * BLOCK + y % BLOCK][x % BLOCK] = 1.0;
-                open[block] |= 1 << (y % BLOCK);
-            }
-        }
-        let mut blocks = columns * rows;
-        let mut pieces: Vec<Piece> = Vec::new();
-        let mut number = lines.iter().map(|run| run.len() / LINE).sum::<usize>();
-        for l in lines.iter().rev().flat_map(|run| run.chunks_exact(LINE).rev()) {
-            if blocks == 0 {
-                break;
-            }
-            if pieces.len() > Self::MOST {
-                return Uncovered { pieces, whole: number };
-            }
-            number -= 1;
-            let Some(shape) = Shape::new(l, part, width, height) else { continue };
-            let range = |a: f32, b: f32, count: usize| (((a.min(b) - shape.reach - 1.0).max(0.0) as usize), ((a.max(b) + shape.reach + 2.0).clamp(0.0, count as f32) as usize));
-            let (top, bottom) = range(shape.y0, shape.y0 + shape.ny * shape.length, part.bottom - part.top);
-            let (left, right) = range(shape.x0, shape.x0 + shape.nx * shape.length, part.right - part.left);
-            if left >= right || top >= bottom {
-                continue;
-            }
-            // From the middle of a block to the pixels in its corners it is less than 5.
-            let rough = (shape.reach + 5.0) * (shape.reach + 5.0);
-            for down in top / BLOCK..bottom.div_ceil(BLOCK) {
-                for across in left / BLOCK..right.div_ceil(BLOCK) {
-                    let block = down * columns + across;
-                    let mut rest = open[block];
-                    if rest == 0 {
-                        continue;
-                    }
-                    let (x, y) = ((across * BLOCK) as f32, (down * BLOCK) as f32);
-                    if shape.distance(x + 3.5, y + 3.5) > rough {
-                        continue;
-                    }
-                    let mut touched = 0;
-                    while rest != 0 {
-                        let i = rest.trailing_zeros() as usize;
-                        rest &= rest - 1;
-                        let (hit, closed) = row(&shape, x, y + i as f32, &mut apart[block * BLOCK + i]);
-                        touched |= ((hit != 0) as u8) << i;
-                        open[block] &= !((closed as u8) << i);
-                    }
-                    if touched != 0 {
-                        blocks -= (open[block] == 0) as usize;
-                        pieces.push(Piece { line: number as u32, across: across as u16, down: down as u8, rows: touched });
-                    }
-                }
-            }
-        }
-        Uncovered { pieces, whole: 0 }
+impl Square {
+    fn new(part: Rect) -> Square {
+        Square { part, rows: bits(0, part.bottom - part.top) as u32, open: [bits(0, part.right - part.left); TILE], apart: [[[1.0; BLOCK]; WIDE / BLOCK]; TILE], fresh: true, pieces: Vec::new() }
     }
 
-    fn look_slow(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
-        Self::look(lines, part, width, height, |shape, x, y, apart| {
+    /// Looks at the lines with these numbers, the last one first. `eight`: takes eight pixels of a row, tells which of them
+    /// the line touches and which cannot be seen below it, and how far they may be apart there.
+    #[inline(always)]
+    fn look(&mut self, lines: &[f32], numbers: &[u32], width: usize, height: usize, eight: impl Fn(&Shape, f32, f32, &mut Apart) -> (u32, u32)) {
+        for &number in numbers.iter().rev() {
+            if self.rows == 0 {
+                return;
+            }
+            let Some(shape) = Shape::new(&lines[number as usize * LINE..][..LINE], self.part, width, height) else { continue };
+            let (x1, y1, reach) = (shape.x0 + shape.nx * shape.length, shape.y0 + shape.ny * shape.length, shape.reach + 0.1);
+            let (left, right) = ((shape.x0.min(x1) - reach).max(0.0), (shape.x0.max(x1) + reach).min(WIDE as f32 - 1.0));
+            let (top, bottom) = ((shape.y0.min(y1) - reach).max(0.0), (shape.y0.max(y1) + reach).min(TILE as f32 - 1.0));
+            if !(left <= right && top <= bottom) {
+                continue;
+            }
+            let slanted = right - left > BLOCK as f32 && shape.nx.abs() > 1e-3 && shape.ny.abs() > 1e-3;
+            // Pictures that are one apart stay so below less than a half.
+            let faint = self.fresh && shape.alpha < 0.5;
+            let mut rest = self.rows & bits(top as usize, bottom as usize + 1) as u32;
+            let mut touched = 0;
+            while rest != 0 {
+                let y = rest.trailing_zeros() as usize;
+                rest &= rest - 1;
+                let (from, to) = if slanted { shape.within(y as f32, left, right) } else { (left, right) };
+                if from > to {
+                    continue;
+                }
+                let mut wanted = self.open[y] & bits(from as usize, to as usize + 1);
+                if faint {
+                    touched |= ((wanted != 0) as u32) << y;
+                    continue;
+                }
+                while wanted != 0 {
+                    let i = wanted.trailing_zeros() as usize / BLOCK;
+                    let (hit, closed) = eight(&shape, (i * BLOCK) as f32, y as f32, &mut self.apart[y][i]);
+                    touched |= (((hit as u64) << (i * BLOCK) & wanted != 0) as u32) << y;
+                    wanted &= !(0xFF << (i * BLOCK));
+                    self.open[y] &= !((closed as u64) << (i * BLOCK));
+                }
+                self.rows &= !(((self.open[y] == 0) as u32) << y);
+            }
+            if touched != 0 {
+                self.fresh &= faint;
+                self.pieces.push(Piece { line: number, rows: touched });
+            }
+        }
+    }
+
+    /// With what the processor has.
+    fn look_wide(&mut self, lines: &[f32], numbers: &[u32], width: usize, height: usize) {
+        #[cfg(target_arch = "x86_64")]
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor has it.
+            return unsafe { self.look_avx2(lines, numbers, width, height) };
+        }
+        self.look_slow(lines, numbers, width, height);
+    }
+
+    fn look_slow(&mut self, lines: &[f32], numbers: &[u32], width: usize, height: usize) {
+        self.look(lines, numbers, width, height, |shape, x, y, apart| {
             // A little more counts as reached, and a little less as covered.
             let far = (shape.reach + 0.01) * (shape.reach + 0.01);
-            let mut hit = 0;
+            let (mut hit, mut closed) = (0, 0);
             for (i, apart) in apart.iter_mut().enumerate() {
                 let distance = shape.distance(x + i as f32, y);
-                if distance < far && *apart < 255.0 {
+                if distance < far {
                     let cover = (shape.reach - 0.01 - distance.sqrt()).clamp(0.0, 1.0);
                     *apart = (*apart / (1.0 - shape.alpha * cover)).floor();
                     hit |= 1 << i;
+                    closed |= ((*apart >= 255.0) as u32) << i;
                 }
             }
-            (hit, hit != 0 && apart.iter().all(|v| *v >= 255.0))
-        })
+            (hit, closed)
+        });
     }
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2")]
-    fn look_avx2(lines: &[&[f32]], part: Rect, width: usize, height: usize) -> Uncovered {
+    fn look_avx2(&mut self, lines: &[f32], numbers: &[u32], width: usize, height: usize) {
         use std::arch::x86_64::*;
         #[target_feature(enable = "avx2")]
         #[inline]
-        fn row(shape: &Shape, x: f32, y: f32, apart: &mut Apart) -> (u32, bool) {
-            let (all, zero, one, most) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0), _mm256_set1_ps(255.0));
+        fn eight(shape: &Shape, x: f32, y: f32, apart: &mut Apart) -> (u32, u32) {
+            let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
             let py = y - shape.y0;
             let px = _mm256_add_ps(all(x - shape.x0), _mm256_setr_ps(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0));
             let along = _mm256_add_ps(_mm256_mul_ps(px, all(shape.nx)), all(py * shape.ny));
             let off = _mm256_sub_ps(along, _mm256_min_ps(_mm256_max_ps(along, zero), all(shape.length)));
             let across = _mm256_sub_ps(all(py * shape.nx), _mm256_mul_ps(px, all(shape.ny)));
             let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
-            // SAFETY: eight floats.
-            let was = unsafe { _mm256_loadu_ps(apart.as_ptr()) };
             let far = (shape.reach + 0.01) * (shape.reach + 0.01);
-            let hit = _mm256_and_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(far)), _mm256_cmp_ps::<_CMP_LT_OQ>(was, most));
+            let hit = _mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(far));
             let hits = _mm256_movemask_ps(hit) as u32;
             if hits == 0 {
-                return (0, false);
+                return (0, 0);
             }
+            // SAFETY: eight floats.
+            let was = unsafe { _mm256_loadu_ps(apart.as_ptr()) };
             let cover = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(shape.reach - 0.01), _mm256_sqrt_ps(distance)), zero), one);
             let wider = _mm256_floor_ps(_mm256_div_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(all(shape.alpha), cover))));
             let now = _mm256_blendv_ps(was, wider, hit);
             // SAFETY: eight floats.
             unsafe { _mm256_storeu_ps(apart.as_mut_ptr(), now) };
-            (hits, _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(now, most)) == 0xFF)
+            (hits, _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_GE_OQ>(now, all(255.0))) as u32)
         }
-        Self::look(lines, part, width, height, |shape, x, y, apart| row(shape, x, y, apart))
+        self.look(lines, numbers, width, height, |shape, x, y, apart| eight(shape, x, y, apart));
     }
 
-    /// Paints them, the oldest first. `band` has the rows of the part.
-    fn paint(&self, band: &mut [u8], lines: &[&[f32]], starts: &[usize], part: Rect, width: usize, height: usize) {
-        #[cfg(target_arch = "x86_64")]
-        let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
-        let mut row = None;
-        let mut last = u32::MAX;
+    /// Paints what was found, the oldest first. `band` has the rows of the square.
+    fn paint(&self, band: &mut [u8], lines: &[f32], width: usize, height: usize) {
         for piece in self.pieces.iter().rev() {
-            if piece.line != last {
-                last = piece.line;
-                let run = starts.partition_point(|start| *start <= last as usize) - 1;
-                row = Row::new(&lines[run][(last as usize - starts[run]) * LINE..][..LINE], width, height);
-            }
-            let Some((row, y0)) = &mut row else { continue };
-            let from = part.left + piece.across as usize * BLOCK;
-            let to = (from + BLOCK).min(part.right);
+            let Some(mut brush) = Brush::new(&lines[piece.line as usize * LINE..][..LINE], self.part, width, height) else { continue };
             let mut rest = piece.rows;
             while rest != 0 {
-                let down = piece.down as usize * BLOCK + rest.trailing_zeros() as usize;
+                let y = rest.trailing_zeros() as usize;
                 rest &= rest - 1;
-                row.py = (part.top + down) as f32 - *y0;
-                let pixels = &mut band[down * width * 4..][..width * 4];
-                #[cfg(target_arch = "x86_64")]
-                if wide {
-                    // SAFETY: the processor has it.
-                    unsafe { row.edge(pixels, from, to) };
-                    continue;
-                }
-                row.paint(pixels, from, to);
+                brush.paint(&mut band[y * width * 4..][..width * 4], self.part.top + y);
             }
         }
     }
+}
+
+/// Which of some lines reach which squares of a part of the layer.
+struct Sorted {
+    /// Where the numbers for each square begin, row by row.
+    starts: Vec<u32>,
+    numbers: Vec<u32>,
+}
+
+impl Sorted {
+    fn new(lines: &[f32], from: usize, to: usize, part: Rect, width: usize, height: usize) -> Sorted {
+        let (columns, rows) = ((part.right - part.left).div_ceil(WIDE), (part.bottom - part.top).div_ceil(TILE));
+        let boxes: Vec<[u16; 4]> = lines[from * LINE..to * LINE].par_chunks_exact(LINE).with_min_len(1 << 12).map(|l| {
+            let Some(r) = reached(l, width, height) else { return [0; 4] };
+            let (left, right, top, bottom) = (r.left.max(part.left), r.right.min(part.right), r.top.max(part.top), r.bottom.min(part.bottom));
+            if left >= right || top >= bottom {
+                return [0; 4];
+            }
+            [(left - part.left) / WIDE, (right - part.left).div_ceil(WIDE), (top - part.top) / TILE, (bottom - part.top).div_ceil(TILE)].map(|v| v as u16)
+        }).collect();
+        let mut starts = vec![0u32; columns * rows + 1];
+        for of in &boxes {
+            for y in of[2] as usize..of[3] as usize {
+                starts[y * columns + of[0] as usize..y * columns + of[1] as usize].iter_mut().for_each(|count| *count += 1);
+            }
+        }
+        // Each becomes the end of its square, and by filling them from the back the beginning.
+        let mut sum = 0;
+        for start in &mut starts {
+            sum += *start;
+            *start = sum;
+        }
+        let mut numbers = vec![0; sum as usize];
+        for (i, of) in boxes.iter().enumerate().rev() {
+            for y in of[2] as usize..of[3] as usize {
+                for start in &mut starts[y * columns + of[0] as usize..y * columns + of[1] as usize] {
+                    *start -= 1;
+                    numbers[*start as usize] = (from + i) as u32;
+                }
+            }
+        }
+        Sorted { starts, numbers }
+    }
+
+    fn of(&self, square: usize) -> &[u32] { &self.numbers[self.starts[square] as usize..self.starts[square + 1] as usize] }
 }
 
 /// Whether lines lie over each other often.
@@ -654,29 +746,97 @@ fn deep(log: &Log, first: usize, part: Rect, width: usize, height: usize) -> boo
 
 /// Draws the lines of runs without stamps, on several threads, and only what of them can still be seen. `false`, and
 /// nothing done, where they do not lie over each other often. What comes out does not depend on the number of threads.
-pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize, height: usize) -> bool {
-    use rayon::prelude::*;
-    if !deep(log, first, part, width, height) || width.max(height) > u16::MAX as usize {
+/// Once `void` is set nobody wants it any more.
+pub fn lines(layer: &mut [u8], log: &Log, first: usize, part: Rect, width: usize, height: usize, void: &AtomicBool) -> bool {
+    /// Lines that are sorted at first, from the newest on, as they may cover everything.
+    const SOME: usize = 1 << 11;
+    /// Too many pieces to be worth it. They take 8 MB. Tests shall come across that too.
+    const MOST: usize = if cfg!(test) { 1 << 12 } else { 1 << 20 };
+    // How many to sort next after `count`, so that it takes little memory where each reaches many squares.
+    let more = |count: usize, sorted: &Sorted| (count * 2).min((count * (MOST / 2)).checked_div(sorted.numbers.len()).unwrap_or(usize::MAX)).max(64);
+    if !deep(log, first, part, width, height) {
         return false;
     }
-    let all: Vec<&[f32]> = log.runs[first..].iter().map(|run| &log.lines[run.first * LINE..(run.first + run.count) * LINE]).collect();
-    let starts: Vec<usize> = log.runs[first..].iter().scan(0, |sum, run| { *sum += run.count; Some(*sum - run.count) }).collect();
-    // Rows of blocks: with a height that did not depend on the threads, neither does `Uncovered::whole`.
-    const ROWS: usize = 4 * BLOCK;
-    layer[part.top * width * 4..part.bottom * width * 4].par_chunks_mut(ROWS * width * 4).enumerate().for_each(|(i, band)| {
-        let top = part.top + i * ROWS;
-        let part = Rect { top, bottom: (top + ROWS).min(part.bottom), ..part };
-        #[cfg(target_arch = "x86_64")]
-        // SAFETY: the processor has it.
-        let seen = if std::is_x86_feature_detected!("avx2") { unsafe { Uncovered::look_avx2(&all, part, width, height) } } else { Uncovered::look_slow(&all, part, width, height) };
-        #[cfg(not(target_arch = "x86_64"))]
-        let seen = Uncovered::look_slow(&all, part, width, height);
-        for l in all.iter().flat_map(|run| run.chunks_exact(LINE)).take(seen.whole) {
-            line(band, top, width, height, part, l);
+    let runs = &log.runs[first..];
+    let end = |run: &Run| run.first + run.count;
+    let lines: Cow<'_, [f32]> = if runs.windows(2).all(|two| end(&two[0]) == two[1].first) {
+        log.lines[runs[0].first * LINE..end(&runs[runs.len() - 1]) * LINE].into()
+    } else {
+        runs.iter().flat_map(|run| &log.lines[run.first * LINE..end(run) * LINE]).copied().collect()
+    };
+    let columns = (part.right - part.left).div_ceil(WIDE);
+    let mut bands: Vec<(usize, &mut [u8], Vec<Square>)> = layer[part.top * width * 4..part.bottom * width * 4].chunks_mut(TILE * width * 4).enumerate().map(|(i, rows)| {
+        let top = part.top + i * TILE;
+        let squares = (part.left..part.right).step_by(WIDE).map(|left| Square::new(Rect { left, right: (left + WIDE).min(part.right), top, bottom: (top + TILE).min(part.bottom) }));
+        (i * columns, rows, squares.collect())
+    }).collect();
+    let (mut left, mut count, mut pieces) = (lines.len() / LINE, SOME, 0);
+    while left > 0 && pieces <= MOST && !void.load(Relaxed) && bands.iter().any(|band| band.2.iter().any(|square| square.rows != 0)) {
+        let sorted = Sorted::new(&lines, left.saturating_sub(count), left, part, width, height);
+        (left, count) = (left.saturating_sub(count), more(count, &sorted));
+        bands.par_iter_mut().for_each(|(at, _, squares)| for (i, square) in squares.iter_mut().enumerate() {
+            square.look_wide(&lines, sorted.of(*at + i), width, height);
+        });
+        pieces = bands.iter().flat_map(|band| &band.2).map(|square| square.pieces.len()).sum();
+    }
+    // Where something can still be seen below them, the lines that nobody has looked at are painted as a whole.
+    let (mut from, mut count) = (0, SOME);
+    while from < left && !void.load(Relaxed) && bands.iter().any(|band| band.2.iter().any(|square| square.rows != 0)) {
+        let sorted = Sorted::new(&lines, from, (from + count).min(left), part, width, height);
+        let taken = from..(from + count).min(left);
+        (from, count) = (from + count, more(count, &sorted));
+        if sorted.numbers.len() > taken.len() * columns {
+            // Large ones go quicker in one piece.
+            bands.par_iter_mut().for_each(|(_, rows, squares)| {
+                let part = Rect { left: part.left, right: part.right, ..squares[0].part };
+                lines[taken.start * LINE..taken.end * LINE].chunks_exact(LINE).for_each(|l| line(rows, part.top, width, height, part, l));
+            });
+            continue;
         }
-        seen.paint(band, &all, &starts, part, width, height);
+        bands.par_iter_mut().for_each(|(at, rows, squares)| for (i, square) in squares.iter().enumerate().filter(|(_, square)| square.rows != 0) {
+            sorted.of(*at + i).iter().for_each(|number| line(rows, square.part.top, width, height, square.part, &lines[*number as usize * LINE..][..LINE]));
+        });
+    }
+    bands.par_iter_mut().for_each(|(_, rows, squares)| for square in squares {
+        if !void.load(Relaxed) {
+            square.paint(rows, &lines, width, height);
+        }
     });
     true
+}
+
+/// Paints the commands of a square if they are many lines of which only the last can be seen. What comes out is what all
+/// of them give. `band` begins with the first row of the square.
+fn last_lines(band: &mut [u8], lines: &[f32], commands: &[(u32, u32)], part: Rect, width: usize, height: usize) -> bool {
+    const MANY: usize = 200;
+    if commands.len() < MANY {
+        return false;
+    }
+    let numbers: Vec<u32> = commands.iter().map(|c| c.1 / 2).collect();
+    let mut square = Square::new(part);
+    let mut from = numbers.len();
+    while square.rows != 0 {
+        // So many that it is no use.
+        if (numbers.len() - from) * 3 > numbers.len() {
+            return false;
+        }
+        let end = from;
+        from = end.saturating_sub(MANY / 4);
+        square.look_wide(lines, &numbers[from..end], width, height);
+    }
+    // Colors only come nearer to each other, so where black and white end the same, all would.
+    let band = &mut band[..(part.bottom - part.top) * width * 4];
+    let [was, black, white] = [None, Some(0), Some(255)].map(|color| {
+        if let Some(color) = color {
+            band.chunks_exact_mut(width * 4).for_each(|row| row[part.left * 4..part.right * 4].fill(color));
+            numbers[from..].iter().for_each(|number| line(band, part.top, width, height, part, &lines[*number as usize * LINE..][..LINE]));
+        }
+        band.chunks_exact(width * 4).flat_map(|row| &row[part.left * 4..part.right * 4]).copied().collect::<Vec<u8>>()
+    });
+    if black != white {
+        band.chunks_exact_mut(width * 4).zip(was.chunks_exact((part.right - part.left) * 4)).for_each(|(row, was)| row[part.left * 4..part.right * 4].copy_from_slice(was));
+    }
+    black == white
 }
 
 /// One colored pixel over another (`blendFunc(ONE, ONE_MINUS_SRC_ALPHA)`), rounded as 8 bit targets round.
@@ -711,44 +871,71 @@ pub fn line(layer: &mut [u8], base: usize, width: usize, height: usize, part: Re
     if x.max(x + l[8]) + rough < part.left as f32 || x.min(x + l[8]) - rough > part.right as f32 || y.max(y + l[9]) + rough < part.top as f32 || y.min(y + l[9]) - rough > part.bottom as f32 {
         return;
     }
-    let Some((mut row, y0)) = Row::new(l, width, height) else { return };
-    let Row { x0, nx, ny, length, reach, .. } = row;
-    let y1 = y0 + ny * length;
-    let first = (y0.min(y1) - reach).ceil().max(part.top as f32);
-    let last = (y0.max(y1) + reach).floor().min(part.bottom as f32 - 1.0);
-    let (x1, far, near) = (x0 + nx * length, part.right as f32 - 1.0, part.left as f32);
-    if first > last || x0.min(x1) - reach > far || x0.max(x1) + reach < near {
+    let Some(mut brush) = Brush::new(l, part, width, height) else { return };
+    let (y1, reach) = (brush.y0 + brush.row.ny * brush.row.length, brush.row.reach);
+    let first = (brush.y0.min(y1) - reach).ceil().max(part.top as f32);
+    let last = (brush.y0.max(y1) + reach).floor().min(part.bottom as f32 - 1.0);
+    if first > last {
         return;
     }
-    let (side, ahead) = (1.0 / -ny, 1.0 / nx);
-    #[cfg(target_arch = "x86_64")]
-    let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
     for y in first as usize..=last as usize {
+        brush.paint(&mut layer[(y - base) * width * 4..][..width * 4], y);
+    }
+}
+
+/// Draws the rows of a line in a part of the layer.
+struct Brush {
+    row: Row,
+    y0: f32,
+    /// One divided by the slopes, and the first and last column.
+    side: f32,
+    ahead: f32,
+    near: f32,
+    far: f32,
+    #[cfg(target_arch = "x86_64")]
+    wide: bool,
+}
+
+impl Brush {
+    /// Nothing for a line that cannot be seen there.
+    #[inline(always)]
+    fn new(l: &[f32], part: Rect, width: usize, height: usize) -> Option<Brush> {
+        let (row, y0) = Row::new(l, width, height)?;
+        let (x1, near, far) = (row.x0 + row.nx * row.length, part.left as f32, part.right as f32 - 1.0);
+        if row.x0.min(x1) - row.reach > far || row.x0.max(x1) + row.reach < near {
+            return None;
+        }
+        #[cfg(target_arch = "x86_64")]
+        let wide = width >= 8 && std::is_x86_feature_detected!("avx2");
+        Some(Brush { side: 1.0 / -row.ny, ahead: 1.0 / row.nx, row, y0, near, far, #[cfg(target_arch = "x86_64")] wide })
+    }
+
+    /// `pixels` are those of the row `y` of the layer.
+    #[inline(always)]
+    fn paint(&mut self, pixels: &mut [u8], y: usize) {
+        let Row { x0, nx, ny, length, reach, .. } = self.row;
         // The part of the row in the rectangle around the line: not too far to the side, nor past the ends.
-        let py = y as f32 - y0;
+        let py = y as f32 - self.y0;
         let (mut left, mut right) = (f32::NEG_INFINITY, f32::INFINITY);
-        for (slope, inverse, low, high) in [(-ny, side, -reach - py * nx, reach - py * nx), (nx, ahead, -reach - py * ny, length + reach - py * ny)] {
+        for (slope, inverse, low, high) in [(-ny, self.side, -reach - py * nx, reach - py * nx), (nx, self.ahead, -reach - py * ny, length + reach - py * ny)] {
             if slope.abs() > 1e-3 {
                 let (a, b) = (low * inverse, high * inverse);
                 left = left.max(a.min(b));
                 right = right.min(a.max(b));
             }
         }
-        let (left, right) = (left + x0, right + x0);
-        let (from, to) = ((left - 1.0).max(near), (right + 1.0).min(far));
+        let (from, to) = ((left + x0 - 1.0).max(self.near), (right + x0 + 1.0).min(self.far));
         if from > to {
-            continue;
+            return;
         }
-        let pixels = &mut layer[(y - base) * width * 4..][..width * 4];
         let (from, to) = (from as usize, to as usize + 1);
-        row.py = py;
+        self.row.py = py;
         #[cfg(target_arch = "x86_64")]
-        if wide {
+        if self.wide {
             // SAFETY: the processor has it.
-            unsafe { row.paint_avx2(pixels, from, to) };
-            continue;
+            return unsafe { self.row.paint_avx2(pixels, from, to) };
         }
-        row.paint(pixels, from, to);
+        self.row.paint(pixels, from, to);
     }
 }
 
@@ -787,6 +974,7 @@ impl Row {
 
     /// Pixels between two of the row that the line covers as a whole. Close to its edge some may be left out.
     #[inline(always)]
+    #[cfg(target_arch = "x86_64")]
     fn covered(&self, from: usize, to: usize) -> (usize, usize) {
         if self.inner <= 0.0 {
             return (to, to);
@@ -821,6 +1009,7 @@ impl Row {
     }
 
     #[inline(always)]
+    #[cfg(target_arch = "x86_64")]
     fn within(&self, left: f32, right: f32, from: usize, to: usize) -> (usize, usize) {
         let first = (left + self.x0 + 0.01).ceil().max(from as f32) as usize;
         let end = ((right + self.x0 - 0.01).floor() + 1.0).clamp(0.0, to as f32) as usize;
@@ -927,7 +1116,8 @@ impl Row {
         let across = _mm256_sub_ps(all(self.py * self.nx), _mm256_mul_ps(px, all(self.ny)));
         let distance = _mm256_add_ps(_mm256_mul_ps(off, off), _mm256_mul_ps(across, across));
         let near = _mm256_and_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(distance, all(self.reach * self.reach)), _mm256_castsi256_ps(meant));
-        if _mm256_movemask_ps(near) == 0 {
+        let some = _mm256_movemask_ps(near);
+        if some == 0 {
             return;
         }
         let whole = _mm256_cmp_ps::<_CMP_LE_OQ>(distance, all(self.inner));
@@ -938,36 +1128,42 @@ impl Row {
         }
         let edge = _mm256_min_ps(_mm256_max_ps(_mm256_sub_ps(all(self.reach), _mm256_sqrt_ps(distance)), zero), one);
         let cover = _mm256_and_ps(_mm256_blendv_ps(edge, one, whole), near);
-        blend_eight(to, cover, self.color);
+        // Thin lines have only a few pixels in a row.
+        let (low, high) = to.split_at_mut(16);
+        if some & 0x0F != 0 {
+            blend_four(low.try_into().unwrap(), _mm256_castps256_ps128(cover), self.color);
+        }
+        if some & 0xF0 != 0 {
+            blend_four(high.try_into().unwrap(), _mm256_extractf128_ps::<1>(cover), self.color);
+        }
     }
 }
 
-/// Eight pixels covered so much by a color.
+/// Four pixels covered so much by a color.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[inline]
-fn blend_eight(to: &mut [u8; 32], cover: std::arch::x86_64::__m256, color: [f32; 4]) {
+fn blend_four(to: &mut [u8; 16], cover: std::arch::x86_64::__m128, [r, g, b, a]: [f32; 4]) {
     use std::arch::x86_64::*;
     let (all, zero, one) = (_mm256_set1_ps, _mm256_setzero_ps(), _mm256_set1_ps(1.0));
     // Two pixels at a time, a number for each channel; nothing changes where the line does not cover anything.
-    let [r, g, b, a] = color;
-    let (color, alpha) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a));
-    let mut made = [_mm256_setzero_si256(); 4];
-    for (i, made) in made.iter_mut().enumerate() {
-        let i = i as i32 * 2;
-        let cover = _mm256_permutevar8x32_ps(cover, _mm256_setr_epi32(i, i, i, i, i + 1, i + 1, i + 1, i + 1));
-        // SAFETY: i is at most 6: 8 bytes from 24 on are the last ones.
-        let was = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(unsafe { _mm_loadl_epi64(to.as_ptr().add(i as usize * 4).cast()) }));
+    let (color, alpha, cover) = (_mm256_setr_ps(r, g, b, a, r, g, b, a), all(a), _mm256_castps128_ps256(cover));
+    // SAFETY: 16 bytes.
+    let was = unsafe { _mm_loadu_si128(to.as_ptr().cast()) };
+    let two = |was: __m128i, which: __m256i| {
+        let cover = _mm256_permutevar8x32_ps(cover, which);
         let over = _mm256_mul_ps(_mm256_mul_ps(color, cover), all(255.0));
-        let under = _mm256_mul_ps(was, _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
+        let under = _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(was)), _mm256_sub_ps(one, _mm256_mul_ps(alpha, cover)));
         let sum = _mm256_add_ps(_mm256_add_ps(over, under), all(0.5));
-        *made = _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)));
-    }
-    let words = _mm256_packus_epi16(_mm256_packs_epi32(made[0], made[1]), _mm256_packs_epi32(made[2], made[3]));
+        _mm256_cvttps_epi32(_mm256_min_ps(_mm256_max_ps(sum, zero), all(255.0)))
+    };
+    let first = two(was, _mm256_setr_epi32(0, 0, 0, 0, 1, 1, 1, 1));
+    let second = two(_mm_unpackhi_epi64(was, was), _mm256_setr_epi32(2, 2, 2, 2, 3, 3, 3, 3));
     // Packing goes by halves of the vectors.
-    let bytes = _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
-    // SAFETY: 32 bytes.
-    unsafe { _mm256_storeu_si256(to.as_mut_ptr().cast(), bytes) };
+    let words = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packs_epi32(first, second));
+    let bytes = _mm_packus_epi16(_mm256_castsi256_si128(words), _mm256_extracti128_si256::<1>(words));
+    // SAFETY: 16 bytes.
+    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), bytes) };
 }
 
 /// How a sprite is drawn, for stamps and snapshots.
@@ -1140,7 +1336,7 @@ mod tests {
                 }
             }
             let mut threads = was;
-            assert!(lines(&mut threads, &log, first, part, width, height));
+            assert!(lines(&mut threads, &log, first, part, width, height, &Default::default()));
             for (i, (a, b)) in threads.iter().zip(&want).enumerate() {
                 assert!(a.abs_diff(*b) <= 1, "round {round} by pixels at {i}: {a} {b}");
             }
@@ -1171,7 +1367,7 @@ mod tests {
         let part = Rect { left: 0, right: width, top: 0, bottom: height };
         let mut layer = vec![0; width * height * 4];
         let start = std::time::Instant::now();
-        assert!(lines(&mut layer, &log, 0, part, width, height));
+        assert!(lines(&mut layer, &log, 0, part, width, height, &Default::default()));
         println!("{count} lines of spirals: {:?}", start.elapsed());
         let start = std::time::Instant::now();
         let mut all = vec![0; width * height * 4];
@@ -1196,7 +1392,7 @@ mod tests {
             let part = Rect { left: 0, right: width, top: 0, bottom: height };
             let start = std::time::Instant::now();
             let mut layer = vec![0; width * height * 4];
-            assert!(lines(&mut layer, &log, 0, part, width, height));
+            assert!(lines(&mut layer, &log, 0, part, width, height, &Default::default()));
             println!("gaps {gaps}: {:?}", start.elapsed());
             let start = std::time::Instant::now();
             let mut all = vec![0; width * height * 4];

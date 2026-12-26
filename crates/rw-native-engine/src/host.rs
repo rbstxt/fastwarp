@@ -8,6 +8,7 @@
 use crate::audio::Audio;
 use crate::extensions::{Extensions, SpriteState};
 use crate::info::Info;
+use crate::inject::{body, ctl, sprite};
 use crate::input::Input;
 use crate::project::{Clock, Random};
 use crate::render::{Bounds, Renderer};
@@ -32,6 +33,9 @@ pub mod at {
     pub const VISIBLE: u32 = 100;
     pub const DRAGGABLE: u32 = 104;
     pub const ROTATION_STYLE: u32 = 108;
+    /// The number of the sprite.
+    pub const SPRITE: u32 = 112;
+    /// 0 for the sprite itself.
     pub const CLONE_ID: u32 = 116;
     pub const IS_STAGE: u32 = 124;
     pub const PEN_COLOR: u32 = 136;
@@ -67,6 +71,8 @@ pub mod io {
     pub const WARP_CLOCK: u32 = 388;
     /// How many turns a script may take without coming back, which the scheduler in wasm sets.
     pub const TURNS: u32 = 416;
+    /// The pen command buffer lies so far behind.
+    pub const PEN: u32 = 512;
 }
 
 /// Offsets in the pen command buffer.
@@ -94,7 +100,6 @@ pub struct Wasm {
     pub root_remove: TypedFunc<i32, ()>,
     pub list_root: TypedFunc<i32, ()>,
     pub list_copy: TypedFunc<(i32, i32), ()>,
-    pub list_drop: TypedFunc<i32, ()>,
     pub cmd_reset: TypedFunc<(), ()>,
     pub gc_maybe: TypedFunc<(), ()>,
     pub goto: TypedFunc<(i32, f64, f64), ()>,
@@ -108,6 +113,7 @@ pub struct Wasm {
     pub pen_param_change: TypedFunc<(i32, i32, f64), ()>,
     /// JavaScript's `undefined` as text, in engines that have it.
     pub undefined: Option<TypedFunc<(), i64>>,
+    pub look_keep: Option<TypedFunc<(i32, i32), ()>>,
     pub run: Option<TypedFunc<(i32, i32, i32), i32>>,
     /// The passes over all threads (`inject.rs`).
     pub pass: Option<TypedFunc<(f64, i32), i32>>,
@@ -119,6 +125,8 @@ pub struct Sprite {
     pub name: String,
     pub costumes: Vec<String>,
     pub sounds: Vec<Sound>,
+    /// Which sound a text of the project itself means here.
+    pub sound_names: Addresses<Option<usize>>,
     pub variables: Vec<(String, u32)>,
     /// Offsets of the list headers in the block of variables.
     pub lists: Vec<u32>,
@@ -127,8 +135,8 @@ pub struct Sprite {
     vars_size: u32,
     /// Global numbers of its scripts, in order.
     pub scripts: Vec<u32>,
-    /// Clones that are gone, with their memory and their threads' records.
-    spare: Vec<TargetId>,
+    /// Addresses of the sprite itself and its clones, and `ctl::LAYERS` when they were put together.
+    family: (u32, Vec<u32>),
 }
 
 pub struct Sound {
@@ -180,23 +188,22 @@ pub struct Starts {
     pub receivers: Receivers,
 }
 
+/// A sprite or clone. Compiled code makes and deletes clones too (`inject::make`, `inject::delete`), so what there is of them
+/// is in the runtime's memory (`inject::body`); this one stays when a clone is gone, for the next that gets its memory.
+/// Until then it holds nothing of what a clone starts without, or else `body::SPECIAL` says so.
 pub struct Target {
     pub sprite: u32,
     pub ptr: u32,
     pub vars: u32,
-    pub original: TargetId,
+    /// Address of its `inject::body`.
+    pub body: u32,
     pub is_original: bool,
     pub is_stage: bool,
-    pub disposed: bool,
     pub dragging: bool,
-    /// The sprite itself and its clones; only the original has them.
-    pub family: Vec<TargetId>,
     pub pitch: f64,
     pub pan: f64,
     pub extension: SpriteState,
     pub bubble: Bubble,
-    /// Where the thread of each script of the sprite is, or 0 before its first start.
-    pub records: Vec<u32>,
 }
 
 pub struct Ask {
@@ -238,6 +245,7 @@ pub struct Host {
     pub io: u32,
     pub cmd: u32,
     look: u32,
+    pub ahead: crate::ahead::Ahead,
     pub gc: crate::gc::Gc,
     pub random: Random,
     pub clock: Clock,
@@ -258,22 +266,21 @@ pub struct Host {
     messages: Addresses<Option<u32>>,
     /// The same for texts that name sprites.
     named: Addresses<Option<TargetId>>,
+    /// And for those that name what a sprite may touch.
+    touched: Addresses<Touched>,
     /// The project's own data, which stays where it is.
     pub image: (u32, u32),
     names: HashMap<String, TargetId, std::hash::BuildHasherDefault<NameHasher>>,
     pub targets: Slab<Target>,
-    /// In the order they came in.
-    order: Vec<TargetId>,
-    /// From back to front.
-    pub layers: Vec<TargetId>,
-    pointers: Vec<u32>,
-    pointers_old: bool,
-    by_ptr: Addresses<TargetId>,
+    /// The sprites themselves, by number.
+    originals: Vec<TargetId>,
+    /// Addresses of all targets from back to front, and `ctl::LAYERS` when they were put together.
+    pub(crate) pointers: (u32, Vec<u32>),
     pub stage: TargetId,
-    /// Clones that are gone, and the pass in which they went.
-    gone: std::collections::VecDeque<(TargetId, u32)>,
-    clones: u32,
-    clone_ids: i32,
+    /// Address of a list without items.
+    nothing: u32,
+    /// The runtime keeps its lists as gc.rs knows it.
+    knows_roots: bool,
     pub threads: Table,
     /// While not all of the project's code is compiled.
     pub parts: Option<Box<crate::lazy::Parts>>,
@@ -285,7 +292,7 @@ pub struct Host {
     asks: Vec<Ask>,
     ask_ids: u32,
     /// How often anything was said.
-    said: u32,
+    pub(crate) said: u32,
     /// Ends of "say for 2 seconds": when, who, and the `usage` of the bubble to take away.
     unsay: Vec<(f64, TargetId, u32)>,
     /// When this frame began. What scratch-vm waits for with a promise ends only between two frames.
@@ -322,11 +329,11 @@ impl std::hash::Hasher for NameHasher {
     }
 }
 
-type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
+pub type Addresses<T> = HashMap<u32, T, std::hash::BuildHasherDefault<AddressHasher>>;
 
 /// Addresses are well spread once their low bits are gone.
 #[derive(Default)]
-struct AddressHasher(u64);
+pub struct AddressHasher(u64);
 
 impl std::hash::Hasher for AddressHasher {
     fn finish(&self) -> u64 { self.0 }
@@ -399,6 +406,7 @@ impl Host {
             io: 0,
             cmd: 0,
             look: 0,
+            ahead: Default::default(),
             gc: Default::default(),
             random,
             clock,
@@ -415,18 +423,15 @@ impl Host {
             by_name: HashMap::new(),
             messages: Addresses::default(),
             named: Addresses::default(),
+            touched: Default::default(),
             image: (0, 0),
             names: HashMap::default(),
             targets: Slab::default(),
-            order: Vec::new(),
-            layers: Vec::new(),
-            pointers: Vec::new(),
-            pointers_old: true,
-            by_ptr: HashMap::default(),
+            originals: Vec::new(),
+            pointers: Default::default(),
             stage: TargetId::NONE,
-            gone: Default::default(),
-            clones: 0,
-            clone_ids: 0,
+            nothing: 0,
+            knows_roots: false,
             threads: Table::default(),
             handles: Slab::numbered(),
             rests: Vec::new(),
@@ -457,13 +462,9 @@ impl Host {
     pub fn wasm(&self) -> &Wasm { self.wasm.as_ref().expect("the runtime is there before anything runs") }
     pub fn now(&self) -> f64 { self.clock.now() }
 
-    #[inline]
-    pub fn target_at(&self, ptr: i32) -> Option<TargetId> { self.by_ptr.get(&(ptr as u32)).copied() }
     pub fn list_named(&self, name: &str) -> Option<u32> {
         self.sprites.iter().find_map(|s| s.list_names.iter().position(|n| n == name).map(|i| s.vars + s.lists[i]))
     }
-    /// Sprites and clones in the order they came in.
-    pub fn in_order(&self) -> &[TargetId] { &self.order }
     pub fn target_named(&self, name: &str) -> Option<TargetId> { self.names.get(name).copied() }
 
     pub fn starts(&self, index: u32) -> &Starts { &self.starts[index as usize] }
@@ -545,62 +546,62 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
         }
         for list in &t.lists {
             wasm.list_root.call(cx.as_context_mut(), list.addr as i32)?;
+            let known = mem(cx).u32(mem(cx).u32(crate::gc::LIST_ROOTS) + 4) == list.addr;
+            cx.data_mut().knows_roots = known;
         }
     }
 
+    let c = cx.data().threads.ctl;
     let mut layers = Vec::new();
     let count = info.targets.len();
+    let sprites = wasm.alloc.call(cx.as_context_mut(), (count as u32 * sprite::SIZE + 16) as i32)? as u32;
+    cx.data_mut().nothing = sprites + count as u32 * sprite::SIZE;
     for (i, t) in info.targets.into_iter().enumerate() {
         let sprite = Sprite {
             name: t.name,
             costumes: t.costumes.into_iter().map(|c| c.name).collect(),
             sounds: t.sounds.into_iter().map(|s| Sound { there: there(&s.md5ext), seconds: if s.rate > 0.0 { s.sample_count / s.rate } else { 0.0 }, name: s.name }).collect(),
+            sound_names: Addresses::default(),
             lists: t.lists.iter().map(|l| l.addr.wrapping_sub(t.vars)).collect(),
             list_names: t.lists.into_iter().map(|l| l.name).collect(),
             variables: t.variables.into_iter().map(|v| (v.name, v.addr)).collect(),
             vars: t.vars,
             vars_size: t.vars_size,
             scripts: Vec::new(),
-            spare: Vec::new(),
+            family: Default::default(),
         };
-        let h = cx.data_mut();
+        let (_, h) = split(cx);
         let id = h.targets.insert(Target {
             sprite: i as u32,
             ptr: t.ptr,
             vars: t.vars,
-            original: TargetId::NONE,
+            body: 0,
             is_original: true,
             is_stage: t.is_stage,
-            disposed: false,
             dragging: false,
-            family: Vec::new(),
             pitch: 0.0,
             pan: 0.0,
             extension: SpriteState::default(),
             bubble: Bubble::default(),
-            records: Vec::new(),
         });
-        let target = h.targets.get_mut(id).unwrap();
-        target.original = id;
-        target.family.push(id);
         if t.is_stage && h.stage == TargetId::NONE {
             h.stage = id;
         }
         if !t.is_stage {
             h.names.entry(sprite.name.clone()).or_insert(id);
         }
-        h.order.push(id);
-        h.by_ptr.insert(t.ptr, id);
+        h.originals.push(id);
         layers.push((!t.is_stage, t.layer_order, id));
         h.sprites.push(sprite);
     }
     layers.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
 
     let h = cx.data_mut();
-    h.layers = layers.into_iter().map(|l| l.2).collect();
     if h.stage == TargetId::NONE {
-        h.stage = h.order.first().copied().unwrap_or(TargetId::NONE);
+        h.stage = h.originals.first().copied().unwrap_or(TargetId::NONE);
     }
+    // Sprites with scripts that something else than a new clone starts.
+    let mut hear = vec![false; count];
     for (index, s) in info.scripts.into_iter().enumerate() {
         let index = index as u32;
         let Some(sprite) = h.sprites.get_mut(s.target as usize) else { continue };
@@ -608,6 +609,7 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
         sprite.scripts.push(index);
         h.scripts.push(Script { sprite: s.target, local, func: s.func, frame: s.frame });
         let Some(hat) = Hat::NAMES.iter().find(|n| n.0 == s.hat).map(|n| n.1) else { continue };
+        hear[s.target as usize] |= hat != Hat::Clone;
         let starts = &mut h.starts;
         let mut fresh = || {
             starts.push(Starts { restarts: matches!(hat, Hat::Flag | Hat::Broadcast | Hat::Click | Hat::Backdrop), scripts: vec![Vec::new(); count], receivers: Receivers::default() });
@@ -619,13 +621,54 @@ pub fn install(cx: &mut Cx, info: Info, settings: &Settings, there: &dyn Fn(&str
             h.starts[list as usize].scripts[s.target as usize].push(index);
         }
     }
-    for id in h.order.clone() {
-        let target = h.targets.get_mut(id).unwrap();
-        target.records = vec![0; h.sprites[target.sprite as usize].scripts.len()];
-    }
     h.extensions.edges = info.edges;
+    for (i, hears) in hear.into_iter().enumerate() {
+        install_sprite(cx, i as u32, sprites + i as u32 * sprite::SIZE, hears)?;
+    }
+    let (m, h) = split(cx);
+    let mut m = MemMut(m);
+    m.set_u32(h.nothing + 12, 1);
+    for (word, value) in [(ctl::SPRITES, sprites), (ctl::COUNT, count as u32), (ctl::MOST, h.max_clones), (ctl::LAYERS, 1)] {
+        m.set_u32(c + word, value);
+    }
+    // Names lead to the first sprite of many.
+    for (i, name) in h.sprites.iter().map(|s| &s.name).enumerate() {
+        let called = h.target_named(name).and_then(|id| h.targets.get(id)).map_or(0, |t| t.body);
+        m.set_u32(sprites + i as u32 * sprite::SIZE + sprite::CALLED, called);
+    }
+    let layers: Vec<u32> = layers.into_iter().filter_map(|l| h.targets.get(l.2)).map(|t| t.body).collect();
+    put_in_layers(&mut m, c, &layers);
     let scripts = h.scripts.len();
     crate::scheduler::install(cx, scripts)
+}
+
+/// Tells compiled code what clones of a sprite are like.
+fn install_sprite(cx: &mut Cx, i: u32, at: u32, hears: bool) -> Result<()> {
+    let h = cx.data();
+    let kind = &h.sprites[i as usize];
+    let (scripts, id) = (kind.scripts.len() as u32, h.originals[i as usize]);
+    let born: Vec<u32> = h.hat(Hat::Clone).map_or(&[][..], |starts| &h.starts(starts).scripts[i as usize]).iter().map(|s| body::RECORDS + h.scripts[*s as usize].local * 4).collect();
+    let lists = kind.lists.clone();
+    let end = lists.iter().copied().min().unwrap_or(kind.vars_size);
+    let mixed = end % 8 != 0 || end + lists.len() as u32 * 16 != kind.vars_size;
+    let alloc = h.wasm().alloc.clone();
+    let places = alloc.call(cx.as_context_mut(), ((lists.len() + born.len()).max(1) * 4) as i32)? as u32;
+    let own = alloc.call(cx.as_context_mut(), (body::RECORDS + scripts * 4) as i32)? as u32;
+    let (m, h) = split(cx);
+    let mut m = MemMut(m);
+    lists.iter().chain(&born).enumerate().for_each(|(i, place)| m.set_u32(places + i as u32 * 4, *place));
+    let target = h.targets.get_mut(id).unwrap();
+    target.body = own;
+    let (lists, count) = (lists.len() as u32, born.len() as u32);
+    for (word, value) in [(sprite::OWN, own), (sprite::VARIABLES, if mixed { sprite::MIXED } else { end }), (sprite::LISTS, lists), (sprite::LIST_PLACES, places), (sprite::SCRIPTS, scripts), (sprite::BORN, count), (sprite::BORN_PLACES, places + lists * 4), (sprite::HEARS, hears as u32)] {
+        m.set_u32(at + word, value);
+    }
+    // No clone is made of the stage.
+    let state = if target.is_stage { body::SPECIAL } else { 0 };
+    for (word, value) in [(body::TARGET, target.ptr), (body::VARS, target.vars), (body::SPRITE, at), (body::SLOT, id.slot()), (body::STATE, state)] {
+        m.set_u32(own + word, value);
+    }
+    Ok(())
 }
 
 /// The address of a text of the project itself.
@@ -689,67 +732,128 @@ pub fn variable(h: &Host, id: TargetId, name: &str) -> Option<u32> {
     Some(target.vars.wrapping_add(addr.wrapping_sub(sprite.vars)))
 }
 
+/// The sprite or clone with this address, if it is still there.
+#[inline]
+pub fn target_at(cx: &Cx, ptr: i32) -> Option<TargetId> {
+    let (m, h, ptr) = (mem(cx), cx.data(), ptr as u32);
+    let own = || m.u32(m.u32(h.threads.ctl + ctl::SPRITES) + m.u32(ptr + at::SPRITE) * sprite::SIZE + sprite::OWN);
+    let body = if m.u32(ptr + at::CLONE_ID) != 0 { ptr + at::END } else { own() };
+    (m.u32(body + body::STATE) & body::GONE == 0).then(|| h.targets.key_at(m.u32(body + body::SLOT))).flatten()
+}
+
+/// The bodies of all sprites and clones, from front to back.
+pub fn from_front<'a>(m: Mem<'a>, h: &Host) -> impl Iterator<Item = u32> + use<'a> {
+    let first = m.u32(h.threads.ctl + ctl::FRONT);
+    std::iter::successors(Some(first), move |body| Some(m.u32(body + body::BEHIND))).take_while(|body| *body != 0)
+}
+
+/// Puts these bodies on each other, from back to front.
+fn put_in_layers(m: &mut MemMut, c: u32, all: &[u32]) {
+    let at = |i: usize| all.get(i).copied().unwrap_or(0);
+    for (i, body) in all.iter().enumerate() {
+        m.set_u32(body + body::BEHIND, at(i.wrapping_sub(1)));
+        m.set_u32(body + body::BEFORE, at(i + 1));
+    }
+    m.set_u32(c + ctl::BACK, at(0));
+    m.set_u32(c + ctl::FRONT, all.last().copied().unwrap_or(0));
+}
+
+/// Takes a body out of the layers.
+fn unlink(m: &mut MemMut, c: u32, body: u32) {
+    let (behind, before) = (m.u32(body + body::BEHIND), m.u32(body + body::BEFORE));
+    m.set_u32(if behind == 0 { c + ctl::BACK } else { behind + body::BEFORE }, before);
+    m.set_u32(if before == 0 { c + ctl::FRONT } else { before + body::BEHIND }, behind);
+}
+
+/// Puts a body just before another one, or behind all.
+fn link(m: &mut MemMut, c: u32, body: u32, behind: u32) {
+    let after = if behind == 0 { c + ctl::BACK } else { behind + body::BEFORE };
+    let before = m.u32(after);
+    m.set_u32(after, body);
+    m.set_u32(if before == 0 { c + ctl::FRONT } else { before + body::BEHIND }, body);
+    m.set_u32(body + body::BEHIND, behind);
+    m.set_u32(body + body::BEFORE, before);
+}
+
+fn count(m: &mut MemMut, word: u32) -> u32 {
+    let n = m.u32(word).wrapping_add(1);
+    m.set_u32(word, n);
+    n
+}
+
+/// Notes that something of the host is about a sprite or clone. Compiled code then leaves it to the host to delete that.
+pub fn know(cx: &mut Cx, id: TargetId) { set_state(cx, id, |_| (body::KNOWN, true)); }
+
+/// Notes whether a clone of it gets something that only the host has. After each change of what `make_clone` copies of a `Target`.
+pub fn effects_changed(cx: &mut Cx, id: TargetId) { set_state(cx, id, |t| (body::SPECIAL, t.is_stage || (t.pitch, t.pan) != (0.0, 0.0) || t.extension != SpriteState::default())); }
+
+fn set_state(cx: &mut Cx, id: TargetId, bit: impl Fn(&Target) -> (u32, bool)) {
+    let (m, h) = split(cx);
+    let Some(target) = h.targets.get(id) else { return };
+    let (mut m, word, (bit, on)) = (MemMut(m), target.body + body::STATE, bit(target));
+    m.set_u32(word, m.u32(word) & !bit | if on { bit } else { 0 });
+}
+
+/// `inject::make` does the same where nothing of it needs the host.
 pub fn make_clone(cx: &mut Cx, source: TargetId) -> Result<()> {
-    let h = cx.data();
+    let (m, h) = split(cx);
+    let (mut m, c) = (MemMut(m), h.threads.ctl);
     let Some(from) = h.targets.get(source) else { return Ok(()) };
-    if from.is_stage || h.clones >= h.max_clones {
+    if from.is_stage || m.u32(c + ctl::CLONES) >= h.max_clones {
         return Ok(());
     }
-    if !h.gone.is_empty() {
-        free_disposed(cx, false)?;
-    }
-    let h = cx.data_mut();
-    let from = h.targets.get(source).unwrap();
     let (pitch, pan, extension) = (from.pitch, from.pan, from.extension.clone());
-    let (sprite, from, from_vars, original) = (from.sprite, from.ptr, from.vars, from.original);
-    let kind = &mut h.sprites[sprite as usize];
-    let (size, has_lists) = (kind.vars_size, !kind.lists.is_empty());
-    let id = match kind.spare.pop() {
-        Some(spare) => spare,
-        None => new_clone(cx, sprite, from_vars)?,
+    let (number, from, from_vars, from_body) = (from.sprite, from.ptr, from.vars, from.body);
+    // The memory of one that went before this pass, if there is any: a script of it may still be running.
+    let kind = m.u32(from_body + body::SPRITE);
+    let spare = m.u32(kind + sprite::GONE);
+    let body = if spare != 0 && m.u32(spare + body::PASS) != m.u32(c + ctl::PASSES) {
+        let next = m.u32(spare + body::NEXT);
+        m.set_u32(kind + sprite::GONE, next);
+        if m.u32(kind + sprite::LITTER) == spare {
+            m.set_u32(kind + sprite::LITTER, next);
+        }
+        spare
+    } else {
+        new_body(cx, number, kind, from_vars)?
     };
     let (m, h) = split(cx);
-    h.clone_ids += 1;
-    let clone_id = h.clone_ids;
+    let id = h.targets.key_at(Mem(m).u32(body + body::SLOT)).expect("a body has its target");
     let clone = h.targets.get_mut(id).unwrap();
-    (clone.original, clone.disposed, clone.dragging) = (original, false, false);
     (clone.pitch, clone.pan, clone.extension) = (pitch, pan, extension);
     let (ptr, vars) = (clone.ptr, clone.vars);
     m.copy_within(from as usize..(from + at::END) as usize, ptr as usize);
+    let size = h.sprites[number as usize].vars_size;
     if size > 0 {
-        m.copy_within(from_vars as usize..(from_vars + size) as usize, vars as usize);
-        for &list in &h.sprites[sprite as usize].lists {
-            m[(vars + list) as usize..(vars + list) as usize + 16].fill(0);
+        // The lists in between keep what they have until they are copied.
+        let mut start = 0;
+        for list in in_place(&h.sprites[number as usize].lists).chain([size]) {
+            m.copy_within((from_vars + start) as usize..(from_vars + list) as usize, (vars + start) as usize);
+            start = list + 16;
         }
     }
-    {
-        let mut m = MemMut(m);
-        m.set_i32(ptr + at::CLONE_ID, clone_id);
-        m.set_i32(ptr + at::DRAGGABLE, m.i32(ptr + at::DRAGGABLE) & 1);
-        m.set_i32(ptr + at::IS_STAGE, 0);
-        // As in RenderedTarget.makeClone the volume is not copied.
-        m.set_f64(ptr + at::VOLUME, 100.0);
-        m.set_u32(ptr + at::VARS, vars);
+    let mut m = MemMut(m);
+    let clone_id = count(&mut m, c + ctl::CLONE_ID);
+    m.set_u32(ptr + at::CLONE_ID, clone_id);
+    m.set_i32(ptr + at::DRAGGABLE, m.i32(ptr + at::DRAGGABLE) & 1);
+    m.set_i32(ptr + at::IS_STAGE, 0);
+    // As in RenderedTarget.makeClone the volume is not copied.
+    m.set_f64(ptr + at::VOLUME, 100.0);
+    m.set_u32(ptr + at::VARS, vars);
+    m.set_u32(body + body::STATE, 0);
+    effects_changed(cx, id);
+    let list_copy = cx.data().wasm().list_copy.clone();
+    for i in 0..cx.data().sprites[number as usize].lists.len() {
+        let list = cx.data().sprites[number as usize].lists[i];
+        list_copy.call(cx.as_context_mut(), ((vars + list) as i32, (from_vars + list) as i32))?;
     }
-    if has_lists {
-        let (list_root, list_copy) = (h.wasm().list_root.clone(), h.wasm().list_copy.clone());
-        for i in 0..cx.data().sprites[sprite as usize].lists.len() {
-            let list = cx.data().sprites[sprite as usize].lists[i];
-            list_root.call(cx.as_context_mut(), (vars + list) as i32)?;
-            list_copy.call(cx.as_context_mut(), ((vars + list) as i32, (from_vars + list) as i32))?;
-        }
-    }
-    let h = cx.data_mut();
-    h.clones += 1;
-    if let Some(original) = h.targets.get_mut(original) {
-        original.family.push(id);
-    }
-    h.order.push(id);
-    h.by_ptr.insert(ptr, id);
-    // Just behind the one it was made from.
-    let place = h.layers.iter().rposition(|t| *t == source).unwrap_or(h.layers.len());
-    h.layers.insert(place.max(1).min(h.layers.len()), id);
-    layers_changed(cx);
+    // Just behind the one it was made from, but never behind all.
+    let (m, _) = split(cx);
+    let mut m = MemMut(m);
+    let behind = m.u32(from_body + body::BEHIND);
+    link(&mut m, c, body, if behind == 0 { from_body } else { behind });
+    count(&mut m, c + ctl::CLONES);
+    layers_changed(cx, body);
     // As updateAllDrawableProperties does: a loop that makes clones goes round once in a frame.
     if mem(cx).i32(ptr + at::VISIBLE) != 0 {
         request_redraw(cx);
@@ -761,104 +865,118 @@ pub fn make_clone(cx: &mut Cx, source: TargetId) -> Result<()> {
 }
 
 /// Memory for a clone. One that has no variables shares the block of the sprite, which it never looks into.
-fn new_clone(cx: &mut Cx, sprite: u32, sprite_vars: u32) -> Result<TargetId> {
+fn new_body(cx: &mut Cx, number: u32, kind: u32, sprite_vars: u32) -> Result<u32> {
     let h = cx.data();
-    let (alloc, root_add) = (h.wasm().alloc.clone(), h.wasm().root_add.clone());
-    let (size, scripts) = (h.sprites[sprite as usize].vars_size, h.sprites[sprite as usize].scripts.len());
-    let ptr = alloc.call(cx.as_context_mut(), at::END as i32)? as u32;
-    let mut vars = sprite_vars;
-    if size > 0 {
-        vars = alloc.call(cx.as_context_mut(), size as i32)? as u32;
-        // Known to the collector before anything is copied: copying a list can allocate.
-        root_add.call(cx.as_context_mut(), (vars as i32, size as i32))?;
+    let own = &h.sprites[number as usize];
+    let (size, lists, scripts) = (own.vars_size, own.lists.clone(), own.scripts.len() as u32);
+    let records = (at::END + body::RECORDS + scripts * 4).next_multiple_of(16);
+    let ptr = crate::scheduler::take_room(cx, |t| &mut t.clones, records + lists.len() as u32 * 16, false)?;
+    let vars = if size > 0 { crate::scheduler::take_room(cx, |t| &mut t.variables, size, true)? } else { sprite_vars };
+    let (m, h) = split(cx);
+    let mut m = MemMut(m);
+    // As rt_list_root does, but that goes through all lists there are.
+    for (i, list) in lists.iter().enumerate().filter(|_| h.knows_roots) {
+        let root = ptr + records + i as u32 * 16;
+        m.set_u32(root, m.u32(crate::gc::LIST_ROOTS));
+        m.set_u32(root + 4, vars + list);
+        m.set_u32(crate::gc::LIST_ROOTS, root);
     }
-    Ok(cx.data_mut().targets.insert(Target {
-        sprite,
-        ptr,
-        vars,
-        original: TargetId::NONE,
-        is_original: false,
-        is_stage: false,
-        disposed: false,
-        dragging: false,
-        family: Vec::new(),
-        pitch: 0.0,
-        pan: 0.0,
-        extension: SpriteState::default(),
-        bubble: Bubble::default(),
-        records: vec![0; scripts],
-    }))
+    let body = ptr + at::END;
+    let id = h.targets.insert(Target { sprite: number, ptr, vars, body, is_original: false, is_stage: false, dragging: false, pitch: 0.0, pan: 0.0, extension: SpriteState::default(), bubble: Bubble::default() });
+    for (word, value) in [(body::TARGET, ptr), (body::VARS, vars), (body::SPRITE, kind), (body::SLOT, id.slot())] {
+        m.set_u32(body + word, value);
+    }
+    if !h.knows_roots {
+        let list_root = h.wasm().list_root.clone();
+        for list in lists {
+            list_root.call(cx.as_context_mut(), (vars + list) as i32)?;
+        }
+    }
+    Ok(body)
 }
 
 /// Takes a clone away. Its memory goes to the next clone after this pass, since a script of it may still be running.
+/// `inject::delete` does the same for one that the host has nothing of.
 pub fn dispose(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()> {
-    let Some(target) = cx.data_mut().targets.get_mut(id) else { return Ok(()) };
-    if target.disposed || target.is_original {
+    let Some(target) = cx.data().targets.get(id).filter(|t| !t.is_original) else { return Ok(()) };
+    let (ptr, body) = (target.ptr, target.body);
+    if mem(cx).u32(body + body::STATE) & body::GONE != 0 {
         return Ok(());
     }
-    target.disposed = true;
-    let (ptr, original) = (target.ptr, target.original);
     stop_scripts_of(cx, id, except)?;
     let visible = mem(cx).i32(ptr + at::VISIBLE) != 0;
     say(cx, id, "", false);
-    let pass = crate::scheduler::passes(cx);
-    let h = cx.data_mut();
-    remove_last(&mut h.layers, id);
-    remove_last(&mut h.order, id);
-    h.by_ptr.remove(&ptr);
-    if let Some(original) = h.targets.get_mut(original) {
-        remove_last(&mut original.family, id);
+    let (m, h) = split(cx);
+    let (mut m, c) = (MemMut(m), h.threads.ctl);
+    // Nothing finds it by its old name.
+    if let Some(target) = h.targets.rename(id).and_then(|id| h.targets.get_mut(id)) {
+        (target.pitch, target.pan, target.extension, target.bubble, target.dragging) = (0.0, 0.0, SpriteState::default(), Bubble::default(), false);
     }
-    h.clones -= 1;
-    h.gone.push_back((id, pass));
+    unlink(&mut m, c, body);
+    m.set_u32(c + ctl::CLONES, m.u32(c + ctl::CLONES) - 1);
+    let kind = m.u32(body + body::SPRITE);
+    for (word, value) in [(body::STATE, body::GONE), (body::PASS, m.u32(c + ctl::PASSES)), (body::NEXT, 0)] {
+        m.set_u32(body + word, value);
+    }
+    let last = if m.u32(kind + sprite::GONE) == 0 { kind + sprite::GONE } else { m.u32(kind + sprite::LAST) + body::NEXT };
+    m.set_u32(last, body);
+    m.set_u32(kind + sprite::LAST, body);
+    if m.u32(kind + sprite::LITTER) == 0 {
+        m.set_u32(kind + sprite::LITTER, body);
+    }
     h.picture_changed = true;
-    layers_changed(cx);
+    layers_changed(cx, body);
     if visible {
         request_redraw(cx);
     }
     Ok(())
 }
 
-fn remove_last<T: PartialEq>(list: &mut Vec<T>, item: T) {
-    if let Some(i) = list.iter().rposition(|x| *x == item) {
-        list.remove(i);
-    }
-}
-
-/// Clones that went before this pass, or, between two frames, `all` of them make room for new ones.
-fn free_disposed(cx: &mut Cx, all: bool) -> Result<()> {
-    let pass = crate::scheduler::passes(cx);
-    while let Some(&(id, gone)) = cx.data().gone.front()
-        && (all || gone != pass)
-    {
-        let h = cx.data_mut();
-        h.gone.pop_front();
-        // Nothing finds it by its old name.
-        let Some(id) = h.targets.rename(id) else { continue };
-        let target = h.targets.get(id).unwrap();
-        let vars = target.vars;
-        let kind = &h.sprites[target.sprite as usize];
-        if !kind.lists.is_empty() {
-            let drop = h.wasm().list_drop.clone();
-            for list in kind.lists.clone() {
-                drop.call(cx.as_context_mut(), (vars + list) as i32)?;
-            }
-        }
+/// Between two frames, clones that are gone let go of their values. The next clones may well get them in the same frame.
+fn drop_litter(cx: &mut Cx) -> Result<()> {
+    let sprites = mem(cx).u32(cx.data().threads.ctl + ctl::SPRITES);
+    for number in 0..cx.data().sprites.len() {
         let (m, h) = split(cx);
-        let kind = &mut h.sprites[h.targets.get(id).unwrap().sprite as usize];
-        if kind.vars_size > 0 {
-            // Still known to the collector, and empty to it.
-            m[vars as usize..(vars + kind.vars_size) as usize].fill(0);
+        let mut m = MemMut(m);
+        let word = sprites + number as u32 * sprite::SIZE + sprite::LITTER;
+        let mut body = m.u32(word);
+        if body == 0 {
+            continue;
         }
-        kind.spare.push(id);
+        m.set_u32(word, 0);
+        let kind = &h.sprites[number];
+        if kind.vars_size == 0 {
+            continue;
+        }
+        let (list_copy, nothing) = (h.wasm().list_copy.clone(), h.nothing);
+        while body != 0 {
+            let vars = mem(cx).u32(body + body::VARS);
+            for i in 0..cx.data().sprites[number].lists.len() {
+                let list = vars + cx.data().sprites[number].lists[i];
+                if mem(cx).u32(list) != 0 {
+                    list_copy.call(cx.as_context_mut(), (list as i32, nothing as i32))?;
+                }
+            }
+            let (m, h) = split(cx);
+            let kind = &h.sprites[number];
+            let mut start = 0;
+            for list in in_place(&kind.lists).chain([kind.vars_size]) {
+                m[(vars + start) as usize..(vars + list) as usize].fill(0);
+                start = list + 16;
+            }
+            body = Mem(m).u32(body + body::NEXT);
+        }
     }
     Ok(())
 }
 
 pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> Result<()> {
-    for i in 0..cx.data().targets.get(id).map_or(0, |t| t.records.len()) {
-        let record = cx.data().targets.get(id).map_or(0, |t| t.records[i]);
-        crate::scheduler::stop_record(cx, record, except)?;
+    if let Some(target) = cx.data().targets.get(id) {
+        let (records, scripts) = (target.body + body::RECORDS, cx.data().sprites[target.sprite as usize].scripts.len() as u32);
+        for i in 0..scripts {
+            let record = mem(cx).u32(records + i * 4);
+            crate::scheduler::stop_record(cx, record, except)?;
+        }
     }
     let h = cx.data_mut();
     h.audio.stop_target(id);
@@ -872,48 +990,104 @@ pub fn stop_scripts_of(cx: &mut Cx, id: TargetId, except: Option<ThreadId>) -> R
 }
 
 impl Host {
-    /// Moves a sprite so many layers up, or down. It is the new place that loses its fraction, so half a layer down
-    /// is one, and half a layer up none.
-    fn move_layer(&mut self, id: TargetId, delta: f64) {
-        let Some(old) = self.layers.iter().position(|t| *t == id) else { return };
-        self.layers.remove(old);
-        let place = old as f64 + delta;
-        let mut new = if place > self.layers.len() as f64 { self.layers.len() } else if place > 0.0 { place as usize } else { 0 };
-        if new == 0 {
-            new = self.layers.first().and_then(|t| self.targets.get(*t)).is_some_and(|t| t.is_stage) as usize;
+    /// Addresses of all targets from back to front.
+    fn refresh_pointers(&mut self, m: &[u8]) {
+        let layers = Mem(m).u32(self.threads.ctl + ctl::LAYERS);
+        if self.pointers.0 != layers {
+            let (m, mut all) = (Mem(m), std::mem::take(&mut self.pointers.1));
+            all.clear();
+            all.extend(from_front(m, self).map(|body| m.u32(body + body::TARGET)));
+            all.reverse();
+            self.pointers = (layers, all);
         }
-        self.layers.insert(new, id);
     }
 
-    /// Addresses of all targets from back to front.
-    fn refresh_pointers(&mut self) {
-        if self.pointers_old {
-            self.pointers.clear();
-            self.pointers.extend(self.layers.iter().filter_map(|t| self.targets.get(*t)).map(|t| t.ptr));
-            self.pointers_old = false;
+    /// Addresses of a sprite and its clones.
+    fn family(&mut self, m: &[u8], number: u32) -> &[u32] {
+        let (m, c) = (Mem(m), self.threads.ctl);
+        let layers = m.u32(c + ctl::LAYERS);
+        if self.sprites[number as usize].family.0 != layers {
+            let kind = m.u32(c + ctl::SPRITES) + number * sprite::SIZE;
+            let mut all = std::mem::take(&mut self.sprites[number as usize].family.1);
+            all.clear();
+            all.extend(from_front(m, self).filter(|body| m.u32(body + body::SPRITE) == kind).map(|body| m.u32(body + body::TARGET)));
+            self.sprites[number as usize].family = (layers, all);
         }
+        &self.sprites[number as usize].family.1
     }
+
 }
 
-/// `mode` 0: to the front, 1: to the back, else `amount` layers.
+/// `mode` 0: to the front, 1: to the back, else `amount` layers. It is the new place that loses its fraction, so half a
+/// layer down is one, and half a layer up none.
 pub fn layer(cx: &mut Cx, id: TargetId, mode: i32, amount: f64) {
-    let h = cx.data_mut();
-    if h.targets.get(id).is_none_or(|t| t.is_stage) {
-        return;
+    let (m, h) = split(cx);
+    let Some(body) = h.targets.get(id).filter(|t| !t.is_stage).map(|t| t.body) else { return };
+    let (mut m, c) = (MemMut(m), h.threads.ctl);
+    let next = |m: &MemMut, body: u32| m.u32(body + body::BEHIND);
+    // The one that it comes to lie on.
+    let mut under = next(&m, body);
+    let first = m.u32(c + ctl::BACK);
+    let on_stage = if m.i32(m.u32(first + body::TARGET) + at::IS_STAGE) != 0 { first } else { 0 };
+    unlink(&mut m, c, body);
+    match mode {
+        0 => under = m.u32(c + ctl::FRONT),
+        1 => under = on_stage,
+        _ => {
+            let amount = if amount.is_nan() { 0.0 } else { amount };
+            // The place counts only where adding it could round the fraction away.
+            let rest = amount - amount.floor();
+            let up = if rest == 0.0 || (1e-6..1.0 - 1e-6).contains(&rest) {
+                amount.floor()
+            } else {
+                let old = std::iter::successors(Some(under), |body| Some(next(&m, *body))).take_while(|body| *body != 0).count() as f64;
+                (old + amount).max(0.0).trunc() - old
+            };
+            let mut left = up.abs();
+            while left > 0.0 && up < 0.0 && under != 0 {
+                (under, left) = (next(&m, under), left - 1.0);
+            }
+            while left > 0.0 && up > 0.0 {
+                let before = m.u32(if under == 0 { c + ctl::BACK } else { under + body::BEFORE });
+                if before == 0 {
+                    break;
+                }
+                (under, left) = (before, left - 1.0);
+            }
+            if under == 0 {
+                under = on_stage;
+            }
+        }
     }
-    h.move_layer(id, match mode {
-        0 => f64::INFINITY,
-        1 => f64::NEG_INFINITY,
-        _ => if amount.is_nan() { 0.0 } else { amount },
-    });
+    link(&mut m, c, body, under);
     // Drawn at the end of the frame, but like in scratch-vm it does not end the pass.
     h.picture_changed = true;
-    layers_changed(cx);
+    layers_changed(cx, body);
 }
 
-fn layers_changed(cx: &mut Cx) {
-    cx.data_mut().pointers_old = true;
-    crate::scheduler::layout_changed(cx);
+/// A sprite or clone came, went or got another place.
+fn layers_changed(cx: &mut Cx, body: u32) {
+    let (m, h) = split(cx);
+    let mut m = MemMut(m);
+    count(&mut m, h.threads.ctl + ctl::LAYERS);
+    m.set_u32(h.look + crate::ahead::look::VALID, 0);
+    if m.u32(m.u32(body + body::SPRITE) + sprite::HEARS) != 0 {
+        crate::scheduler::layout_changed(cx);
+    }
+}
+
+/// Sprites and clones in the order they came in.
+pub fn in_order(m: Mem, h: &Host) -> Vec<TargetId> {
+    let mut all: Vec<(u32, u32)> = from_front(m, h).map(|body| (m.u32(m.u32(body + body::TARGET) + at::CLONE_ID), body)).filter(|t| t.0 != 0).collect();
+    all.sort_unstable();
+    h.originals.iter().copied().chain(all.into_iter().filter_map(|t| h.targets.key_at(m.u32(t.1 + body::SLOT)))).collect()
+}
+
+/// Offsets of lists from the first to the last.
+fn in_place(lists: &[u32]) -> impl Iterator<Item = u32> + use<> {
+    let mut lists = lists.to_vec();
+    lists.sort_unstable();
+    lists.into_iter()
 }
 
 // The picture
@@ -929,6 +1103,9 @@ pub fn request_redraw(cx: &mut Cx) {
 pub fn sync_redraw(cx: &mut Cx) -> bool {
     let (m, h) = split(cx);
     let mut m = MemMut(m);
+    let seen = h.threads.ctl + ctl::PICTURE;
+    h.picture_changed |= m.u32(seen) != 0;
+    m.set_u32(seen, 0);
     let c = h.cmd;
     let mut redraw = m.i32(c + cmd::LINES) | m.i32(c + cmd::STAMPS) | m.i32(c + cmd::RUNS) | m.i32(c + cmd::CLEARED) != 0;
     // Set along with the word of any target. When only hidden ones changed it can go: it is set again when
@@ -938,7 +1115,7 @@ pub fn sync_redraw(cx: &mut Cx) -> bool {
         if h.said != 0 {
             redraw |= follow_bubbles(&m, h);
         }
-        redraw = redraw || h.order.iter().filter_map(|t| h.targets.get(*t)).any(|t| m.i32(t.ptr + at::DIRTY) != 0 && (m.i32(t.ptr + at::VISIBLE) != 0 || t.is_stage));
+        redraw = redraw || targets(Mem(m.0), h).any(|t| m.i32(t + at::DIRTY) != 0 && (m.i32(t + at::VISIBLE) != 0 || m.i32(t + at::IS_STAGE) != 0));
     }
     if redraw {
         h.picture_changed = true;
@@ -951,8 +1128,9 @@ pub fn sync_redraw(cx: &mut Cx) -> bool {
 /// "Hide" takes the bubble along and "show" brings it back. Answers whether one went.
 fn follow_bubbles(m: &MemMut, h: &mut Host) -> bool {
     let mut gone = false;
-    for id in &h.order {
-        let Some(target) = h.targets.get_mut(*id).filter(|t| !t.bubble.text.is_empty()) else { continue };
+    let all: Vec<u32> = from_front(Mem(m.0), h).filter(|body| m.u32(body + body::STATE) & body::KNOWN != 0).map(|body| m.u32(body + body::SLOT)).collect();
+    for slot in all {
+        let Some(target) = h.targets.key_at(slot).and_then(|id| h.targets.get_mut(id)).filter(|t| !t.bubble.text.is_empty()) else { continue };
         let visible = m.i32(target.ptr + at::VISIBLE) != 0;
         if visible != target.bubble.shown {
             target.bubble.shown = visible;
@@ -968,6 +1146,7 @@ pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
     let (m, h) = split(cx);
     let Some(target) = h.targets.get_mut(id).filter(|t| !(text.is_empty() && t.bubble.text.is_empty())) else { return };
     h.said += 1;
+    MemMut(m).set_u32(h.threads.ctl + ctl::FOLLOWS, crate::inject::follows::BUBBLES);
     let (was, bubble) = (target.bubble.shown, &mut target.bubble);
     bubble.shown = !text.is_empty() && Mem(m).i32(target.ptr + at::VISIBLE) != 0;
     (bubble.text.clear(), bubble.text.push_str(text));
@@ -976,6 +1155,7 @@ pub fn say(cx: &mut Cx, id: TargetId, text: &str, think: bool) {
         h.renderer.set_bubble(target.ptr, bubble.shown.then_some(text), think);
         request_redraw(cx);
     }
+    know(cx, id);
 }
 
 /// "Say for 2 seconds" takes back what it said even if the script was stopped in between, but not what was said since.
@@ -999,26 +1179,31 @@ fn unsay(cx: &mut Cx) {
     }
 }
 
+/// The addresses of all sprites and clones, from front to back.
+fn targets<'a>(m: Mem<'a>, h: &Host) -> impl Iterator<Item = u32> + use<'a> { from_front(m, h).map(move |body| m.u32(body + body::TARGET)) }
+
 fn needs_draw(cx: &mut Cx) -> bool {
     sync_redraw(cx);
     let (m, h) = split(cx);
     let m = Mem(m);
-    h.picture_changed || h.renderer.stale() || h.order.iter().filter_map(|t| h.targets.get(*t)).any(|t| m.i32(t.ptr + at::DIRTY) != 0)
+    h.picture_changed || h.renderer.stale() || targets(m, h).any(|t| m.i32(t + at::DIRTY) != 0)
 }
 
 fn clear_dirty(cx: &mut Cx) {
     let (m, h) = split(cx);
     let mut m = MemMut(m);
-    for t in h.order.iter().filter_map(|t| h.targets.get(*t)) {
-        m.set_i32(t.ptr + at::DIRTY, 0);
+    let mut body = m.u32(h.threads.ctl + ctl::FRONT);
+    while body != 0 {
+        m.set_i32(m.u32(body + body::TARGET) + at::DIRTY, 0);
+        body = m.u32(body + body::BEHIND);
     }
 }
 
 fn draw(cx: &mut Cx) -> Result<()> {
     let (m, h) = split(cx);
     h.picture_changed = false;
-    h.refresh_pointers();
-    h.renderer.draw_frame(m, h.cmd, &h.pointers);
+    h.refresh_pointers(m);
+    h.renderer.draw_frame(m, h.cmd, &h.pointers.1);
     let reset = h.wasm().cmd_reset.clone();
     reset.call(cx.as_context_mut(), ())?;
     clear_dirty(cx);
@@ -1044,7 +1229,7 @@ fn frame(cx: &mut Cx) -> Result<()> {
         ticker.stop();
     }
     done?;
-    free_disposed(cx, true)?;
+    drop_litter(cx)?;
     if needs_draw(cx) {
         draw(cx)?;
     }
@@ -1120,12 +1305,13 @@ pub fn stop_all(cx: &mut Cx) -> Result<()> {
     h.audio.stop_all();
     h.asks.clear();
     let clear = h.wasm().effects_clear.clone();
-    for id in h.order.clone() {
+    for id in in_order(mem(cx), cx.data()) {
         let Some(target) = cx.data_mut().targets.get_mut(id) else { continue };
         if target.is_original {
             target.pitch = 0.0;
             target.pan = 0.0;
             let ptr = target.ptr;
+            effects_changed(cx, id);
             clear.call(cx.as_context_mut(), ptr as i32)?;
             say(cx, id, "", false);
         } else {
@@ -1190,7 +1376,9 @@ pub fn ask(cx: &mut Cx, target: TargetId, question: String) -> i32 {
     h.ask_ids += 1;
     let id = h.ask_ids;
     h.asks.push(Ask { id, target, question, said });
-    if h.asks.len() == 1 {
+    let first = h.asks.len() == 1;
+    know(cx, target);
+    if first {
         say_question(cx);
     }
     new_handle(cx, Handle::Promise(Promise::Ask(id)))
@@ -1227,25 +1415,52 @@ pub fn answer(cx: &mut Cx, text: &str) -> Result<()> {
 
 // Looking at the picture
 
-pub fn touching(cx: &mut Cx, id: TargetId, object: &str) -> bool {
+pub fn touching(cx: &mut Cx, id: TargetId, object: i64) -> Result<bool> {
+    let own = own_text(cx, object);
+    let what = match own.and_then(|text| cx.data().touched.get(&text)) {
+        Some(known) => *known,
+        None => {
+            let name = name(cx, object)?;
+            let what = match &*name {
+                "_mouse_" => Touched::Mouse,
+                "_edge_" => Touched::Edge,
+                name => Touched::Sprite(cx.data().names.get(name).copied()),
+            };
+            if let Some(text) = own {
+                cx.data_mut().touched.insert(text, what);
+            }
+            what
+        }
+    };
     let (m, h) = split(cx);
-    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return false };
-    match object {
-        "_mouse_" => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
-        "_edge_" => {
+    let Some(target) = h.targets.get(id).filter(|t| !t.is_stage) else { return Ok(false) };
+    Ok(match what {
+        Touched::Mouse => h.renderer.touching_point(m, target.ptr, h.input.pointer.0, h.input.pointer.1),
+        Touched::Edge => {
             let (w, t) = (h.width / 2.0, h.height / 2.0);
             h.renderer.touch_bounds(m, target.ptr).is_some_and(|b| b.left < -w || b.right > w || b.top > t || b.bottom < -t)
         }
-        _ => {
-            let Some(first) = h.names.get(object).and_then(|t| h.targets.get(*t)) else { return false };
-            let others: Vec<u32> = first.family.iter().filter_map(|t| h.targets.get(*t)).filter(|t| !t.dragging).map(|t| t.ptr).collect();
-            h.renderer.touching_targets(m, target.ptr, &others)
+        Touched::Sprite(first) => {
+            let Some(first) = first.and_then(|t| h.targets.get(t)) else { return Ok(false) };
+            let (ptr, number) = (target.ptr, first.sprite);
+            // The second bit: it is being dragged.
+            let others: Vec<u32> = h.family(m, number).iter().copied().filter(|t| Mem(m).u32(t + at::DRAGGABLE) & 2 == 0).collect();
+            h.renderer.touching_targets(m, ptr, &others)
         }
-    }
+    })
+}
+
+/// What "touching" asks about.
+#[derive(Clone, Copy)]
+pub enum Touched {
+    Mouse,
+    Edge,
+    Sprite(Option<TargetId>),
 }
 
 /// For both color questions: `rt_saw` has noted which colors are asked for.
 pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
+    use crate::ahead::look;
     let (m, h) = split(cx);
     let pen = {
         let m = Mem(m);
@@ -1259,12 +1474,14 @@ pub fn touching_color(cx: &mut Cx, ptr: i32) -> Result<bool> {
         reset.call(cx.as_context_mut(), ())?;
     }
     let (m, h) = split(cx);
-    h.refresh_pointers();
+    h.refresh_pointers(m);
     let look = h.look;
-    MemMut(m).set_u32(look, 0);
-    let (color, mask) = (Mem(m).u32(look + 28), Mem(m).u32(look + 32));
-    let query = crate::render::ColorQuery { cmd: h.cmd, target: ptr as u32, color, mask: (mask != u32::MAX).then_some(mask), targets: &h.pointers };
-    Ok(h.renderer.touching_color(m, &query))
+    MemMut(m).set_u32(look + look::VALID, 0);
+    let (color, mask) = (Mem(m).u32(look + look::ASKED), Mem(m).u32(look + look::ASKED_MASK));
+    let query = crate::render::ColorQuery { cmd: h.cmd, target: ptr as u32, color, mask: (mask != u32::MAX).then_some(mask), targets: &h.pointers.1 };
+    let answer = h.renderer.touching_color(m, &query);
+    crate::ahead::look_ahead(cx, ptr as u32, (color, mask))?;
+    Ok(answer)
 }
 
 /// `motion_ifonedgebounce` and `keepInFence`, which measure the visible outline.
@@ -1342,7 +1559,8 @@ impl Host {
 /// The topmost sprite under the pointer, or the stage.
 pub fn pick(cx: &mut Cx) -> TargetId {
     let (m, h) = split(cx);
-    h.refresh_pointers();
-    let index = h.renderer.pick(m, h.input.pointer.0, h.input.pointer.1, &h.pointers);
-    h.pointers.get(index as usize).and_then(|ptr| h.by_ptr.get(ptr)).copied().unwrap_or(h.stage)
+    h.refresh_pointers(m);
+    let index = h.renderer.pick(m, h.input.pointer.0, h.input.pointer.1, &h.pointers.1);
+    let (picked, stage) = (h.pointers.1.get(index as usize).copied(), h.stage);
+    picked.and_then(|ptr| target_at(cx, ptr as i32)).unwrap_or(stage)
 }
