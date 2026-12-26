@@ -1,0 +1,32 @@
+# Profiles the first frames of seven light ScratchBench projects in FastWarp's engine on Linux.
+# Project files and recordings are fetched only in the job and never committed or uploaded.
+name: ff-prof
+on: { push: { branches: [bench/ff2] } }
+permissions: { contents: read }
+jobs:
+  prof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: { id: [318213127, 413927134, 625878759, 258666126, 1044907724, 16586232, 1187984452] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+        with: { symbols: "true" }
+      - name: Install the browser harness
+        working-directory: engine/tools/ref
+        run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+      - name: Fetch the project and its recording (not kept)
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/fetch-first.mjs --ids "$ID"
+      - name: Profile the first frames
+        working-directory: engine
+        env: { ID: "${{ matrix.id }}" }
+        run: node tools/conform/first-prof.mjs --ids "$ID" --recordings corpus/first-recordings --reps 1 --out "out/first-$ID.json"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "ff-prof-${{ matrix.id }}", path: "engine/out/first-${{ matrix.id }}.json", if-no-files-found: ignore, retention-days: 14 }
