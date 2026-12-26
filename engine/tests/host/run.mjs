@@ -37,6 +37,24 @@ import {ProjectBuilder, S} from '../projects/builder.mjs';
     assert.equal(i32[word], 0);
 }
 
+// A waiting pass needs no cleanup. The pass that ends the thread still does.
+{
+    let waiting = true, settled = 0;
+    const {runtime} = makeRuntime({
+        scriptSpecs: [{target: 1, hat: 'flag', behavior: 'wait'}],
+        behaviors: {wait: () => waiting ? 2 : 0}
+    });
+    const {scheduler} = runtime, settle = scheduler._settle;
+    scheduler._settle = function () { settled++; return settle.call(this); };
+    runtime.greenFlag();
+    runtime.step();
+    assert.equal(settled, 0);
+    waiting = false;
+    runtime.step();
+    assert.equal(settled, 1);
+    assert.equal(runtime.threads.length, 0);
+}
+
 function* hostProgram (thread, runtime, script, log) {
     const waitThreads = function* (threads) {
         while (true) {
