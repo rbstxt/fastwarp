@@ -1,0 +1,23 @@
+name: Big pictures
+on: { push: { branches: ["bench/big-pictures"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  pictures:
+    runs-on: macos-15
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix: { ids: ["1122164995", "1095218133", "468394941 821524636 1290458909"] }
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
+      - run: |
+          . ./runs
+          until gh run download $BASE -R ${{ github.repository }} -n web-dist -D base; do sleep 20; done
+          if [ -n "$NEW" ]; then until gh run download $NEW -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done; fi
+          PORT=8124 node serve.mjs base & if [ -n "$NEW" ]; then PORT=8125 node serve.mjs new & fi
+          sleep 4
+          node pictures.mjs ${{ matrix.ids }}
