@@ -16,7 +16,7 @@ jobs:
           . ./runs
           gh run download $NEW -R ${{ github.repository }} -n web-dist -D new
           git clone -q https://github.com/TurboTurboWarp/1.git rival && git -C rival checkout -q 682ce7a
-          (cd rival && PUPPETEER_SKIP_DOWNLOAD=1 npm ci --ignore-scripts >/dev/null 2>&1 && node tools/build-svg.mjs && ls -la dist && test -s dist/svg.js)
+          (cd rival && PUPPETEER_SKIP_DOWNLOAD=1 npm ci --ignore-scripts 2>&1 | tail -15; node tools/build-svg.mjs && ls -la dist && test -s dist/svg.js)
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/' rival/web/app.js
           PORT=8124 node serve.mjs new & node rival/tools/serve.mjs 8137 & sleep 4
           for id in ${{ matrix.ids }}; do node white.mjs $id; done
