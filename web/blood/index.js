@@ -13,6 +13,7 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {afterPaint, startWarmup} from '../../engine/web/host/warmup.js';
 import {
     EFFECTS, ROTATION_STYLES, copyRuntimeState, copyTargetState, findScratchVariable, projectSignature,
 } from './target-state.js';
@@ -74,6 +75,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let lastMouseScratchY = 0;
     let lastPane = 0;
     let glowing = [];
+    let activeWarmup = null;
     const refused = {revision: -1, reason: null};
 
     const quietly = action => {
@@ -172,6 +174,28 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             }
         }
         return false;
+    }
+
+    // ---- Rehearsing while the player waits for the flag
+
+    function stopWarmup(reason) {
+        const warmup = activeWarmup;
+        activeWarmup = null;
+        if (warmup) warmup.cancel(reason);
+    }
+
+    function rehearseCompiled(next) {
+        if (inEditor() || activeWarmup || !next.warmupSource) return;
+        // Loading paints the project before precompiling it. Waiting until just after a paint keeps
+        // the worker out of that first picture even when a small project compiles very quickly.
+        afterPaint(() => {
+            if (inEditor() || activeWarmup || next.disposed || next.state !== state() || session) return;
+            const warmup = startWarmup(next.warmupSource, next.twin);
+            if (!warmup) return;
+            next.warmup = warmup;
+            activeWarmup = warmup;
+            warmup.outcome.then(() => { if (activeWarmup === warmup) activeWarmup = null; });
+        });
     }
 
     // ---- Compiling
@@ -304,10 +328,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const next = {
             state: wanted, revision: from, twin, info, audio, pairs, precompiled: Boolean(precompiled),
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
-            settings: null, disposed: false,
+            settings: null, disposed: false, warmupSource: result.warmupSource,
         };
         compile.stage = 'open-costumes';
         next.ready = openCostumes(next, result.pictureAccess);
+        rehearseCompiled(next);
         next.ready.then(() => { if (compile.stage === 'open-costumes') compile.stage = 'done'; }, () => {});
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
@@ -395,12 +420,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     }
 
     function forget() {
+        stopWarmup('project changed');
         const old = prepared;
         prepared = null;
         old?.promise.then(next => next && next !== session && dispose(next));
     }
 
     function dispose(old) {
+        if (old.warmup) old.warmup.cancel('project changed');
+        if (activeWarmup === old.warmup) activeWarmup = null;
         if (old.disposed) return;
         old.disposed = true;
         old.twin.disposed = true;
@@ -983,6 +1011,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     async function greenFlag(retries = 0) {
         const turn = ++flagTurn;
+        stopWarmup('flag');
         const reason = whyNot();
         if (session && !reason && session.revision === revision) return start(session);
         if (session) {

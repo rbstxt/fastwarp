@@ -32,6 +32,7 @@ jobs:
         timeout-minutes: 3
       - run: for t in run compare random costumes; do node --import ./tests/host/grow.mjs tests/host/$t.mjs || exit 1; done
         timeout-minutes: 3
+      - run: node tests/host/warmup.mjs
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
