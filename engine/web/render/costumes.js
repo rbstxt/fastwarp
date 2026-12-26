@@ -19,6 +19,9 @@ const SHARED_MAX_AREA = 262144;
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
+// How many pictures open at most at once. Decodes run on shared browser threads, so even the
+// ones that only wait keep the lanes busy that a needed picture would use.
+const OPEN_ROOM = 4;
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
@@ -210,6 +213,11 @@ export class CostumeStore {
         this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
+        // Opening a picture queues a decode in the browser, and decodes are answered in the order
+        // they were asked for. With dozens in flight a picture the next frame needs would wait
+        // behind every one nobody looks at yet, so few open at once and the ones asked for first.
+        this.queued = [];
+        this.inflight = 0;
         // Counts the changes to what a costume's outline is read from.
         this.outlines = 0;
         this.canvas = document.createElement('canvas');
@@ -383,12 +391,47 @@ export class CostumeStore {
 
     /** Makes the picture of a costume ready to draw. The promise never fails. */
     open (costume) {
+        return this._open(costume, 0);
+    }
+
+    // Lane 0 is what a frame or a question is waiting for, lane 1 what the start needs,
+    // lane 2 the warming nobody asked for. A shorter line is never overtaken by a longer one.
+    _open (costume, lane) {
         this.closed.delete(costume);
-        return costume.opening ||= costume.open().catch(error => console.warn(`costume ${costume.id}: ${error.message}`)).then(() => {
-            costume.imageLoaded = true;
-            this._outlineChanged();
-            this.unready.delete(costume);
-        });
+        if (costume.opening) {
+            const entry = costume._entry;
+            if (entry && lane < entry.lane) entry.lane = lane;
+            return costume.opening;
+        }
+        const entry = {costume, lane, start: null};
+        costume._entry = entry;
+        costume.opening = new Promise(resolve => { entry.start = resolve; })
+            .then(() => costume.open())
+            .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
+            .then(() => {
+                this.inflight--;
+                costume._entry = null;
+                costume.imageLoaded = true;
+                this._outlineChanged();
+                this.unready.delete(costume);
+                this._pump();
+            });
+        this.queued.push(entry);
+        this._pump();
+        return costume.opening;
+    }
+
+    // Starts what there is room for, the most needed first, the rest in the order it came.
+    _pump () {
+        while (this.inflight < OPEN_ROOM && this.queued.length) {
+            let best = 0;
+            for (let i = 1; i < this.queued.length; i++) {
+                if (this.queued[i].lane < this.queued[best].lane) best = i;
+            }
+            const entry = this.queued.splice(best, 1)[0];
+            this.inflight++;
+            entry.start();
+        }
     }
 
     /** Opens the next costumes nobody has asked for yet. Null when all are open. */
@@ -396,16 +439,19 @@ export class CostumeStore {
         const work = [];
         for (const costume of this.closed) {
             if (work.length === count) break;
-            work.push(this.open(costume));
+            work.push(this._open(costume, 2));
         }
         return work.length ? Promise.all(work) : null;
     }
 
-    /** Opens the costumes the project's scripts can read. */
-    openScript () { return Promise.all([...this.unready].filter(costume => costume.script).map(costume => this.open(costume))); }
+    /** Opens the costumes the project's scripts can read, the ones being worn first. */
+    openScript () {
+        const script = [...this.unready].filter(costume => costume.script).sort((a, b) => (b.worn ? 1 : 0) - (a.worn ? 1 : 0));
+        return Promise.all(script.map(costume => this._open(costume, 1)));
+    }
 
     /** Opens every costume there is. */
-    openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
+    openAll () { return Promise.all([...this.unready].map(costume => this._open(costume, 1))); }
 
     async _addBitmap (bytes, cx, cy, res) {
         const known = imageHeader(bytes);
