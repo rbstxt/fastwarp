@@ -85,6 +85,8 @@ export function createHostImports (runtime) {
 
     return {
         now: () => runtime.warpNow(),
+        // Procedures whose results may be kept are timed with this, now and then.
+        clock: env.perfNow || (() => performance.now()),
         days: env.now === systemClock ? systemDays() : () => (env.now() - 946684800000) / 86400000,
         // The builtins themselves, not wrappers: V8 then compiles these calls directly.
         sin: Math.sin, cos: Math.cos, asin: Math.asin, acos: Math.acos, atan: Math.atan,

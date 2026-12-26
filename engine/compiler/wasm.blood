@@ -90,7 +90,7 @@ pub fn C.tee_(mut c: C, l: u64) {
     c.o.push(0x22)
     c.u(l)
 }
-pub fn shift(c: C) -> u64 { if c.replay { 2 } else { 0 } }
+pub fn shift(c: C) -> u64 { if c.replay { 3 } else { 0 } }
 
 pub fn C.call_(mut c: C, f: u64) {
     c.o.push(0x10)
@@ -269,6 +269,7 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     if c.replay {
         tab.push("rt_record_enter:ii>i")
         tab.push("rt_record_leave:ii>i")
+        tab.push("clock:>f")
     }
     let im: Vec<u8> = []
     leb(mut im, tab.len() + 1)

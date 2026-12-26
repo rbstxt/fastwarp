@@ -7999,7 +7999,7 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
             if n != len || !record_equal(src, rd32(h).to_u64(), n.to_u64()) {
                 if matches { wr32(d + 20, i.to_u32() + 1) }
                 wr32(row + 52, rd32(row + 52) + 1)
-                if output || rd32(d + 4) == 0 { return false }
+                if output || (rd32(d + 4) & 1) == 0 { return false }
                 matches = false
             } else if list { wr32(version, rd32(h + 16)) }
         } else if action == 1 {
@@ -8131,7 +8131,7 @@ priv fn record_enter(d: u64, t: u64, probe: bool) -> u32 needs { std.Unsafe, Hea
     wr64(d + 48, rd64(ctrl(C_RNG)))
     if hit && record_values(d, true, 3) && record_pen(d, t, 3) {
         wr32(d + 24, rd32(d + 24) + 1)
-        if rd32(d + 4) != 0 { wr32(d + 12, 3) } else {
+        if (rd32(d + 4) & 1) != 0 { wr32(d + 12, 3) } else {
             let _ = record_values(d, true, 2)
             let _ = record_pen(d, t, 2)
             wr32(d + 12, 1)
@@ -8167,6 +8167,10 @@ pub fn rt_record_leave(table: u32, target: u32) -> u32 {
     provide { std.Unsafe, Heap } {
         let d = rd32(table.to_u64() + 44).to_u64()
         if d == 0 { return 0 }
+        if d == 1 {
+            record_time(table.to_u64())
+            return 0
+        }
         let t = target.to_u64()
         let mode = rd32(d + 12)
         if mode < 2 { return 0 }
@@ -8177,6 +8181,66 @@ pub fn rt_record_leave(table: u32, target: u32) -> u32 {
         wr32(d + 12, 1)
         0
     }
+}
+
+/// 普通に実行した1回の時間と、照合と書き戻しで触るバイト数を足し、見込みのある手続きだけを記録の対象にする
+@overflow(wrap)
+priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
+    let bank = rd32(base + 56).to_u64()
+    let rows = rd32(base).to_u64()
+    let clock = base + 768 + 64 * rows
+    let bytes: u64 = if (rd32(base + 8) & 1) != 0 { 1200 } else { 0 }
+    for i in 0..rows {
+        let row = base + 768 + 64 * i
+        let f = rd32(row + 4)
+        let n: u64 = if (f & 4) != 0 { list_len(rd32(row).to_u64()).to_u64() * 8 } else { 8 }
+        if (f & 1) != 0 { bytes += n }
+        if (f & 2) != 0 { bytes += n }
+    }
+    if (rd32(base + 8) & 1) != 0 {
+        for k in 0u32..3u32 {
+            let from = rd32(bank + 244 + k.to_u64() * 4)
+            let to = rd32(cmd_ptr(k) + 4)
+            if to > from { bytes += (to - from).to_u64() * cmd_item_size(k) }
+        }
+    }
+    let took = rdf64(clock + 8) - rdf64(clock)
+    let sum = rdf64(bank + 216) + (if took > 0.0 { took } else { 0.0 })
+    let size = rdf64(bank + 224) + bytes.to_f64()
+    let runs = rd32(bank + 232) + 1
+    wrf64(bank + 216, sum)
+    wrf64(bank + 224, size)
+    wr32(bank + 232, runs)
+    wr32(base + 44, 0)
+    if sum < 2.0 && runs < 256 { return }
+    // ミリ秒。1回あたり1マイクロ秒と、1バイトあたり0.15ナノ秒
+    let cost = (runs.to_f64() * 1000.0 + size * 0.15) / 1000000.0
+    // 見積もりは粗いので、明らかに割に合わないものだけをここで落とす。残りは実際に使ってみて測る
+    if sum >= 0.5 && sum > cost * 0.5 {
+        // 始まってすぐは最適化前のコードなので、基準の時間は早めに測り直す
+        let turns = rd32(bank + 240)
+        wr32(bank + 208, 1)
+        wr32(bank + 212, 256u32 << (if turns > 4 { 4u32 } else { turns }))
+        wr32(bank + 240, turns + 1)
+        if turns > 1 { wr32(bank + 236, 0) }
+        record_probe(clock + 32)
+    } else { record_off(bank) }
+}
+
+@overflow(wrap)
+priv fn record_probe(probe: u64) needs { std.Unsafe, Heap } {
+    zero_bytes(probe - 16, 64)
+    wr32(probe, 1)
+}
+
+/// 当分は使わない。続けて外れるほど長く休む
+@overflow(wrap)
+priv fn record_off(bank: u64) needs { std.Unsafe, Heap } {
+    let tries = rd32(bank + 236)
+    wr32(bank + 208, 2)
+    wr32(bank + 240, 0)
+    wr32(bank + 212, 1024u32 << (if tries > 8 { 8u32 } else { tries }))
+    wr32(bank + 236, tries + 1)
 }
 
 /// 使用箇所を証明できた印だけ、値でなく一致する添字を保存する。
@@ -8312,13 +8376,62 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
     let ordinal = rd32(base + 756)
     wr32(base + 756, ordinal + 1)
     wr32(base + 44, 0)
-    if !record_space(base, base + 56, 208, false) { return 0 }
+    if !record_space(base, base + 56, 256, false) { return 0 }
     let bank = rd32(base + 56).to_u64()
     // 外れ続けた手続きは、呼び出しの数とコマの数の両方が過ぎるまで普通に実行する
     let wait = rd32(bank + 68)
     if wait != 0 {
         if wait > 1 { wr32(bank + 68, wait - 1) } else if frame - rd32(bank + 76) >= 8 { wr32(bank + 68, 0) }
         return 0
+    }
+    if rd32(base + 4) == 0 {
+        // 208: 0 時間を測る、1 使う、2 使わない。212: 測り直すまでの回数
+        let left = rd32(bank + 212)
+        if left > 1 { wr32(bank + 212, left - 1) } else if rd32(bank + 208) != 0 {
+            zero_bytes(bank + 208, 4)
+            zero_bytes(bank + 216, 20)
+        }
+        let state = rd32(bank + 208)
+        if state == 2 { return 0 }
+        let probe = base + 768 + 64 * rd32(base).to_u64() + 32
+        if state == 1 {
+            if rd32(probe) == 0 {
+                // 256回に1度、また測る
+                if (rd32(bank + 212) & 255) == 0 { record_probe(probe) }
+            } else {
+                // 直前の1回に、照合・書き戻し・記録で使った時間
+                let spent = rdf64(probe + 24)
+                // 入る前の時刻は、今回の分でもう上書きされている。前回の分は+40に写してある
+                let began = rdf64(probe + 40)
+                let a = if began > 0.0 { rdf64(probe - 8) - began } else { 0.0 }
+                wrf64(probe + 40, rdf64(probe - 16))
+                let leaves = rdf64(probe + 8)
+                let b = if leaves > 0.0 { rdf64(probe + 16) - leaves } else { 0.0 }
+                if a > 0.0 { spent += a }
+                if b > 0.0 { spent += b }
+                let calls = rd32(probe + 32) + 1
+                let hits = rd32(probe + 36) + rd32(probe + 4)
+                wrf64(probe - 8, 0.0)
+                zero_bytes(probe + 4, 20)
+                wrf64(probe + 24, spent)
+                wr32(probe + 32, calls)
+                wr32(probe + 36, hits)
+                if spent >= 2.0 && calls > 24 || calls > 256 {
+                    wr32(probe, 0)
+                    // 普通に実行せずに済んだ時間の7割を超えるなら、割に合わない
+                    if spent > rdf64(bank + 216) / rd32(bank + 232).to_f64() * hits.to_f64() * 0.7 {
+                        record_off(bank)
+                        return 0
+                    }
+                }
+            }
+        }
+        if state == 0 {
+            wr32(probe, 0)
+            wr32(base + 44, 1)
+            for k in 0u32..3u32 { wr32(bank + 244 + k.to_u64() * 4, rd32(cmd_ptr(k) + 4)) }
+            return 0
+        }
     }
     let age = rd32(bank + 72) + 1
     wr32(bank + 72, age)
@@ -8349,6 +8462,7 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
         if d != 0 && record_enter(d, t, true) != 0 {
             wr32(base + 44, d.to_u32())
             wr32(base + 764, k)
+            wr32(base + 768 + 64 * rd32(base).to_u64() + 36, 1)
             wr32(bank + 64, 0)
             wr32(bank + 84 + k.to_u64() * 8, age)
             return 1
@@ -8363,7 +8477,7 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
     wr32(base + 44, d.to_u32())
     let misses = rd32(bank + 64) + 1
     wr32(bank + 64, misses)
-    if misses >= 32 && rd32(base + 4) == 0 {
+    if misses >= 32 && (rd32(base + 4) & 1) == 0 {
         wr32(bank + 68, if misses > 64 { 64 } else { misses })
         wr32(bank + 76, frame)
     }
