@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
-      - run: gh run download 51879742000 -n wasm -D engine/dist
+      - run: gh run download 51886799897 -n wasm -D engine/dist
       - working-directory: engine
         run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --with-deps --only-shell chromium
       - run: |
