@@ -225,7 +225,8 @@ const measureOne = async (browser, url, closeServer) => {
         const page = await context.newPage();
         const cdp = await context.newCDPSession(page);
         await cdp.send('Emulation.setCPUThrottlingRate', {rate: 4}).catch(() => {});
-        await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 60000});
+        const perfUrl = url + (url.includes('?') ? '&' : '?') + 'perf=1';
+        await page.goto(perfUrl, {waitUntil: 'domcontentloaded', timeout: 60000});
         page.on('pageerror', error => console.error(`[measure pageerror] ${error.message}`));
         try {
             await page.waitForFunction(() => {
@@ -251,12 +252,17 @@ const measureOne = async (browser, url, closeServer) => {
         }
         return await page.evaluate(() => {
             const probe = window.__packagedProbe;
+            const perf = {};
+            for (const entry of performance.getEntriesByType('measure')) {
+                if (entry.name.startsWith('rustwarp:')) perf[entry.name.slice(9)] = Math.round(entry.duration * 10) / 10;
+            }
             return {
                 firstFrame: probe.firstFrameAt,
                 firstStep: probe.firstStepAt,
                 click: probe.clickAt,
                 projectLoaded: probe.projectLoadedAt,
                 error: probe.error,
+                perf,
             };
         });
     } finally {
