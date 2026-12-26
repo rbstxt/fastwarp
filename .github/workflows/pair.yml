@@ -39,10 +39,14 @@ jobs:
           mkdir -p out
           for id in $(awk -v p="$PART" -v all="$IDS" '(NR-1) % 16 == p' ids.txt); do
             node tools/conform/fetch-replay.mjs --manifest all.json --corpus corpus --root replay --ids "$id" || continue
-            for k in 1 2 3; do for v in base eager top both; do
+            for k in 1 2 3; do for v in $([ $(((k + PART) % 2)) = 0 ] && echo base warm || echo warm base); do
               export MODE=$v
               rm -rf dist web; cp -r ../old dist; cp -r ../js/old/engine/web web
-              timeout 100 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --frames 100 --reps 1 --engine bw --corpus-root replay --out "out/$id-$v-$k.json" 2>&1 | grep rep1 | sed "s/^/$v /" || echo "$id $v did not finish"
+              if [ "$v" = warm ]; then
+                cat ../warm.js >> web/host/loader.js
+                sed -i 's/instantiateWasm(rtBytes)/instantiateWasm(rtBytes, {}, true)/;s/(source, imports = {}) => {/(source, imports = {}, warm = false) => {\n    if (warm) { const bytes = await source; source = bytes instanceof WebAssembly.Module ? bytes : await WebAssembly.compile(bytes); prime(new WebAssembly.Instance(source).exports); }/' web/host/loader.js
+              fi
+              timeout 100 node tools/conform/replay.mjs --manifest all.json --recordings "$RUNNER_TEMP/pianola/recordings" --ids "$id" --frames 300 --reps 1 --engine bw --corpus-root replay --out "out/$id-$v-$k.json" 2>&1 | grep rep1 | sed "s/^/$v /" || echo "$id $v did not finish"
             done; done
             rm -rf "corpus/replay/$id"
           done
