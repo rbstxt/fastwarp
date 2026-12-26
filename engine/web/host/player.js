@@ -118,6 +118,7 @@ export class Player {
         const greenFlag = this.runtime.greenFlag.bind(this.runtime);
         this.runtime.greenFlag = () => {
             this.cancelWarmup('flag');
+            this.started = true;
             greenFlag();
         };
         const {stageWidth, stageHeight, config} = this.runtime;
@@ -187,7 +188,7 @@ export class Player {
             }
             if (this.runtime === runtime) {
                 await costumes.openAll();
-                if (this.runtime === runtime && costumes.prepare) costumes.prepare();
+                if (this.runtime === runtime && !this.started && costumes.prepare) costumes.prepare();
             }
         })();
         this.picturesReady = needed ? script : null;
