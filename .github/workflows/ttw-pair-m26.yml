@@ -1,0 +1,220 @@
+name: ttw paired replay macOS 26
+on:
+  workflow_dispatch:
+    inputs:
+      ids:
+        description: "Project IDs, 'smoke' (default six), or 'all' for the pinned 145-project set"
+        default: "smoke"
+      shards:
+        description: "Parallel project shards (1-16; use about 8 for all)"
+        default: "1"
+      runner:
+        description: "Measurement runner"
+        type: choice
+        default: "macos-26"
+        options:
+          - macos-26
+          - macos-15
+          - ubuntu-24.04
+      frames:
+        description: "Frames per recording"
+        default: "120"
+      reps:
+        description: "Repetitions (2 gives FastWarp/ttw then ttw/FastWarp)"
+        default: "2"
+      require_metal:
+        description: "Fail unless both engines report ANGLE Metal"
+        type: boolean
+        default: true
+
+concurrency:
+  # Never run two of these measurements at once. A second dispatch waits rather than doubling the load.
+  group: ttw-paired-replay
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TTW_COMMIT: 682ce7a2c85e8f773f97941c52be7c7f1a5a55f9
+  PIANOLA_COMMIT: 895c94ac6ede4764cbe06391abdf5c398137c9c0
+  CHROME_FOR_TESTING_VERSION: 161.0.8219.4
+  IDS_INPUT: ${{ inputs.ids || 'smoke' }}
+  SHARDS_INPUT: ${{ inputs.shards || '1' }}
+  FRAMES_INPUT: ${{ inputs.frames || '120' }}
+  REPS_INPUT: ${{ inputs.reps || '2' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      ids: ${{ steps.plan.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Fetch pinned pianola metadata
+        run: |
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola "$PIANOLA_COMMIT"
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+      - id: plan
+        name: Choose projects and shards
+        run: node tools/ttw-pair/shards.mjs --pianola "$RUNNER_TEMP/pianola" --ids "$IDS_INPUT" --shards "$SHARDS_INPUT" --github-output "$GITHUB_OUTPUT"
+
+  engine-wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ttw-pair-engine-wasm
+          path: engine/dist/*.wasm
+          if-no-files-found: error
+          retention-days: 2
+
+  measure:
+    needs: [plan, engine-wasm]
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with:
+          name: ttw-pair-engine-wasm
+          path: engine/dist
+      - name: Install the pinned JavaScript tools
+        working-directory: engine/tools/ref
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install pinned Chrome for Testing
+        working-directory: engine/tools/ref
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            npx playwright-core install-deps chromium
+            platform=linux64
+            exe="chrome-linux64/chrome"
+          elif [ "$(uname -m)" = arm64 ]; then
+            platform=mac-arm64
+            exe="chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          else
+            platform=mac-x64
+            exe="chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
+          fi
+          url="https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/${platform}/chrome-${platform}.zip"
+          curl -fsSL --retry 6 --retry-all-errors "$url" -o "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP/chrome-for-testing"
+          chrome="$RUNNER_TEMP/chrome-for-testing/$exe"
+          test -x "$chrome"
+          printf '%s\n' "$chrome" > "$RUNNER_TEMP/chrome-path"
+          "$chrome" --version
+      - name: Fetch pinned ttw and pianola
+        run: |
+          git init -q "$RUNNER_TEMP/ttw"
+          git -C "$RUNNER_TEMP/ttw" fetch -q --depth 1 https://github.com/TurboTurboWarp/1 "$TTW_COMMIT"
+          git -C "$RUNNER_TEMP/ttw" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/ttw" log -1 --format='ttw %H'
+          git init -q "$RUNNER_TEMP/pianola"
+          git -C "$RUNNER_TEMP/pianola" fetch -q --depth 1 https://github.com/TurboWarp/pianola "$PIANOLA_COMMIT"
+          git -C "$RUNNER_TEMP/pianola" checkout -q FETCH_HEAD
+          git -C "$RUNNER_TEMP/pianola" log -1 --format='pianola %H'
+      - name: Build ttw's pinned SVG bundle without keeping its source in this repository
+        run: |
+          ln -s "$GITHUB_WORKSPACE/engine/tools/ref/node_modules" "$RUNNER_TEMP/ttw/node_modules"
+          cd "$RUNNER_TEMP/ttw"
+          node tools/build-svg.mjs
+          test -s dist/svg.js
+      - name: Fetch this shard's pinned projects
+        working-directory: engine
+        env:
+          IDS: ${{ matrix.ids }}
+        run: |
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/pianola" "$RUNNER_TEMP/manifest.json" --frames 300 --part 0/1 --ids "$IDS" > "$RUNNER_TEMP/selected-ids"
+          test -s "$RUNNER_TEMP/selected-ids"
+          node tools/conform/fetch-replay.mjs --manifest "$RUNNER_TEMP/manifest.json" --corpus corpus --root replay
+      - name: Measure FastWarp and ttw in alternating order
+        env:
+          IDS: ${{ matrix.ids }}
+          FRAMES: ${{ env.FRAMES_INPUT }}
+          REPS: ${{ env.REPS_INPUT }}
+          SYNC: "1"
+          FW: ${{ github.workspace }}
+          PIANOLA: ${{ runner.temp }}/pianola
+          GPU_ARGS: ${{ runner.os == 'macOS' && '--enable-gpu --use-angle=metal --ignore-gpu-blocklist' || '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' }}
+        run: |
+          pair="$RUNNER_TEMP/pair"
+          mkdir -p "$pair"
+          ln -s "$GITHUB_WORKSPACE/engine" "$pair/engine"
+          ln -s "$RUNNER_TEMP/ttw" "$pair/ttw"
+          CHROME=$(cat "$RUNNER_TEMP/chrome-path")
+          test -n "$CHROME" && test -x "$CHROME"
+          export PAIR_ROOT="$pair" FW="$GITHUB_WORKSPACE" PIANOLA="$RUNNER_TEMP/pianola" CHROME="$CHROME"
+          echo "Chrome: $CHROME"
+          mkdir -p out/ttw-pair
+          ids=$(printf '%s' "$IDS" | tr ',' ' ')
+          # shellcheck disable=SC2086
+          node tools/ttw-pair/paired.mjs $ids | tee "out/ttw-pair/paired-${{ matrix.part }}.jsonl"
+      - name: Check renderer and summarize shard
+        env:
+          REQUIRE_METAL: ${{ (runner.os == 'macOS' && inputs.require_metal != false) && '1' || '0' }}
+        run: |
+          set +e
+          python3 tools/ttw-pair/check_gpu.py "out/ttw-pair/paired-${{ matrix.part }}.jsonl" "$REQUIRE_METAL" | tee "out/ttw-pair/gpu-${{ matrix.part }}.txt"
+          gpu_status=${PIPESTATUS[0]}
+          set -e
+          python3 tools/ttw-pair/summarize.py "out/ttw-pair/paired-${{ matrix.part }}.jsonl" | tee "out/ttw-pair/summary-${{ matrix.part }}.txt"
+          exit "$gpu_status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ttw-pair-shard-${{ matrix.part }}
+          path: out/ttw-pair/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  summary:
+    needs: measure
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ttw-pair-shard-*
+          path: results
+          merge-multiple: true
+      - name: Combine shards and summarize
+        run: |
+          mkdir -p combined
+          ls results/paired-*.jsonl >/dev/null
+          cat results/paired-*.jsonl > combined/paired.jsonl
+          {
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            echo "runner input: ${{ inputs.runner || 'macos-15' }}"
+            echo "ids input: $IDS_INPUT"
+            echo
+            cat results/gpu-*.txt 2>/dev/null || true
+            echo
+            python3 tools/ttw-pair/summarize.py combined/paired.jsonl
+          } | tee combined/summary.txt
+          cp combined/paired.csv combined.csv 2>/dev/null || true
+          cat combined/summary.txt >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ttw-pair-combined
+          path: |
+            combined/
+            combined.csv
+          if-no-files-found: ignore
+          retention-days: 14
