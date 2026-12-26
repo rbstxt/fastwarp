@@ -53,6 +53,10 @@ on:
       editor_large_profile:
         description: "Comma-separated editor-large scenes to CPU-profile (empty: none)"
         default: ""
+      debug_names:
+        description: "Keep wasm function names (profiling builds; needs a head commit with RW_KEEP_WASM_NAMES support)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ui-speed-${{ github.ref }}
@@ -122,7 +126,7 @@ jobs:
         id: pkg
         with:
           path: web/pkg
-          key: pkg-${{ matrix.side }}-${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
+          key: pkg-${{ matrix.side }}-${{ inputs.debug_names && 'names-' || '' }}${{ hashFiles('crates/**', 'assets/**', 'Cargo.*', 'web/build.sh', '.cargo/**') }}
       - if: steps.pkg.outputs.cache-hit != 'true'
         uses: dtolnay/rust-toolchain@master
         with:
@@ -139,6 +143,8 @@ jobs:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
       - if: steps.pkg.outputs.cache-hit != 'true'
         name: Build editor wasm
+        env:
+          RW_KEEP_WASM_NAMES: ${{ inputs.debug_names && '1' || '0' }}
         run: |
           curl -fsSL --retry 6 --retry-all-errors "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
           export PATH="$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin:$PATH"
