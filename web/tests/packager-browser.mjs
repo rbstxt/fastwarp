@@ -131,7 +131,7 @@ const runFallback = async (url, name) => {
     assert.equal(await page.evaluate(() => window.scaffolding.getVariable('score')), 7, `${name}: variable restored`);
     assert.deepEqual(await page.evaluate(() => window.scaffolding.getList('items')), ['alpha', 'beta'], `${name}: list restored`);
     await page.click('#launch');
-    await page.waitForFunction(() => window.vm.runtime.targets.find(target => target.name === 'Red')?.x === 20);
+    await page.waitForFunction(() => window.vm.runtime.getSpriteTargetByName('Red')?.x === 20);
     assert.equal(await page.evaluate(() => window.vm.blood?.status), 'switched off', `${name}: scratch-vm ran`);
     assert.deepEqual(errors, []);
     await page.close();
