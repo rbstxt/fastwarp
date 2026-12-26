@@ -1835,6 +1835,28 @@ pub fn numx(mut c: C, i: u64) {
 }
 
 /// 演算の結果。NaNはNaNのまま
+pub fn checked_result(mut c: C, i: u64, l: u64) -> (u64, bool) {
+    pre(mut c, i)
+    nf(mut c, i)
+    let t = local(mut c, TD)
+    c.tee_(t)
+    c.get_(t)
+    c.b(0x62)
+    if_(mut c)
+    let was = c.cold
+    c.cold = true
+    if rough(c, i, c.ns[i]) { nv(mut c, i); c.set_(t) }
+    c.cold = was
+    let v = local(mut c, TL)
+    c.get_(t)
+    c.b(0xBD)
+    c.set_(v)
+    unmark(mut c, l, (v, false), c.ns[i].m)
+    free(mut c, TL, v)
+    end(mut c)
+    (t, true)
+}
+
 pub fn numn(mut c: C, i: u64) {
     pre(mut c, i)
     nf(mut c, i)
