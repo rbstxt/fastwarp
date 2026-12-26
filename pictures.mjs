@@ -12,7 +12,7 @@ const rss = () => {
 const online = async port => { try { return (await fetch(`http://localhost:${port}/`)).ok; } catch { return false; } };
 const builds = [];
 for (const b of ['base', 'new']) if (await online(PORT[b])) builds.push(b);
-for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; round++) for (const name of builds) {
+for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; round++) for (const name of builds.flatMap(b => [b, b + 'split'])) {
     const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
     try {
         const page = await browser.newPage({viewport: {width: 1280, height: 800}});
@@ -33,13 +33,37 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; rou
             sync(CanvasRenderingContext2D.prototype, 'drawImage', 'draw to canvas', (c, a) => `src ${size(a[0])} -> ${c.canvas.width}x${c.canvas.height}`);
             sync(CanvasRenderingContext2D.prototype, 'getImageData', 'readback getImageData', (c, a) => `${a[2]}x${a[3]}`);
             sync(CanvasRenderingContext2D.prototype, 'putImageData', 'putImageData', () => '');
+            const acc = window.acc = {ops: null, upN: 0, upMB: 0, big: [], phase: 'load'};
+            const opsKey = (gl, key, a) => {
+                if (/^draw/.test(key)) return key + ' ' + (gl.getParameter(gl.CURRENT_PROGRAM)?.__n ?? '?');
+                return key;
+            };
             for (const proto of [WebGL2RenderingContext.prototype, WebGLRenderingContext.prototype]) {
                 for (const key of ['texImage2D', 'texSubImage2D']) {
                     const own = proto[key];
                     proto[key] = function (...a) {
                         const t = performance.now(), r = own.apply(this, a);
                         const src = a.find(x => x && typeof x === 'object' && (x.width || x.data || x.byteLength));
+                        let w = 0, h = 0;
+                        if (src && src.width) { w = src.width; h = src.height; }
+                        else if (key === 'texSubImage2D') { w = a[4]; h = a[5]; }
+                        else if (typeof a[3] === 'number') { w = a[3]; h = a[4]; }
+                        if (typeof w === 'number' && w > 0) {
+                            acc.upN++; acc.upMB += w * h * 4 / 1048576;
+                            if (w * h >= 250000 && acc.big.length < 40) acc.big.push(`${acc.phase} ${key} ${w}x${h} ${Math.round(performance.now() - origin)}ms`);
+                        }
                         note('upload ' + key, t, performance.now() - t, size(src) + (key === 'texSubImage2D' ? ` at ${a[2]},${a[3]} ${a[4]}x${a[5]}` : ''));
+                        return r;
+                    };
+                }
+                for (const key of ['texImage2D', 'texSubImage2D', 'texStorage2D', 'generateMipmap', 'drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'clear', 'blitFramebuffer', 'copyTexSubImage2D', 'copyTexImage2D']) {
+                    const own = proto[key]; if (!own) continue;
+                    proto[key] = function (...a) {
+                        if (!acc.ops) return own.apply(this, a);
+                        const t = performance.now(), r = own.apply(this, a); this.finish(); const ms = performance.now() - t;
+                        let k = key;
+                        if (/tex(Sub)?Image2D/.test(key)) { const src = a.find(x => x && typeof x === 'object' && x.width); k += ' ' + (src ? src.width + 'x' + src.height : key === 'texSubImage2D' ? a[4] + 'x' + a[5] : a[3] + 'x' + a[4]); }
+                        const o = acc.ops[k] ??= [0, 0, 0]; o[0]++; o[1] += ms; o[2] = Math.max(o[2], ms);
                         return r;
                     };
                 }
@@ -49,18 +73,22 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; rou
             new PerformanceObserver(list => { for (const e of list.getEntries()) if (e.duration > 20) spans.push(['longtask', Math.round(e.startTime - origin), +e.duration.toFixed(1), '']); }).observe({type: 'longtask', buffered: true});
         });
         const began = performance.now();
-        await page.goto(`http://localhost:${PORT[name]}/${id}?fps=60`, {waitUntil: 'load', timeout: 90000});
+        await page.goto(`http://localhost:${PORT[name.replace('split', '')]}/${id}?fps=60`, {waitUntil: 'load', timeout: 90000});
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 90000, polling: 100});
         const load = Math.round(performance.now() - began);
         await page.waitForTimeout(3000);
         const loadSpans = await page.evaluate(() => { const s = window.spans.slice(); window.spans.length = 0; return s; });
+        const loadUp = await page.evaluate(() => [acc.upN, Math.round(acc.upMB), acc.big.slice()]);
         const marks = await page.evaluate(() => performance.getEntriesByType('measure').filter(m => m.duration > 20).map(m => [m.name, Math.round(m.startTime), +m.duration.toFixed(1)]));
-        const r = await page.evaluate(async () => {
+        const r = await page.evaluate(async SPLIT => {
+            acc.phase = 'flag';
             const px = new Uint8Array(4), frames = []; let t0 = 0;
             const step = vm.runtime._step;
             vm.runtime._step = function () {
                 const s = vm.blood.session(), n = s?.frame;
+                if (s && !frames.length && SPLIT && !acc.ops) { const g = s.twin.renderer.gl, t = performance.now(); g.finish(); acc.backlog = performance.now() - t; acc.ops = {}; }
                 const r = step.apply(this, arguments);
+                if (s && s.frame > n && acc.ops) { acc.opsDone = acc.ops; acc.ops = null; }
                 if (s && s.frame > n) { const g = s.twin.renderer.gl; g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, px); frames.push(performance.now() - t0); }
                 return r;
             };
@@ -68,13 +96,16 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; rou
             vm.greenFlag();
             await new Promise(r => setTimeout(r, 10000));
             const mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
-            return {frames, mem, spans: window.spans};
-        });
+            return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big};
+        }, name.endsWith('split'));
         const mb = rss();
         let gap = r.frames.length ? r.frames[0] : null, worst = 0, after = 0;
         for (let i = 1; i < r.frames.length; i++) { const d = r.frames[i] - r.frames[i - 1]; worst = Math.max(worst, d); if (i > 1 || true) after = Math.max(after, d); }
         console.log('ROW', id, name, 'round', round, 'load', load, 'first', r.frames.length ? r.frames[0].toFixed(0) : 'NONE', 'frames', r.frames.length,
             'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, 'jsheapMB', r.mem);
+        console.log('ROW', id, name, 'round', round, 'UPLOADS before flag', loadUp[0], loadUp[1] + 'MB', 'total', r.up[0], r.up[1] + 'MB');
+        for (const b of r.big) console.log('ROW', id, name, 'round', round, 'BIG', b);
+        if (r.ops) { console.log('ROW', id, name, 'round', round, 'BACKLOG', r.backlog?.toFixed(1)); for (const [k, [n, sum, most]] of Object.entries(r.ops).sort((a, b) => b[1][1] - a[1][1]).slice(0, 10)) console.log('ROW', id, name, 'round', round, 'OP', sum.toFixed(1), 'n', n, 'most', most.toFixed(1), k); }
         for (const s of loadSpans.sort((a, b) => b[2] - a[2]).slice(0, 12)) console.log('ROW', id, name, 'round', round, 'LOADSPAN', s.join(' | '));
         for (const m of marks.slice(0, 12)) console.log('ROW', id, name, 'round', round, 'MARK', m.join(' | '));
         for (const s of r.spans.filter(s => s[1] < 12000).sort((a, b) => a[1] - b[1]).slice(0, 25)) console.log('ROW', id, name, 'round', round, 'SPAN', s.join(' | '));
