@@ -609,6 +609,16 @@ class Renderer {
             }
             this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
         }
+        // Lines are only ever drawn into the pen layer, and its pixel format is not the canvas's:
+        // this draw has to happen there or the pipeline the lines use is never built.
+        if (this.lineProgram && this.lineVAO) {
+            this._bindFramebuffer(this.penFramebuffer);
+            this._useProgram(this.lineProgram);
+            gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
+            gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
+            this._bindVertexArray(this.lineVAO);
+            gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
+        }
         this._bindFramebuffer(null);
         gl.flush();
     }
@@ -645,11 +655,6 @@ class Renderer {
         gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
         gl.vertexAttribDivisor(4, 1);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Float32Array(FLOATS_PER_LINE));
-        this._useProgram(this.lineProgram);
-        gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
-        gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
-        gl.flush();
     }
 
     _dropLine () {
