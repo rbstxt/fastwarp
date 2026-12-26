@@ -2,7 +2,7 @@
 // Runs a compiled project once more in a throwaway Worker while the page waits for the green
 // flag. Only the two WebAssembly.Module objects are shared; every instance has its own memory.
 
-export const WARMUP_BUDGET_MS = 1500;
+export const WARMUP_BUDGET_MS = 2000;
 // Guards against making a small machine worse. The static image is copied into the worker, and a
 // very large generated module costs more to instantiate and tier than the first frames can win back.
 export const WARMUP_MAX_WASM_BYTES = 8 * 1024 * 1024;
