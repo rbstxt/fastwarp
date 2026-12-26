@@ -396,4 +396,41 @@ describe('monitor visibility updates', () => {
         assert.equal(blockLookups, 7);
         assert.equal(monitorsUpdate().length, 2);
     });
+
+    it('reuses the visible monitor list while monitor values change in place', () => {
+        const host = setup();
+        const {vm, runtime, stageStub} = host;
+        const updates = [];
+        stageStub.updateMonitors = monitors => updates.push(monitors);
+        const record = {id: 'm1', visible: true, mode: 'default', opcode: 'data_variable', value: 1};
+        const state = {
+            map: new Map([[record.id, record]]),
+            set(id, delta) {
+                const current = this.map.get(id);
+                if (current) Object.assign(current, delta);
+                else this.map.set(id, {...delta});
+            },
+            delete(id) {
+                this.map.delete(id);
+            },
+            filter(callback) {
+                for (const [id, current] of [...this.map]) if (!callback(current)) this.map.delete(id);
+            },
+        };
+        runtime._monitorState = state;
+        const payload = () => ({values: () => Array.from(state.map.values())});
+
+        vm.emit('MONITORS_UPDATE', payload());
+        state.set(record.id, {id: record.id, value: 2});
+        vm.emit('MONITORS_UPDATE', payload());
+        assert.equal(updates.length, 2);
+        assert.equal(updates[0], updates[1]);
+        assert.equal(updates[1][0].value, 2);
+
+        state.set(record.id, {id: record.id, visible: false});
+        vm.emit('MONITORS_UPDATE', payload());
+        assert.equal(updates.length, 3);
+        assert.notEqual(updates[1], updates[2]);
+        assert.equal(updates[2].length, 0);
+    });
 });
