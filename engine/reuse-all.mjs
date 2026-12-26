@@ -109,7 +109,7 @@ function pen(r,h){const m=new DataView(r.memory.buffer);[40,64,12].forEach((stri
 const out={}
 for(const mode of (process.env.MODES||'off,reuse,checkReuse,off2').split(',')){
  let seed=1,time=1e6
- const env={log(){},now:()=>1.7e12+time,perfNow:()=>time,random:()=>(seed=seed*16807%2147483647)/2147483647,[mode]:true}
+ const env={log(){},now:()=>1.7e12+time,perfNow:()=>Math.floor(performance.now()*10)/10,random:()=>(seed=seed*16807%2147483647)/2147483647,[mode]:true}
  let where='load',marks=[],ms=0,per=[]
  try{
  const {runtime,info}=await loadProjectData({projectBytes:read(dir+'/project.json'),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
@@ -129,6 +129,6 @@ for(const mode of (process.env.MODES||'off,reuse,checkReuse,off2').split(',')){
  out[mode]={marks,ms:ms/(FRAMES-60),hits:Number(runtime.projectExports.reuse_hits?.value??0),units:info.records?info.recordBytes:0,kept:info.records?runtime.values.readI32(info.records):0,mb:runtime.memory.buffer.byteLength/1048576}
  }catch(e){out[mode]={marks,error:String(e.stack||e).split('\n').slice(0,3).join(' | ').slice(0,300),where}}
 }
-const diff=(a,b)=>{const i=a.marks.findIndex((x,i)=>x!==b.marks[i]);return i<0&&!a.error&&!b.error?'same':b.error&&!a.error?'ERROR@'+b.where+' '+b.error:a.error?'offerror '+a.error:'DIFF@'+i}
+const diff=(a,b)=>{if(!a||!b)return 'skipped';const i=a.marks.findIndex((x,i)=>x!==b.marks[i]);return i<0&&!a.error&&!b.error?'same':b.error&&!a.error?'ERROR@'+b.where+' '+b.error:a.error?'offerror '+a.error:'DIFF@'+i}
 console.log('ROW',JSON.stringify({id,rec:+!!recording,noise:diff(out.off,out.off2),reuse:diff(out.off,out.reuse),check:diff(out.off,out.checkReuse),off:out.off.ms,on:out.reuse.ms,off2:out.off2.ms,hits:out.reuse.hits,units:out.reuse.units,kept:out.reuse.kept,mb0:out.off.mb,mb1:out.reuse.mb}))
 process.exit()
