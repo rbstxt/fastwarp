@@ -9,6 +9,8 @@ on:
       wasm_ref: { description: "Branch whose newest successful Engine wasm to measure (empty: the dispatched branch)", default: "" }
       runner: { description: "macOS runner label", default: "macos-15" }
       kind: { description: "speed or rehearse", default: "speed" }
+      budget: { description: "rehearsal budget in milliseconds", default: "1500" }
+      stop_at_flag: { description: "terminate rehearsal at the green flag", default: "true" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
@@ -102,7 +104,18 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: cd tools/ref && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --only-shell chromium
       - name: Make the pre-rehearsal player
+        env: { BUDGET: "${{ inputs.budget }}", STOP_AT_FLAG: "${{ inputs.stop_at_flag }}" }
         run: |
+          node -e '
+            if (!/^\d+$/.test(process.env.BUDGET)) throw new Error("bad budget");
+            const fs = require("fs"), file = "web/host/warmup.js";
+            fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace(/WARMUP_BUDGET_MS = \d+/, `WARMUP_BUDGET_MS = ${process.env.BUDGET}`));
+            if (process.env.STOP_AT_FLAG === "false") {
+              const fs = require("fs"), player = "web/host/player.js";
+              fs.writeFileSync(player, fs.readFileSync(player, "utf8")
+                .replace("            this.cancelWarmup('flag');", "")
+                .replace("        player.cancelWarmup('flag');", ""));
+            }'
           git fetch --no-tags origin main:refs/remotes/origin/main
           base=$(git merge-base origin/main HEAD)
           rm -rf oldweb
