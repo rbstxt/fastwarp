@@ -50,6 +50,7 @@ permissions:
 env:
   TTW_COMMIT: 682ce7a2c85e8f773f97941c52be7c7f1a5a55f9
   PIANOLA_COMMIT: 895c94ac6ede4764cbe06391abdf5c398137c9c0
+  CHROME_FOR_TESTING_VERSION: 161.0.8219.4
   IDS_INPUT: ${{ inputs.ids || 'smoke' }}
   SHARDS_INPUT: ${{ inputs.shards || '1' }}
   FRAMES_INPUT: ${{ inputs.frames || '120' }}
@@ -106,14 +107,27 @@ jobs:
       - name: Install the pinned JavaScript tools
         working-directory: engine/tools/ref
         run: npm ci --ignore-scripts --no-audit --no-fund
-      - name: Install Chromium
+      - name: Install pinned Chrome for Testing
         working-directory: engine/tools/ref
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            npx playwright-core install --with-deps chromium
+            npx playwright-core install-deps chromium
+            platform=linux64
+            exe="chrome-linux64/chrome"
+          elif [ "$(uname -m)" = arm64 ]; then
+            platform=mac-arm64
+            exe="chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
           else
-            npx playwright-core install chromium
+            platform=mac-x64
+            exe="chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
           fi
+          url="https://storage.googleapis.com/chrome-for-testing-public/${CHROME_FOR_TESTING_VERSION}/${platform}/chrome-${platform}.zip"
+          curl -fsSL --retry 6 --retry-all-errors "$url" -o "$RUNNER_TEMP/chrome.zip"
+          unzip -q "$RUNNER_TEMP/chrome.zip" -d "$RUNNER_TEMP/chrome-for-testing"
+          chrome="$RUNNER_TEMP/chrome-for-testing/$exe"
+          test -x "$chrome"
+          printf '%s\n' "$chrome" > "$RUNNER_TEMP/chrome-path"
+          "$chrome" --version
       - name: Fetch pinned ttw and pianola
         run: |
           git init -q "$RUNNER_TEMP/ttw"
@@ -152,11 +166,7 @@ jobs:
           mkdir -p "$pair"
           ln -s "$GITHUB_WORKSPACE/engine" "$pair/engine"
           ln -s "$RUNNER_TEMP/ttw" "$pair/ttw"
-          if [ "$RUNNER_OS" = macOS ]; then
-            CHROME=$(find "$HOME/Library/Caches/ms-playwright" -type f \( -path '*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' -o -path '*/Chromium.app/Contents/MacOS/Chromium' \) | head -1)
-          else
-            CHROME=$(find "$HOME/.cache/ms-playwright" -type f -path '*/chrome-linux*/chrome' | head -1)
-          fi
+          CHROME=$(cat "$RUNNER_TEMP/chrome-path")
           test -n "$CHROME" && test -x "$CHROME"
           export PAIR_ROOT="$pair" FW="$GITHUB_WORKSPACE" PIANOLA="$RUNNER_TEMP/pianola" CHROME="$CHROME"
           echo "Chrome: $CHROME"
