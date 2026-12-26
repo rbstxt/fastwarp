@@ -95,11 +95,14 @@ fn leaf_v(mut c: C, i: u64) {
 fn chk(mut c: C) {
     let t = local(mut c, TD)
     c.tee_(t)
+    c.get_(t)
+    c.b(0x62)
+    c.b(0x04)
+    c.b(TD)
     c.f64(0.0)
+    c.b(0x05)
     c.get_(t)
-    c.get_(t)
-    c.b(0x61)
-    c.b(0x1B)
+    c.b(0x0B)
     free(mut c, TD, t)
 }
 

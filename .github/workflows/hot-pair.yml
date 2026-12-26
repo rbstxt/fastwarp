@@ -1,0 +1,62 @@
+name: Compare played scripts
+on:
+  push:
+    branches: [bench/hot-branch]
+permissions: { contents: read }
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+  check:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { part: [0,1,2,3] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - run: |
+          mv engine/dist engine/new
+          git fetch -q --depth=1 origin 5f5f85d650df753c290259ad17617aa83d80617f
+          git restore --source=5f5f85d650df753c290259ad17617aa83d80617f engine/compiler
+      - uses: ./.github/actions/engine-wasm
+      - run: |
+          cp engine/dist/bwc.wasm engine/base.wasm
+          mv engine/dist engine/old
+          mv engine/new engine/dist
+      - working-directory: engine
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          git init -q "$RUNNER_TEMP/p"
+          git -C "$RUNNER_TEMP/p" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/p" checkout -q FETCH_HEAD
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
+
+          export MODES=off,off2 FRAMES=240
+          k=0
+          for id in 868607896 1333527871 825356154 1321736078; do
+            k=$((k+1)); [ $((k%4)) = "$PART" ] || continue
+            if grep -qx "$id" ids; then
+              timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
+              d=corpus/replay/$id
+            else
+              timeout 75 node tools/corpus/fetch.mjs "$id" >/dev/null 2>&1 || true
+              d=corpus/$id
+            fi
+            for MODES in off,off2 off2,off; do
+              timeout 260 node reuse-all.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^PAIR [0-9. -]+$' >> stats || echo "FAIL $id" >> stats
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counts-${{ matrix.part }}
+          path: engine/stats
+          retention-days: 1
