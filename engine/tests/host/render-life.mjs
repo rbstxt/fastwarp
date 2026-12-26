@@ -122,6 +122,14 @@ function openRuntime () {
     return {rt, e, freed};
 }
 
+// The loader tells the runtime every costume's size.
+function tellSizes (e, renderer) {
+    const {costumes} = renderer.costumes, at = e.rt_metrics(costumes.length) >>> 3, d = new Float64Array(e.memory.buffer);
+    costumes.forEach((c, i) => d.set([c.width, c.height, c.centerX, c.centerY], at + (i * 4)));
+    // The store tells the batch about what it opens itself.
+    costumes.forEach((c, id) => { c.id = id; if (renderer._batch) renderer._batch.costume(c); });
+}
+
 // A sprite as the compiler lays it out: at (x, y), facing 90, size 100, costume 0, visible.
 function sprite (e, x = 0, y = 0) {
     const ptr = e.rt_alloc(272) >>> 0;
@@ -151,6 +159,7 @@ function loadingCostume (width = 100, height = 100) {
     renderer.bindRuntime(rt);
     const {costume} = loadingCostume();
     renderer.costumes.costumes[0] = costume;
+    tellSizes(e, renderer);
     renderer.costumes.unready.add(costume);
     const target = sprite(e);
     e.rt_pen_stamp(target);
@@ -250,15 +259,12 @@ function loadingCostume (width = 100, height = 100) {
     for (const x of [1, 2, 3]) { state.x = x; state.y = 0; renderer._lookAhead(state, target, null, 0, scene); }
     const ahead = renderer._ahead.at;
     assert.ok(ahead > 0, 'places looked at ahead allocated');
-    // A line upload leaves a view over the runtime's memory.
-    v = renderer._memoryViews(e.memory);
-    renderer._lineFloats(v, e.rt_alloc(40) >>> 0, 10);
-    assert.ok(renderer._lineView);
-    renderer._unchanged(renderer._memoryViews(e.memory), []);
-    assert.ok(renderer._seen);
+    renderer._unchanged([target]);
+    const sprites = renderer._sprites.at;
+    assert.ok(sprites > 0, 'draw records allocated');
     renderer.stale = false;
     renderer.reset();
-    for (const [name, ptr] of [['pen pack', pack], ['look list', list], ['look words', words], ['ahead places', ahead]]) {
+    for (const [name, ptr] of [['pen pack', pack], ['look list', list], ['look words', words], ['ahead places', ahead], ['draw records', sprites]]) {
         assert.ok(freed.includes(ptr), `${name} given back to the runtime`);
     }
     assert.equal(renderer.rt, null);
@@ -267,8 +273,7 @@ function loadingCostume (width = 100, height = 100) {
     assert.equal(renderer._look.list, 0);
     assert.equal(renderer._look.words, 0);
     assert.equal(renderer._views, null, 'views of the old memory dropped');
-    assert.equal(renderer._lineView, null, 'line view of the old memory dropped');
-    assert.equal(renderer._seen, null, 'what the last frame looked like forgotten');
+    assert.equal(renderer._sprites, null, 'what the last frame looked like forgotten');
     assert.equal(renderer.stale, true, 'the new project is drawn');
     // Binding another runtime, or disposing, gives back what the new one lent too.
     const second = openRuntime();
@@ -289,6 +294,7 @@ function loadingCostume (width = 100, height = 100) {
     renderer.bindRuntime(rt);
     const {costume, source} = loadingCostume();
     renderer.costumes.costumes[0] = costume;
+    tellSizes(e, renderer);
     renderer.costumes.unready.add(costume);
     const target = sprite(e);
     e.rt_pen_stamp(target);
@@ -310,6 +316,7 @@ function loadingCostume (width = 100, height = 100) {
     // Another costume still loading does not hold a frame whose own stamps are ready.
     const unused = loadingCostume();
     renderer.costumes.costumes[2] = unused.costume;
+    tellSizes(e, renderer);
     renderer.costumes.unready.add(unused.costume);
     const target3 = sprite(e, -40, 0);
     e.rt_pen_stamp(target3);
@@ -319,6 +326,7 @@ function loadingCostume (width = 100, height = 100) {
     // A picture that is still loading also holds the frame in a host that does not open lazily.
     const other = loadingCostume();
     renderer.costumes.costumes[1] = other.costume;
+    tellSizes(e, renderer);
     renderer.costumes.unready.add(other.costume);
     renderer.costumes.lazy = false;
     const target2 = sprite(e, 40, 40);

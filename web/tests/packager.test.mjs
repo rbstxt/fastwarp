@@ -115,7 +115,7 @@ test('zip packaging contains project data, index and script', {skip: !hasJszip()
     }
     assert.deepEqual([...await zip.file('project.zip').async('uint8array')], [1, 2, 3, 4, 5]);
     const script = await zip.file('script.js').async('string');
-    assert.equal(script.endsWith('window.Scaffolding = "<\\/script>";'), true);
+    assert.equal(script.includes('window.Scaffolding = "<\\/script>";'), true);
     const index = await zip.file('index.html').async('string');
     assert.equal(index.includes('storage.loadEmbeddedAsset'), true);
     assert.equal(index.includes('<script src="script.js"></script>'), true);

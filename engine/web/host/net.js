@@ -9,7 +9,9 @@ const state = globalThis.bwNet ||= {active: 0, costumes: [], sounds: [], engine:
 
 // A project may have thousands of assets; browsers refuse that many requests at once.
 const MAX_FETCHES = 128;
-const ENGINE = typeof BW_RT === 'string' ? [BW_RT, BW_BWC] : ['/dist/rt.wasm', '/dist/bwc.wasm'];
+const ENGINE = typeof BW_RT === 'string'
+    ? [BW_RT, typeof BW_BWC === 'string' ? BW_BWC : null].filter(Boolean)
+    : ['/dist/rt.wasm', '/dist/bwc.wasm'];
 
 // Sounds wait until no picture does: a project can start without them.
 const waitForSlot = queue => {

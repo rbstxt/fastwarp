@@ -147,6 +147,14 @@ function openRuntime () {
     return {rt, e, freed};
 }
 
+// The loader tells the runtime every costume's size.
+function tellSizes (e, renderer) {
+    const {costumes} = renderer.costumes, at = e.rt_metrics(costumes.length) >>> 3, d = new Float64Array(e.memory.buffer);
+    costumes.forEach((c, i) => d.set([c.width, c.height, c.centerX, c.centerY], at + (i * 4)));
+    // The store tells the batch about what it opens itself.
+    costumes.forEach((c, id) => { c.id = id; if (renderer._batch) renderer._batch.costume(c); });
+}
+
 // A sprite as the compiler lays it out: at (x, y), facing 90, size 100, visible, wearing costume `costume`.
 function sprite (e, x, y, costume = 0, color = 0) {
     const ptr = e.rt_alloc(272) >>> 0;
@@ -186,6 +194,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const large = bitmapCostume(600, 500, [220, 90, 40, 255]); // a texture of its own
     renderer.costumes.costumes[0] = small;
     renderer.costumes.costumes[1] = large;
+    tellSizes(e, renderer);
     const t0 = sprite(e, 0, 0, 0), t1 = sprite(e, 60, 20, 1, 80); // t1 has a color effect
     renderer.setBubble(t0, 'hello', false);
     const video = new VideoLayer(renderer);
@@ -326,6 +335,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     renderer.costumes.costumes[0] = gone;
     renderer.costumes.costumes[1] = closed;
     renderer.costumes.costumes[2] = kept;
+    tellSizes(e, renderer);
     fake.lose();
     canvas.dispatch('webglcontextlost');
     fake.restore();
@@ -340,6 +350,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const t = sprite(e, 0, 0, 0);
     e.rt_pen_stamp(t);
     renderer.costumes.costumes[0] = gone;
+    tellSizes(e, renderer);
     renderer.drawFrame(e.memory, e.rt_cmd(), [t]);
     assert.ok(gone.bitmapVariant && gone.bitmapVariant.texture.generation === fake.generation, 'drawn from the reopened picture');
     renderer.dispose();
@@ -353,6 +364,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const {rt, e} = openRuntime();
     renderer.bindRuntime(rt);
     renderer.costumes.costumes[0] = bitmapCostume(40, 30);
+    tellSizes(e, renderer);
     const t = sprite(e, 0, 0, 0);
     e.rt_pen_stamp(t);
     renderer.drawFrame(e.memory, e.rt_cmd(), [t]);

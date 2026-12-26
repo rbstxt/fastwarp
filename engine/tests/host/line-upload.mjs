@@ -1,3 +1,4 @@
+import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import {createRenderer} from '../../web/render/index.js';
 
@@ -19,43 +20,37 @@ const gl = new Proxy({}, {
 globalThis.window ??= {devicePixelRatio: 1};
 globalThis.document ??= {createElement: () => ({getContext: () => gl, style: {}, width: 0, height: 0}), fonts: new Set()};
 
-const renderer = createRenderer({getContext: () => gl, width: 480, height: 360}, {width: 480, height: 360});
-const memory = new ArrayBuffer(1 << 20);
-const f32 = new Float32Array(memory);
-for (let i = 0; i < f32.length; i++) f32[i] = i + 0.5;
-const views = {buffer: memory};
-const lineCount = 20000;
-const uploadBytes = lineCount * 40;
+const renderer = createRenderer({getContext: () => gl, width: 480, height: 360, addEventListener () {}}, {width: 480, height: 360});
+const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL('../../dist/rt.wasm', import.meta.url))), {}).exports;
+e.rt_init();
+renderer.bindRuntime(e);
 renderer.setNeeds({pen: true});
-const warmSubmissions = calls.bufferSubData.length;
-const warmDraws = calls.drawArraysInstanced.length;
-const offsets = [renderer._uploadLines(views, 0, lineCount)];
-renderer._drawLines(lineCount, offsets[0]);
-const before = calls.bufferData.length;
-for (let i = 1; i < 11; i++) {
-    offsets.push(renderer._uploadLines(views, 0, lineCount));
-    renderer._drawLines(lineCount, offsets[i]);
+// Lines, a stamp too faint to see, lines: one upload straight from wasm memory, however many runs there are.
+const t = e.rt_alloc(272) >>> 0, d = () => new Float64Array(e.memory.buffer);
+new Uint8Array(e.memory.buffer).fill(0, t, t + 272);
+for (const [at, x] of [[16, 90], [24, 100], [128, 1], [136, 66.66], [144, 100], [152, 100]]) d()[(t + at) >>> 3] = x;
+for (const at of [176, 180, 268]) new Float32Array(e.memory.buffer)[(t + at) >>> 2] = 1;
+e.rt_metrics(1);
+const frame = runs => {
+    for (const list of Object.values(calls)) list.length = 0;
+    e.rt_pen_clear();
+    d()[(t >>> 3) + 1] = runs; // nothing of the frame before can stay
+    for (let r = 0; r < runs; r++) {
+        for (let i = 0; i < 300; i++) { d()[t >>> 3] = (i % 400) - 200; e.rt_pen_down(t); }
+        if (r + 1 < runs) e.rt_pen_stamp(t);
+    }
+    assert.equal(renderer.drawFrame(e.memory, e.rt_cmd() >>> 0, []), true);
+    e.rt_cmd_reset();
+};
+for (const runs of [1, 3, 2]) {
+    frame(runs);
+    const sent = calls.bufferData.filter(call => call[1] && call[1].buffer === e.memory.buffer && call[4] === runs * 3000);
+    assert.equal(sent.length, 1, `${runs} runs sent at once`);
+    assert.equal(calls.bufferSubData.length, 0, 'nothing is written into a buffer in use');
+    const lines = calls.drawArraysInstanced.filter(call => call[3] === 300);
+    assert.equal(lines.length, runs);
+    const starts = calls.vertexAttribPointer.filter(call => call[0] === 2 && call[4] === 40).map(call => call[5]);
+    // The first one may be left out: the attribute can already point at the start from the frame before.
+    if (runs > 1) assert.deepEqual(starts.slice(1 - runs), Array.from({length: runs - 1}, (_, r) => (r + 1) * 300 * 40));
 }
-const capacity = 4 * 1024 * 1024;
-const expected = [];
-for (let i = 0, at = 0; i < 11; i++) {
-    expected.push(at);
-    at += uploadBytes;
-    if (at + uploadBytes > capacity) at = 0;
-}
-assert.deepEqual(offsets, expected);
-assert.equal(calls.bufferData.length - before, 0, 'the ring is sized once, not for every upload');
-assert.equal(calls.bufferSubData.length - warmSubmissions, 11);
-for (const [, at, view] of calls.bufferSubData.slice(-11)) {
-    assert.equal(at % 40, 0);
-    assert.equal(view.buffer, memory, 'the view is straight over wasm memory');
-    assert.equal(view.byteOffset, 0);
-    assert.equal(view.length, lineCount * 10);
-}
-assert.deepEqual(calls.bufferSubData.slice(-11).map(call => call[1]), offsets);
-const pointerStarts = calls.vertexAttribPointer.filter(call => call[0] === 2).map(call => call[5]);
-assert.deepEqual(pointerStarts.slice(-11), offsets);
-assert.equal(calls.drawArraysInstanced.length - warmDraws, 11);
-assert.ok(calls.drawArraysInstanced.slice(-11).every(call => call[3] === lineCount));
-
-console.log('line-upload: ring offsets, wasm views and instancing ok');
+console.log('line-upload: one upload a frame, straight from wasm memory');

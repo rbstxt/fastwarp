@@ -4,6 +4,7 @@
 //
 // Derived from TurboWarp/packager@33ff9ff. FastWarp changes are described in web/packager/UPSTREAM-CHANGES.md.
 
+import {inflate} from 'pako';
 import * as Scaffolding from './scaffolding.js';
 
 if (window.Scaffolding) {
@@ -15,3 +16,6 @@ if (process.env.NODE_ENV !== 'production') {
 }
 
 window.Scaffolding = Scaffolding;
+// Embedded compiled projects may be inspected before BloodWarp's lazily imported engine module
+// has run, so the inflater they share belongs to the scaffolding itself.
+window.FASTWARP_INFLATE = inflate;
