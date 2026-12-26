@@ -104,9 +104,10 @@ export class Silhouette {
         this._colorData = null;
         this._getColor = getColor4b;
     }
-    update (bitmapData, isPremultiplied = false) {
+    update (bitmapData, isPremultiplied = false, nearestCopy = false) {
         this._outlines[0] = this._outlines[1] = null;
         this._colored.length = 0;
+        this._nearestCopy = nearestCopy;
         if (bitmapData instanceof ImageData) {
             this._width = bitmapData.width;
             this._height = bitmapData.height;
@@ -153,6 +154,7 @@ export class Silhouette {
             updateCanvas.width = width;
             updateCanvas.height = height;
             const ctx = updateCanvas.getContext('2d', {willReadFrequently: true});
+            ctx.imageSmoothingEnabled = !this._nearestCopy;
             ctx.clearRect(0, 0, width, height);
             ctx.drawImage(this._lazyData, 0, 0, width, height);
             this._colorData = ctx.getImageData(0, 0, width, height).data;

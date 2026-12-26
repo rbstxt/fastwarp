@@ -6,6 +6,7 @@ import {fontsFor} from './fonts.js';
 import {imageHeader} from './image-size.js';
 import {createTexture, uploadTexture} from './gl.js';
 import {fastViewBox} from './svg/fast-viewbox.js';
+import {simpleNormalizedSvg} from './svg/simple-svg.js';
 
 const INDEX_OFFSET = 8;
 const PAD = 0;
@@ -20,6 +21,15 @@ const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemo
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
+
+const hasExternalCssUrl = text => {
+    if (/@\s*import\b/i.test(text)) return true;
+    for (const match of text.matchAll(/url\(\s*([^)]*)\)/gi)) {
+        const value = match[1].trim().replace(/^["']|["']$/g, '').replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
+        if (!value.startsWith('#') && !value.startsWith('data:')) return true;
+    }
+    return false;
+};
 
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
@@ -203,6 +213,14 @@ export class CostumeStore {
         this.canvas = document.createElement('canvas');
         this.atlasCanvas = null;
         this.atlasCtx = null;
+        this.normalizedSvgs = new Map();
+        this.outlineWorker = null;
+        this.outlineWorkerBad = false;
+        this.outlineCallbacks = new Map();
+        this.outlineMessage = 0;
+        this.outlineJobs = new Set();
+        this.outlineTail = null;
+        this.outlineGeneration = 0;
         this.onSpare = null;
         this.onDeleteTexture = null;
         this.disposed = false;
@@ -413,10 +431,32 @@ export class CostumeStore {
         // costume of the project during the compile.
         const fast = this.eagerSvg ? null : fastViewBox(text);
         if (fast) return this._svgCostume(text, cx, cy, fast, true);
-        const svgTag = loadSvgString(text, false);
-        const plain = serializeSvgToString(svgTag);
-        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
-        return this._svgCostume(svgText, cx, cy, svgTag.viewBox.baseVal, false);
+        const normalized = await this._normalizeSvg(text);
+        return this._svgCostume(normalized.text, cx, cy, normalized.viewBox, false);
+    }
+
+    _normalizeSvg (svgText) {
+        let normalized = this.normalizedSvgs.get(svgText);
+        if (!normalized) {
+            normalized = (async () => {
+                let simple = simpleNormalizedSvg(svgText), text, viewBox;
+                if (simple) {
+                    ({text, viewBox} = simple);
+                } else {
+                    const svgTag = loadSvgString(svgText, false);
+                    text = serializeSvgToString(svgTag);
+                    const {x, y, width, height} = svgTag.viewBox.baseVal;
+                    viewBox = {x, y, width, height};
+                }
+                text = text.includes('font-family="') ? inlineSvgFonts(text, await fontsFor(text, this.projectFonts)) : text;
+                return {text, viewBox};
+            })();
+            this.normalizedSvgs.set(svgText, normalized);
+            // Shared by the costumes that open together. The texts are large, so none is kept for later.
+            const forget = () => this.normalizedSvgs.delete(svgText);
+            normalized.then(forget, forget);
+        }
+        return normalized;
     }
 
     _svgCostume (svgText, cx, cy, {x, y, width, height}, deferred) {
@@ -451,22 +491,44 @@ export class CostumeStore {
             open: async () => {
                 let text = svgText;
                 if (deferred) {
-                    let svgTag;
                     try {
-                        svgTag = loadSvgString(svgText, false);
+                        text = (await this._normalizeSvg(svgText)).text;
                     } catch (error) {
                         // Broken after its first tag: show the same picture as for a missing file.
                         console.warn(`costume ${costume.id}: ${error.message}`);
-                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                        text = (await this._normalizeSvg(new TextDecoder().decode(MISSING))).text;
                     }
-                    const plain = serializeSvgToString(svgTag);
-                    text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    costume.source.onload = resolve;
-                    costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
-                    costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    let url = null, decoding = null;
+                    costume.source.onload = () => {
+                        const loaded = () => {
+                            if (url) URL.revokeObjectURL(url);
+                            resolve();
+                        };
+                        if (decoding) decoding.then(loaded, loaded);
+                        else loaded();
+                    };
+                    costume.source.onerror = () => {
+                        if (url) URL.revokeObjectURL(url);
+                        reject(new Error('the drawing cannot be shown'));
+                    };
+                    // A blob URL carries this document's origin, unlike the opaque data URL
+                    // scratch-render uses. SVG image resource and font lookup is sensitive to
+                    // that context in Chromium. Keep drawings that can depend on either one on
+                    // the original URL form.
+                    const blobSafe = !/<\s*text[\s>]/.test(text) && !hasExternalCssUrl(text);
+                    if (blobSafe && typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
+                        url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
+                        costume.source.src = url;
+                    } else {
+                        costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    }
+                    // `load` means the bytes have arrived, not that the picture has been
+                    // decoded. Ask for decoding while that load is still in flight; waiting for
+                    // the load event first can make the request a no-op for a vector drawing.
+                    if (costume.source.decode) decoding = costume.source.decode().catch(() => {});
                 });
             }
         };
@@ -516,6 +578,104 @@ export class CostumeStore {
         return [left, top, width, height, Math.ceil(box[2] * width) - left, Math.ceil(box[3] * height) - top];
     }
 
+    _outlineWorkerAvailable () {
+        return typeof Worker === 'function' && typeof OffscreenCanvas === 'function' &&
+            typeof createImageBitmap === 'function' && !this.outlineWorkerBad;
+    }
+
+    _getOutlineWorker () {
+        if (!this._outlineWorkerAvailable()) return null;
+        if (this.outlineWorker) return this.outlineWorker;
+        try {
+            const worker = new Worker(new URL('./outline-worker.js', import.meta.url));
+            worker.addEventListener('message', event => {
+                const {id, ok, pixels, error} = event.data;
+                const callback = this.outlineCallbacks.get(id);
+                if (!callback) return;
+                this.outlineCallbacks.delete(id);
+                if (ok) callback.resolve(new Uint8ClampedArray(pixels));
+                else callback.reject(new Error(error));
+            });
+            worker.addEventListener('error', () => {
+                this.outlineWorkerBad = true;
+                for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the outline worker stopped'));
+                this.outlineCallbacks.clear();
+            });
+            this.outlineWorker = worker;
+            return worker;
+        } catch (error) {
+            this.outlineWorkerBad = true;
+            return null;
+        }
+    }
+
+    _copyOutlineInWorker (bitmap, width, height, nearest) {
+        const worker = this._getOutlineWorker();
+        if (!worker) return Promise.reject(new Error('no outline worker'));
+        return new Promise((resolve, reject) => {
+            const id = ++this.outlineMessage;
+            this.outlineCallbacks.set(id, {resolve, reject});
+            try {
+                worker.postMessage({id, bitmap, width, height, nearest}, [bitmap]);
+            } catch (error) {
+                this.outlineCallbacks.delete(id);
+                reject(error);
+            }
+        });
+    }
+
+    // Rasterizes on the main thread exactly as the synchronous path does, then lets a worker do
+    // the copy whose pixels are read back. The expensive GPU wait leaves the main thread. Each
+    // picture still waits for the picture before it, as it did when the whole loop was synchronous:
+    // embedded raster images decode while that work is in flight, and the order of canvas draws
+    // cannot change their pixels.
+    _prepareOutlineInWorker (costume, scale) {
+        const generation = this.outlineGeneration, nearest = !costume.photo, previous = this.outlineTail;
+        const done = (async () => {
+            try {
+                if (previous) await previous;
+                if (generation !== this.outlineGeneration) return;
+                const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
+                const canvas = this._rasterizeSvgMIP(costume, scale);
+                if (!canvas) return;
+                const bitmap = await createImageBitmap(canvas);
+                if (generation !== this.outlineGeneration) {
+                    bitmap.close();
+                    return;
+                }
+                const pixels = await this._copyOutlineInWorker(bitmap, width, height, nearest);
+                if (generation !== this.outlineGeneration || costume.silhouetteScale || costume.early) return;
+                const silhouette = new Silhouette();
+                silhouette.updatePixels(width, height, pixels);
+                costume.early = {scale, silhouette};
+            } catch (error) {
+                // No worker, as in a page opened from a file: read it here, still before a sprite asks.
+                if (generation === this.outlineGeneration && !costume.silhouetteScale && !costume.early) {
+                    try {
+                        costume.early = {scale, silhouette: this._outline(costume, scale)};
+                    } catch (_) { /* read when a sprite asks, as before */ }
+                }
+            }
+        })();
+        this.outlineJobs.add(done);
+        this.outlineTail = done;
+        done.then(() => this.outlineJobs.delete(done));
+    }
+
+    finishOutlines () {
+        return Promise.all([...this.outlineJobs]);
+    }
+
+    _stopOutlineWorker () {
+        this.outlineGeneration++;
+        for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the costume store was reset'));
+        this.outlineCallbacks.clear();
+        if (this.outlineWorker) this.outlineWorker.terminate();
+        this.outlineWorker = null;
+        this.outlineWorkerBad = false;
+        this.outlineTail = null;
+    }
+
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
@@ -525,7 +685,8 @@ export class CostumeStore {
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
                 costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
             this.outlineRoom -= size;
-            costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
+            if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);
+            else costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
             return true;
         }
         return false;
@@ -635,7 +796,15 @@ export class CostumeStore {
     // what a sprite touches would change with them.
     _outline (costume, scale) {
         const silhouette = new Silhouette();
-        silhouette.update(this._rasterizeSvgMIP(costume, scale));
+        const canvas = this._rasterizeSvgMIP(costume, scale);
+        // A vector-only canvas copied one-to-one keeps the same pixels with nearest-neighbour
+        // sampling, and that copy is much cheaper than the smoothed one. Photographs inside a
+        // drawing can round through either copy differently, so they keep the exact old path.
+        if (!costume.photo) {
+            silhouette.update(canvas, false, true);
+        } else {
+            silhouette.update(canvas);
+        }
         silhouette.unlazy();
         return silhouette;
     }
@@ -697,6 +866,7 @@ export class CostumeStore {
     dispose () {
         if (this.disposed) return;
         this.disposed = true;
+        this._stopOutlineWorker();
         this.dropQueries();
         for (const holder of this.holders) {
             if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
@@ -716,6 +886,7 @@ export class CostumeStore {
         this.atlas.pages.length = 0;
         this.atlas.copyCanvas = null;
         this.atlasCanvas = this.atlasCtx = null;
+        this.normalizedSvgs.clear();
         this.keyhole = null;
         this.bytes = 0;
         this.costumes = [];
