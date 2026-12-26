@@ -4,5 +4,6 @@
 
 mod gpu;
 mod picture;
+mod sound;
 
 fn main() -> anyhow::Result<()> { anyhow::bail!("not finished") }
