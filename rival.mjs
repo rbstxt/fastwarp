@@ -1,8 +1,13 @@
 // The first seconds of a project at 60 fps in FastWarp and in the rival: what a frame costs until the GPU is done.
 // The stage has 480 by 360 pixels in both, and after every frame one pixel is read back, which waits for the GPU.
 import {chromium} from 'playwright';
-const id = process.argv[2], SECONDS = 5;
-const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+import {execFileSync} from 'node:child_process';
+const id = process.argv[2], SECONDS = 4, ORDER = +process.argv[3] % 2 ? ['rival', 'fast'] : ['fast', 'rival'];
+let browser;
+// Processor time and memory of the whole browser (page, workers and the GPU process), so work moved out of the page still counts.
+const usage = async () => { const cdp = await browser.newBrowserCDPSession(), {processInfo} = await cdp.send('SystemInfo.getProcessInfo'); await cdp.detach();
+    const kb = execFileSync('ps', ['-o', 'rss=', '-p', processInfo.map(p => p.id).join(',')], {encoding: 'utf8'}).trim().split(/\s+/);
+    return {cpu: processInfo.reduce((a, p) => a + p.cpuTime, 0) * 1000, mb: Math.round(kb.reduce((a, k) => a + +k, 0) / 1024)}; };
 const med = l => l.length ? [...l].sort((a, b) => a - b)[l.length >> 1] : NaN, mean = l => l.reduce((a, b) => a + b, 0) / l.length;
 const open = async url => { const page = await browser.newPage({viewport: {width: 1280, height: 800}}); page.on('pageerror', e => console.log('page error', String(e).slice(0, 160))); await page.goto(url, {waitUntil: 'load', timeout: 60000}); return page; };
 const engines = {
@@ -30,7 +35,7 @@ const engines = {
         await page.waitForTimeout(3000);
         await page.evaluate(() => {
             const {player, canvas} = __cur(), px = new Uint8Array(4), step = player.step.bind(player), draw = player.draw.bind(player);
-            canvas.width = 480; canvas.height = 360; player.renderer.invalidate(); player.draw();
+            canvas.width = player.width; canvas.height = player.height; window.t0 = performance.now(); player.renderer.invalidate(); player.draw();
             const gl = player.renderer.gl; let a = 0, b = 0;
             player.step = () => { a = performance.now(); step(); b = performance.now(); };
             player.draw = () => { const r = draw(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); if (window.frames) frames.push([a - t0, b - a, performance.now() - a]); window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight]; return r; };
@@ -39,20 +44,19 @@ const engines = {
         return page;
     }
 };
-const all = {fast: [], rival: []};
-for (const name of ['fast', 'rival', 'rival', 'fast']) {
+for (const name of ORDER) {
     try {
-        const page = await engines[name]();
+        browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+        const began = performance.now(), page = await engines[name](), load = Math.round(performance.now() - began - 3000);
         for (let run = 1; run <= 2; run++) {
+            const a = await usage();
             await page.evaluate(() => go());
             await page.waitForTimeout(SECONDS * 1000);
-            const {frames, size} = await page.evaluate(() => ({frames, size: window.size}));
-            const total = frames.map(f => f[2]), script = frames.map(f => f[1]), late = total.filter(t => t > 1000 / 60).length;
-            const row = {id, name, run, size: size?.join('x'), frames: frames.length, script: +mean(script).toFixed(3), total: +mean(total).toFixed(3), median: +med(total).toFixed(3), worst: +Math.max(...total).toFixed(1), late};
-            console.log('ROW', JSON.stringify(row)); all[name].push(row);
-            if (run === 2) await page.screenshot({path: `${id}-${name}.png`});
+            const {frames, size} = await page.evaluate(() => ({frames: window.frames.slice(), size: window.size})), b = await usage();
+            const total = frames.map(f => f[2]), script = frames.map(f => f[1]), late = total.filter(t => t > 1000 / 60).length, sorted = [...total].sort((x, y) => x - y);
+            console.log('ROW', JSON.stringify({id, name, run, size: size?.join('x'), load, first: +(frames[0][0] + frames[0][2]).toFixed(1), frames: frames.length, script: +mean(script).toFixed(3), total: +mean(total).toFixed(3), median: +med(total).toFixed(3), p95: +sorted[Math.floor(sorted.length * .95)].toFixed(2), worst: +Math.max(...total).toFixed(1), late, cpu: Math.round(b.cpu - a.cpu), mb: b.mb}));
         }
-        await page.close();
     } catch (e) { console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 200)})); }
+    await browser?.close();
 }
-await browser.close(); process.exit(0);
+process.exit(0);
