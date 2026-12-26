@@ -571,10 +571,18 @@ pub(crate) fn bump_neighbours(
         connected: bool,
     }
 
-    let collect_script = |script_idx: usize, out: &mut Vec<Conn>| {
+    let collect_script = |script_idx: usize, out: &mut Vec<Conn>, within: Option<Rect>| {
         let script = &layout.scripts[script_idx];
         for block in &script.blocks {
             if script_idx != my_idx && !block.bounds.intersects(search_bounds) {
+                continue;
+            }
+            if let Some(within) = within
+                && !block
+                    .bounds
+                    .expand(SNAP_RADIUS + 4.0)
+                    .intersects(within)
+            {
                 continue;
             }
             let Some(model) = workspace.blocks.get(&block.id) else {
@@ -617,8 +625,6 @@ pub(crate) fn bump_neighbours(
         }
     };
 
-    let mut mine_conns = Vec::new();
-    collect_script(my_idx, &mut mine_conns);
     let mut other_conns = Vec::new();
     let mut other_scripts: Vec<usize> = candidate_scripts
         .into_iter()
@@ -626,7 +632,21 @@ pub(crate) fn bump_neighbours(
         .collect();
     other_scripts.sort_unstable();
     for idx in other_scripts {
-        collect_script(idx, &mut other_conns);
+        collect_script(idx, &mut other_conns, None);
+    }
+    if other_conns.is_empty() {
+        return Vec::new();
+    }
+    // A moved stack can be very tall; only the part of it within snap distance of another
+    // script's connections can bump anything.
+    let near_other = other_conns.iter().fold(None, |acc: Option<Rect>, conn| {
+        let rect = Rect::from_pos(conn.pos);
+        Some(acc.map_or(rect, |acc| acc.union(rect)))
+    });
+    let mut mine_conns = Vec::new();
+    collect_script(my_idx, &mut mine_conns, near_other);
+    if mine_conns.is_empty() {
+        return Vec::new();
     }
 
     let is_movable = |ws: &Workspace, root: &str| {

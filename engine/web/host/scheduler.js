@@ -770,10 +770,11 @@ export class Scheduler {
             this._clean(place);
             this._release(place);
         }
-        this.i32[this.s + S_DETACHED] = 0;
+        const {i32, s} = this;
+        i32[s + S_DETACHED] = 0;
         // One that was stopped after its turn stays until the next pass finds it, as in scratch-vm: whoever waits
         // for it can tell.
-        if (this.i32[this.s + S_STOPPED] & 1) this._sweep();
+        if (i32[s + S_STOPPED] & 1) this._sweep();
     }
 
     /** Between two frames: forgets the threads that were stopped. */
@@ -959,7 +960,7 @@ export class Scheduler {
         }
         this.passes = this.i32[s + S_PASSES];
         runtime.syncClones();
-        this.loose = this.loose.filter(place => {
+        if (this.loose.length) this.loose = this.loose.filter(place => {
             if (this.i32[place.at + T_PLACE] !== NOWHERE) return true;
             this._release(place);
             return false;

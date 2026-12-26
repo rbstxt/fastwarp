@@ -79,6 +79,7 @@ export class HostRuntime {
         this.miscLimits = this.config.miscLimits !== false;
         this.listLimit = this.config.listLimit === true;
         this.errors = [];
+        this.targetsClean = false;
         this.pictureChanged = true;
 
         this.ioPtr = rt.rt_io() >>> 0;
@@ -401,6 +402,7 @@ export class HostRuntime {
             node = i32[n + B_NEXT] >>> 0;
         }
         this.executableTargets = nextExec;
+        this.targetsClean = false;
         i32[s + S_UNMAT] = 0;
         this._pointers = null;
     }
@@ -461,6 +463,7 @@ export class HostRuntime {
 
     // A sprite came, went or moved in front of another.
     layersChanged () {
+        this.targetsClean = false;
         this._pointers = null;
         if (this.scheduler) this.scheduler.layoutChanged();
         if (this.renderer && this.renderer.forgetLook) this.renderer.forgetLook();
@@ -704,6 +707,7 @@ export class HostRuntime {
     }
 
     _syncTargets (i32, cmd) {
+        this.targetsClean = false;
         this.syncClones();
         i32 = this.values.i32;
         i32[cmd + 11] = 0;
@@ -727,13 +731,17 @@ export class HostRuntime {
         const values = this.values;
         values.refresh();
         const i32 = values.i32;
+        // Every rt mutation sets anyDirty. A draw can also happen before it is consumed.
+        if (this.targetsClean && !i32[(this.cmdPtr >>> 2) + 11]) return;
         for (const target of this.targets) i32[target.dirtyWord] = 0;
+        this.targetsClean = true;
     }
 
     // Movies often hold a picture for many frames; drawing it again would only cost GPU time.
     needsDraw () {
         this.syncVisualRedraw();
         if (this.pictureChanged || !this.renderer || this.renderer.stale !== false) return true;
+        if (this.targetsClean) return false;
         // syncVisualRedraw refreshed the views and no wasm ran since.
         const i32 = this.values.i32;
         for (const target of this.targets) if (i32[target.dirtyWord]) return true;
@@ -775,9 +783,10 @@ export class HostRuntime {
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
         if (this.waits.length || this.unsays.length) this._keepPromises();
+        this.syncClones();
         // Edge-activated hats are evaluated before every execution pass.
-        this.startHats('touching', null, null, true);
-        this.startHats('greater', null, null, true);
+        if (this.scriptsByHat.has('touching')) this.startHats('touching', null, null, true);
+        if (this.scriptsByHat.has('greater')) this.startHats('greater', null, null, true);
         // What changed before the scripts run, such as effects cleared by the green flag, is drawn but
         // does not end their first pass.
         if (this.needsDraw()) {

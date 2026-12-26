@@ -17,7 +17,7 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 24 }
       - uses: ./.github/actions/engine-wasm
-      - run: node tests/rt/run.mjs
+      - run: node tests/simple-svg.mjs && node tests/rt/run.mjs
       - run: node tests/rt/lists.mjs
       - run: node tests/rt/insdel.mjs && node tests/rt/biglists.mjs 1 && node tests/rt/biglists.mjs 2
       - run: node tests/rt/pen.mjs 1 && node tests/rt/pen.mjs 2
@@ -25,7 +25,7 @@ jobs:
       - run: node tests/rt/search.mjs 1 && node tests/rt/search.mjs 2 && node tests/rt/search.mjs 3
       - run: sh tools/ref/setup.sh && node tests/host/run.mjs && node tests/host/audio.mjs
       - run: node tests/host/compare.mjs && node tests/host/random.mjs
-      - run: node tests/host/scan.mjs && node tests/host/planes.mjs 1 && node tests/host/planes.mjs 2
+      - run: node tests/host/scan.mjs && node tests/host/planes.mjs 1 && node tests/host/planes.mjs 2 && node tests/host/hosthot.mjs
       - run: node tests/host/share.mjs 1 600 && node tests/host/share.mjs 2 600 && node tests/host/letters.mjs 1 400 && node tests/host/mod.mjs && node tests/host/costumes.mjs
       - run: for t in run compare random costumes; do node --import ./tests/host/high.mjs tests/host/$t.mjs || exit 1; done
         timeout-minutes: 3

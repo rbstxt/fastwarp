@@ -191,9 +191,10 @@ const normalizeSvg = (svgTag, fromVersion2) => {
     }
 };
 
+let svgParser = null;
 export const loadSvgString = (svgString, fromVersion2 = false) => {
-    const parser = new DOMParser();
     svgString = fixupSvgString(svgString);
+    const parser = svgParser ||= new DOMParser();
     const svgDom = parser.parseFromString(svgString, 'text/xml');
     if (svgDom.childNodes.length < 1 || svgDom.documentElement.localName !== 'svg') {
         throw new Error('Document does not appear to be SVG.');
@@ -223,9 +224,11 @@ export const inlineSvgFonts = (svgString, fontFaces) => {
     return svgString.replace(/<svg[^>]*>/, `$&${str}`);
 };
 
+let svgSerializer = null;
 export const serializeSvgToString = (svgTag, fontFaces) => {
     sanitizeElement(svgTag);
-    let string = new XMLSerializer().serializeToString(svgTag);
+    const serializer = svgSerializer ||= new XMLSerializer();
+    let string = serializer.serializeToString(svgTag);
     if (fontFaces) string = inlineSvgFonts(string, fontFaces);
     return string;
 };
