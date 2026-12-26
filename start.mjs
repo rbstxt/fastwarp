@@ -2,8 +2,8 @@
 // the GPU, and within those the calls that hand over pictures (up) and prepare shaders (prog).
 import {chromium} from 'playwright';
 const FROM = [0, 1, 10, 60, 120];
-const ORDER = ['skip', 'fast', 'sized', 'cpu', 'look', 'warm', 'warmsized', 'rival', 'rival', 'warmsized', 'warm', 'look', 'cpu', 'sized', 'fast'];
-const PORT = {skip: 8124, sized: 8124, cpu: 8124, warmsized: 8125, look: 8126, fast: 8124, split: 8124, warm: 8125, warmsplit: 8125};
+const ORDER = ['skip', 'fast', 'look', 'lookcpu', 'rival', 'rival', 'lookcpu', 'look', 'fast', 'look', 'rival'];
+const PORT = {skip: 8124, lookcpu: 8126, sized: 8124, cpu: 8124, warmsized: 8125, look: 8126, fast: 8124, split: 8124, warm: 8125, warmsplit: 8125};
 for (const id of process.argv.slice(2)) for (const name of ORDER) {
     const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
     try {
@@ -11,7 +11,7 @@ for (const id of process.argv.slice(2)) for (const name of ORDER) {
         await page.addInitScript(name => {
             // Tries for the canvas drawings are rasterized on: made as large as the picture, or kept off the GPU.
             if (name.endsWith('sized')) { const clear = CanvasRenderingContext2D.prototype.clearRect; CanvasRenderingContext2D.prototype.clearRect = function (x, y, w, h) { const c = this.canvas; if (c.big || (c.width === 512 && c.height === 512)) { c.big = true; c.width = w; c.height = h; } else clear.call(this, x, y, w, h); }; }
-            if (name === 'cpu') { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, o) { return get.call(this, kind, kind === '2d' ? {...o, willReadFrequently: true} : o); }; }
+            if (name.endsWith('cpu')) { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, o) { return get.call(this, kind, kind === '2d' ? {...o, willReadFrequently: true} : o); }; }
 
             const own = HTMLCanvasElement.prototype.getContext, acc = window.acc = {up: 0, ups: 0, prog: 0, draws: 0, px: 0};
             HTMLCanvasElement.prototype.getContext = function (kind, opts) {
