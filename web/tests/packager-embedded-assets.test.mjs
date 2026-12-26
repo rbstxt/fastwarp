@@ -240,8 +240,10 @@ test('precompiled exports strip initial values and their image restores them', {
     const projectBytes = await originalZip.file('project.json').async('uint8array');
     const {html, packager} = await packageSb3Detailed(t, arrayBuffer);
     assert.equal(html.includes('FASTWARP_PRECOMPILED_PROJECT'), true);
-    const exported = JSON.parse(await (await JSZip.loadAsync(packager.project.arrayBuffer)).file('project.json').async('text'));
+    const exported = JSON.parse(await (await JSZip.loadAsync(packager.embeddedProject)).file('project.json').async('text'));
     assert.deepEqual(exported.targets[0].variables.score, ['score', '']);
+    const source = JSON.parse(await (await JSZip.loadAsync(packager.project.arrayBuffer)).file('project.json').async('text'));
+    assert.equal(source.targets[0].variables.score[1], 12.5, 'exporting does not alter the loaded project');
     assert.deepEqual(exported.targets[0].variables.text, ['text', '']);
     assert.deepEqual(exported.targets[0].lists.words, ['words', []]);
     assert.deepEqual(exported.targets[0].lists.empty, ['empty', []]);

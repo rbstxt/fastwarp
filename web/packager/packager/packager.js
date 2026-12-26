@@ -306,6 +306,7 @@ class Packager extends EventTarget {
   constructor () {
     super();
     this.project = null;
+    this.embeddedProject = null;
     this.options = Packager.DEFAULT_OPTIONS();
     this.aborted = false;
     this.used = false;
@@ -454,7 +455,9 @@ class Packager extends EventTarget {
     const date = new Date('Fri, 31 Dec 2021 00:00:00 GMT');
     for (const entry of Object.values(zip.files)) entry.date = date;
     const bytes = await zip.generateAsync({type: 'uint8array', compression: 'DEFLATE'});
-    this.project.arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    // Keep the shared project object intact: exporting the same loaded project again must
+    // compile and strip the original values, not the blanks from this export.
+    this.embeddedProject = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   }
 
   computeWindowSize () {
@@ -1196,7 +1199,7 @@ cd "$(dirname "$0")"
       storageProgressStart = PROGRESS_FETCHED_COMPRESSED;
       storageProgressEnd = PROGRESS_EXTRACTED_COMPRESSED;
 
-      const projectData = new Uint8Array(this.project.arrayBuffer);
+      const projectData = new Uint8Array(this.embeddedProject || this.project.arrayBuffer);
 
       // keep this up-to-date with base85.js
       result.push(`
@@ -1871,14 +1874,14 @@ cd "$(dirname "$0")"
     if (this.options.target !== 'html') {
       let zip;
       if (this.project.type === 'sb3' && this.options.target !== 'zip-one-asset') {
-        zip = await (await getJSZip()).loadAsync(this.project.arrayBuffer);
+        zip = await (await getJSZip()).loadAsync(this.embeddedProject || this.project.arrayBuffer);
         for (const file of Object.keys(zip.files)) {
           zip.files[`assets/${file}`] = zip.files[file];
           delete zip.files[file];
         }
       } else {
         zip = new (await getJSZip());
-        zip.file('project.zip', this.project.arrayBuffer);
+        zip.file('project.zip', this.embeddedProject || this.project.arrayBuffer);
       }
       zip.file('index.html', html);
       zip.file('script.js', this.script);
