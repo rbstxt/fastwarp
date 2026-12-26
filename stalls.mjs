@@ -1,0 +1,342 @@
+// The first seconds of a project at 60 fps in FastWarp and in the rival. One pixel is read back
+// after every frame so the measured frame includes the GPU work queued for it. Frames over 30 ms
+// are printed with the timed browser and renderer calls that happened inside them.
+import {chromium} from 'playwright';
+import {execFileSync} from 'node:child_process';
+
+const id = process.argv[2], SECONDS = 5, ORDER = +process.argv[3] % 2 ? ['rival', 'fast'] : ['fast', 'rival'];
+let browser;
+
+// Processor time and memory of the whole browser (page, workers and the GPU process), so work moved
+// out of the page still counts.
+const usage = async () => {
+    const cdp = await browser.newBrowserCDPSession(), {processInfo} = await cdp.send('SystemInfo.getProcessInfo');
+    await cdp.detach();
+    const kb = execFileSync('ps', ['-o', 'rss=', '-p', processInfo.map(p => p.id).join(',')], {encoding: 'utf8'}).trim().split(/\s+/);
+    return {cpu: processInfo.reduce((a, p) => a + p.cpuTime, 0) * 1000, mb: Math.round(kb.reduce((a, k) => a + +k, 0) / 1024)};
+};
+const med = l => l.length ? [...l].sort((a, b) => a - b)[l.length >> 1] : NaN;
+const mean = l => l.length ? l.reduce((a, b) => a + b, 0) / l.length : NaN;
+
+const spy = () => {
+    if (window.__stallSpy) return;
+    window.__stallSpy = true;
+    window.__frameOps = null;
+    window.__frameEvents = null;
+    window.__opPrefix = '';
+
+    const merge = (out, extra) => {
+        if (!extra) return;
+        for (const [key, value] of Object.entries(extra)) {
+            if (typeof value === 'number') out[key] = (out[key] || 0) + value;
+            else out[key] = value;
+        }
+    };
+    const record = (name, ms, extra) => {
+        const ops = window.__frameOps;
+        if (ops) {
+            const op = ops[name] ||= {ms: 0, n: 0, max: 0};
+            op.ms += ms;
+            op.n++;
+            if (ms > op.max) op.max = ms;
+            merge(op, extra);
+        }
+        if (window.__frameEvents && ms >= 2) {
+            window.__frameEvents.push([name, +ms.toFixed(2), extra || undefined]);
+        }
+    };
+    window.__beginOps = () => {
+        window.__frameOps = {};
+        window.__frameEvents = [];
+    };
+    window.__finishOps = () => {
+        const inOps = window.__frameOps || {}, ops = {};
+        for (const [name, op] of Object.entries(inOps)) {
+            const out = {};
+            for (const [key, value] of Object.entries(op)) out[key] = typeof value === 'number' ? +value.toFixed(2) : value;
+            ops[name] = out;
+        }
+        const events = (window.__frameEvents || []).slice(0, 30);
+        window.__frameOps = null;
+        window.__frameEvents = null;
+        return {ops, events};
+    };
+    window.__discardOps = () => {
+        window.__frameOps = null;
+        window.__frameEvents = null;
+    };
+
+    const wrap = (object, name, info) => {
+        const original = object && object[name];
+        if (typeof original !== 'function' || original.__stallWrapped) return;
+        const replacement = function (...args) {
+            const start = performance.now();
+            try {
+                return original.apply(this, args);
+            } finally {
+                const label = window.__opPrefix ? `${name}:${window.__opPrefix}` : name;
+                record(label, performance.now() - start, info && info(args, this));
+            }
+        };
+        replacement.__stallWrapped = true;
+        Object.defineProperty(object, name, {value: replacement, configurable: true, writable: true});
+    };
+
+    const sourceSize = source => {
+        if (!source) return {w: 0, h: 0, px: 0};
+        const w = source.width || source.naturalWidth || source.videoWidth || 0;
+        const h = source.height || source.naturalHeight || source.videoHeight || 0;
+        return {w, h, px: Math.round(w * h)};
+    };
+    const texImageInfo = args => {
+        if (args.length >= 9 && typeof args[3] === 'number') return {w: args[3], h: args[4], px: Math.round(args[3] * args[4])};
+        return sourceSize(args[args.length - 1]);
+    };
+    const texSubImageInfo = args => {
+        if (args.length >= 9 && typeof args[4] === 'number') return {w: args[4], h: args[5], px: Math.round(args[4] * args[5])};
+        return sourceSize(args[args.length - 1]);
+    };
+    const drawInfo = (name, args) => ({items: /Instanced/.test(name) ? args[args.length - 1] : 1});
+    const bufferInfo = args => ({bytes: typeof args[1] === 'number' ? args[1] : (args[1]?.byteLength || 0)});
+    const readInfo = args => ({px: Math.round((args[2] || 0) * (args[3] || 0))});
+
+    const glProtos = [
+        typeof WebGL2RenderingContext === 'function' && WebGL2RenderingContext.prototype,
+        typeof WebGLRenderingContext === 'function' && WebGLRenderingContext.prototype
+    ].filter(Boolean);
+    for (const proto of glProtos) {
+        wrap(proto, 'texImage2D', texImageInfo);
+        wrap(proto, 'texSubImage2D', texSubImageInfo);
+        wrap(proto, 'texImage3D', texImageInfo);
+        wrap(proto, 'texSubImage3D', texSubImageInfo);
+        wrap(proto, 'generateMipmap');
+        wrap(proto, 'readPixels', readInfo);
+        wrap(proto, 'getBufferSubData', readInfo);
+        wrap(proto, 'compileShader');
+        wrap(proto, 'linkProgram');
+        wrap(proto, 'useProgram');
+        wrap(proto, 'bindFramebuffer');
+        wrap(proto, 'blitFramebuffer', args => ({px: Math.round(Math.abs((args[2] - args[0]) * (args[3] - args[1])))}));
+        wrap(proto, 'bufferData', bufferInfo);
+        wrap(proto, 'bufferSubData', args => ({bytes: args[1]?.byteLength || 0}));
+        wrap(proto, 'drawArrays', args => drawInfo('drawArrays', args));
+        wrap(proto, 'drawElements', args => drawInfo('drawElements', args));
+        wrap(proto, 'drawArraysInstanced', args => drawInfo('drawArraysInstanced', args));
+        wrap(proto, 'drawElementsInstanced', args => drawInfo('drawElementsInstanced', args));
+        wrap(proto, 'fenceSync');
+        wrap(proto, 'clientWaitSync');
+        wrap(proto, 'flush');
+        wrap(proto, 'finish');
+        wrap(proto, 'clear');
+    }
+
+    const canvasProtos = [
+        typeof CanvasRenderingContext2D === 'function' && CanvasRenderingContext2D.prototype,
+        typeof OffscreenCanvasRenderingContext2D === 'function' && OffscreenCanvasRenderingContext2D.prototype
+    ].filter(Boolean);
+    const drawImageInfo = args => {
+        if (args.length >= 9) return {px: Math.round(Math.abs(args[7] * args[8]))};
+        if (args.length >= 5) return {px: Math.round(Math.abs(args[3] * args[4]))};
+        return sourceSize(args[0]);
+    };
+    for (const proto of canvasProtos) {
+        wrap(proto, 'drawImage', drawImageInfo);
+        wrap(proto, 'getImageData', args => ({px: Math.round((args[2] || 0) * (args[3] || 0))}));
+        wrap(proto, 'putImageData', args => ({px: Math.round((args[0]?.width || 0) * (args[0]?.height || 0))}));
+    }
+
+    // Time selected engine methods once the page tells us where their instances are. These labels can
+    // overlap the lower-level browser calls above; that is intentional, like a small inverted profile.
+    window.__wrapOwn = (object, name) => {
+        try {
+            const original = object && object[name];
+            if (typeof original !== 'function' || original.__stallWrapped) return;
+            const replacement = function (...args) {
+                const start = performance.now();
+                try {
+                    return original.apply(this, args);
+                } finally {
+                    record(`fn:${name}`, performance.now() - start);
+                }
+            };
+            replacement.__stallWrapped = true;
+            object[name] = replacement;
+        } catch (_) {
+            // A browser or wasm export can be read-only; the lower-level spy still covers its work.
+        }
+    };
+};
+
+const open = async url => {
+    const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+    await page.addInitScript(spy);
+    page.on('pageerror', e => console.log('page error', String(e).slice(0, 160)));
+    await page.goto(url, {waitUntil: 'load', timeout: 60000});
+    return page;
+};
+
+const engines = {
+    fast: async () => {
+        const page = await open(`http://localhost:8124/${id}?fps=60`);
+        await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
+        await page.waitForTimeout(3000);
+        await page.evaluate(() => {
+            const px = new Uint8Array(4), step = vm.runtime._step;
+            let script = 0;
+            const installMethodSpies = session => {
+                if (!session || session.__stallMethods) return;
+                session.__stallMethods = true;
+                const renderer = session.twin.renderer;
+                for (const name of [
+                    'drawFrame', 'missingImages', 'flushPen', '_consumePen', '_uploadLines', '_drawLines',
+                    '_flushInstances', '_drawPenLayer', '_isFullSolid', '_visibleParts', '_drawBubbles'
+                ]) window.__wrapOwn(renderer, name);
+                const costumes = renderer.costumes;
+                for (const name of [
+                    'variantFor', '_store', '_rasterizeSvgMIP', '_visibleRegion', '_outline', 'silhouetteFor',
+                    'outlineScale', 'prepareOutline', 'prepareNext', 'open', 'openSome'
+                ]) window.__wrapOwn(costumes, name);
+                if (costumes.atlas) window.__wrapOwn(costumes.atlas, 'insert');
+                if (vm.runtime.rt) window.__wrapOwn(vm.runtime.rt, 'rt_gc_maybe');
+                const scheduler = session.twin.scheduler;
+                if (!scheduler.__stallScript) {
+                    scheduler.__stallScript = true;
+                    const run = scheduler.stepThreads;
+                    scheduler.stepThreads = function (...args) {
+                        const start = performance.now();
+                        try {
+                            return run.apply(this, args);
+                        } finally {
+                            script = performance.now() - start;
+                        }
+                    };
+                }
+            };
+            window.go = () => {
+                window.frameRows = [];
+                window.t0 = performance.now();
+                vm.greenFlag();
+            };
+            vm.runtime._step = function () {
+                const session = vm.blood.session(), before = session?.frame;
+                installMethodSpies(session);
+                script = 0;
+                window.__beginOps();
+                const started = performance.now();
+                const result = step.apply(this, arguments);
+                if (session && session.frame > before) {
+                    const gl = session.twin.renderer.gl;
+                    window.__opPrefix = 'gpu-wait';
+                    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                    window.__opPrefix = '';
+                    const total = performance.now() - started;
+                    const timed = window.__finishOps();
+                    if (window.frameRows) frameRows.push({
+                        at: +(started - t0).toFixed(1),
+                        script: +script.toFixed(2),
+                        total: +total.toFixed(2),
+                        ops: timed.ops,
+                        events: timed.events
+                    });
+                    window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+                } else window.__discardOps();
+                return result;
+            };
+        });
+        return page;
+    },
+    rival: async () => {
+        const page = await open(`http://localhost:8137/web/?fps=60#${id}`);
+        await page.waitForFunction(() => !document.getElementById('start').hidden, null, {timeout: 60000, polling: 200});
+        await page.waitForTimeout(3000);
+        await page.evaluate(() => {
+            const {player, canvas} = __cur(), px = new Uint8Array(4), step = player.step.bind(player), draw = player.draw.bind(player);
+            canvas.width = player.width;
+            canvas.height = player.height;
+            window.t0 = performance.now();
+            player.renderer.invalidate();
+            player.draw();
+            const gl = player.renderer.gl;
+            let started = 0, scriptDone = 0;
+            player.step = () => {
+                started = performance.now();
+                step();
+                scriptDone = performance.now();
+            };
+            player.draw = () => {
+                window.__beginOps();
+                const result = draw();
+                window.__opPrefix = 'gpu-wait';
+                gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                window.__opPrefix = '';
+                const timed = window.__finishOps();
+                if (window.frameRows) frameRows.push({
+                    at: +(started - t0).toFixed(1),
+                    script: +(scriptDone - started).toFixed(2),
+                    total: +(performance.now() - started).toFixed(2),
+                    ops: timed.ops,
+                    events: timed.events
+                });
+                window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
+                return result;
+            };
+            window.go = () => {
+                window.frameRows = [];
+                window.t0 = performance.now();
+                document.getElementById('start').hidden = true;
+                player.greenFlag();
+            };
+        });
+        return page;
+    }
+};
+
+for (const name of ORDER) {
+    try {
+        browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+        const began = performance.now(), page = await engines[name](), load = Math.round(performance.now() - began - 3000);
+        for (let run = 1; run <= 2; run++) {
+            const before = await usage();
+            await page.evaluate(() => go());
+            await page.waitForTimeout(SECONDS * 1000);
+            const {frames, size} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(), size: window.size}));
+            const after = await usage();
+            const total = frames.map(f => f.total), script = frames.map(f => f.script), sorted = [...total].sort((a, b) => a - b);
+            const late = total.filter(t => t > 1000 / 60).length;
+            console.log('ROW', JSON.stringify({
+                id, name, run, size: size?.join('x'), load,
+                first: frames.length ? +(frames[0].at + frames[0].total).toFixed(1) : null,
+                frames: frames.length,
+                script: +mean(script).toFixed(3),
+                total: +mean(total).toFixed(3),
+                median: +med(total).toFixed(3),
+                p95: +sorted[Math.floor(sorted.length * .95)]?.toFixed(2),
+                worst: total.length ? +Math.max(...total).toFixed(1) : null,
+                late,
+                cpu: Math.round(after.cpu - before.cpu),
+                mb: after.mb
+            }));
+            frames.forEach((frame, index) => {
+                if (frame.total > 30) console.log('STALL', JSON.stringify({id, name, run, frame: index, at: frame.at, script: frame.script, total: frame.total, ops: frame.ops, events: frame.events}));
+            });
+            // What the stage shows, as 12 by 9 mean colours: enough to tell whether both play the same thing.
+            const shot = await (await page.evaluateHandle(engineName => {
+                const canvases = [...document.querySelectorAll('canvas')];
+                return engineName === 'rival' ? canvases[0] : vm.blood.session().twin.renderer.gl.canvas;
+            }, name)).asElement().screenshot({timeout: 20000}).catch(() => null);
+            if (shot) console.log('LOOK', JSON.stringify({id, name, run, look: await page.evaluate(async url => {
+                const image = new Image();
+                image.src = url;
+                await image.decode();
+                const context = new OffscreenCanvas(12, 9).getContext('2d');
+                context.imageSmoothingQuality = 'high';
+                context.drawImage(image, 0, 0, 12, 9);
+                return [...context.getImageData(0, 0, 12, 9).data].filter((_, k) => k % 4 < 3).join(' ');
+            }, 'data:image/png;base64,' + shot.toString('base64'))}));
+        }
+    } catch (e) {
+        console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 300)}));
+    }
+    await browser?.close();
+}
+process.exit(0);
