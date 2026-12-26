@@ -15,6 +15,10 @@ on:
         description: "Extra ms to wait after load before the green flag"
         default: "0"
         required: false
+      querytest:
+        description: "1 measures fast with occlusion-query features disabled"
+        default: "0"
+        required: false
 permissions: { contents: read, actions: read }
 jobs:
   stalls:
@@ -38,5 +42,6 @@ jobs:
           ls -la rival/dist; test -s rival/dist/svg.js
           perl -pi -e 's/^let cur = null/window.__cur = () => cur;\nlet cur = null/; s/frame = 1000 \/ player\.core\.info\.fps/frame = 1000 \/ (+new URLSearchParams(location.search).get("fps") || player.core.info.fps)/' rival/web/app.js
           PORT=8124 node serve.mjs new & node rival/tools/serve.mjs 8137 & sleep 4
+          export QUERYTEST="${{ github.event.inputs.querytest || '0' }}"
           export PREWAIT="${{ github.event.inputs.prewait || '0' }}"
           n=0; for id in $IDS; do n=$((n+1)); node stalls.mjs $id $n; done

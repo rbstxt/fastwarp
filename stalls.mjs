@@ -190,6 +190,7 @@ const open = async url => {
 const engines = {
     fast: async () => {
         const page = await open(`http://localhost:8124/${id}?fps=60`);
+        if (+process.env.QUERYTEST) await page.evaluate(() => { window.__noquery = true; }).catch(() => {});
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
         await page.evaluate(() => {
             const px = new Uint8Array(4), step = vm.runtime._step;
@@ -251,6 +252,23 @@ const engines = {
                 } catch (e) {}
                 vm.greenFlag();
             };
+            if (+new URLSearchParams(location.search).get('noquery') || window.__noquery) {
+                const renderer0 = vm.blood.session()?.twin.renderer;
+                if (renderer0) {
+                    renderer0._penAgain = () => 0;
+                    renderer0._penSettle = () => {};
+                    renderer0._isFullSolid = () => false;
+                    window.__noqueryPatched = true;
+                }
+            }
+            try {
+                const session = vm.blood.session();
+                window.initState = {
+                    atInstallStale: session && session.twin.renderer.stale,
+                    atInstallFrame: session && session.frame,
+                    atInstallHeld: !!(vm.runtime && vm.runtime.held)
+                };
+            } catch (e) { window.initState = {error: String(e)}; }
             vm.runtime._step = function () {
                 const session = vm.blood.session(), before = session?.frame;
                 installMethodSpies(session);
@@ -459,7 +477,7 @@ for (const name of ORDER) {
             });
             console.log('PRE', JSON.stringify({id, name, run, ...pre}));
             console.log('ROW', JSON.stringify({
-                id, name, run, size: size?.join('x'), gl: glInfo, load,
+                id, name, run, mode: name === 'fast' && +process.env.QUERYTEST ? 'noquery' : undefined, size: size?.join('x'), gl: glInfo, load,
                 first: frames.length ? +(frames[0].at + frames[0].total).toFixed(1) : null,
                 frames: frames.length,
                 script: +mean(script).toFixed(3),
