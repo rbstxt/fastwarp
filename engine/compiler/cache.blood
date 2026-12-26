@@ -349,7 +349,21 @@ pub fn after_call(mut c: C, p: u64) {
     clear_icse(mut c)
     clear_lcache(mut c)
     let n = c.vs.len() + 1
-    for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
+    if c.modbits.len() != 0 {
+        let stride = (n + 63) / 64
+        let base = p * stride
+        for w in 0..stride {
+            let mw = c.modbits[base + w]
+            while mw != 0 {
+                let bit = std.u64.trailing_zeros(mw)
+                let i = w * 64 + bit
+                if i + 1 < n { c.have[i] = 0 }
+                mw = std.u64.clear_lowest(mw)
+            }
+        }
+    } else {
+        for i in 0..(n - 1) { if c.mods[p * n + i] { c.have[i] = 0 } }
+    }
     for i in 0..c.els.len() { if c.pokes[p * n + c.els[i].v] && n - 1 + i < c.have.len() { c.have[n - 1 + i] = 0 } }
 }
 
@@ -360,6 +374,10 @@ pub fn mod_sets(mut c: C) {
     c.mods = Vec.filled<bool>(n * c.ps.len(), false)
     c.acc = Vec.filled<bool>(n * c.ps.len(), false)
     c.pokes = Vec.filled<bool>(n * c.ps.len(), false)
+    let stride = (n + 63) / 64
+    c.modbits = Vec.filled<u64>(stride * c.ps.len(), 0)
+    c.accbits = Vec.filled<u64>(stride * c.ps.len(), 0)
+    c.pokebits = Vec.filled<u64>(stride * c.ps.len(), 0)
     // 呼び出し関係は walk が表を見て足すので、変わらなくなるまで繰り返す
     c.changed = true
     while c.changed {
@@ -370,14 +388,17 @@ pub fn mod_sets(mut c: C) {
             for i in 0..n {
                 if (m[i] & 6) != 0 && !c.mods[p * n + i] {
                     c.mods[p * n + i] = true
+                    c.modbits[p * stride + i / 64] |= 1 << (i % 64)
                     c.changed = true
                 }
                 if (m[i] & 38) != 0 && !c.pokes[p * n + i] {
                     c.pokes[p * n + i] = true
+                    c.pokebits[p * stride + i / 64] |= 1 << (i % 64)
                     c.changed = true
                 }
                 if m[i] != 0 && !c.acc[p * n + i] {
                     c.acc[p * n + i] = true
+                    c.accbits[p * stride + i / 64] |= 1 << (i % 64)
                     c.changed = true
                 }
             }
@@ -489,6 +510,30 @@ fn see_call(c: C, k: u64, placed: bool, mut m: Vec<u64>) {
         own[n + p] = 1
         walk(c, c.ps[p].body, mut own)
         for i in 0..n { m[i] |= own[i] | (if (own[i] & 38) != 0 { 80 } else { 0 }) }
+        return
+    }
+    if c.modbits.len() != 0 {
+        let stride = (n + 63) / 64
+        let base = p * stride
+        for w in 0..stride {
+            let mw = c.modbits[base + w]
+            let pw = c.pokebits[base + w]
+            let aw = c.accbits[base + w]
+            let bits = mw | pw | aw
+            while bits != 0 {
+                let bit = std.u64.trailing_zeros(bits)
+                let i = w * 64 + bit
+                if i < n {
+                    if ((mw >> bit) & 1) != 0 {
+                        // 隠し戻り値はローカルを直接更新し、ほかは呼び出しの陰で変わる
+                        if carries(c, p, i) { m[i] |= 82 } else { m[i] |= 4 }
+                    }
+                    if ((pw >> bit) & 1) != 0 { m[i] |= 32 }
+                    if ((aw >> bit) & 1) != 0 { m[i] |= 16 }
+                }
+                bits = std.u64.clear_lowest(bits)
+            }
+        }
         return
     }
     for i in 0..n {
