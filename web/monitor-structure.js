@@ -22,7 +22,7 @@ function revisionsFor(state) {
         }
         const result = set(id, delta);
         const after = state.map.get(id);
-        if (!before && after) version.records.set(after, ++version.tick);
+        if (after && (!before || typeof after.merge !== 'function')) version.records.set(after, ++version.tick);
         if (!before || !after || beforeVisible !== after.visible) version.value++;
         return result;
     };
