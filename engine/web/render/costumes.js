@@ -528,7 +528,13 @@ export class CostumeStore {
                 // decoding, and the partially decoded pixels are not the later ones. An SVG
                 // image's own decode() does not reach those resources, so warm them first and
                 // let that work overlap the other costumes instead of the first canvas draw.
-                if (costume.photo) await Promise.all(embeddedImageUrls(text).map(decodeImageUrl));
+                if (costume.photo) {
+                    const warmed = await Promise.all(embeddedImageUrls(text).map(decodeImageUrl));
+                    // The SVG document and this warm-up share Chromium's memory cache. Keep the
+                    // warm-up image alive until the first draw; otherwise a large project can evict
+                    // the decoded raster in between and the draw sees the partial pixels again.
+                    if (warmed.length) costume.warmedImages = warmed;
+                }
                 await new Promise((resolve, reject) => {
                     let url = null, decoding = null;
                     costume.source.onload = () => {
@@ -590,6 +596,7 @@ export class CostumeStore {
         }
         context.setTransform(mipScale, 0, 0, mipScale, region ? -region[0] : 0, region ? -region[1] : 0);
         context.drawImage(costume.source, 0, 0);
+        costume.warmedImages = null;
         return canvas;
     }
 
