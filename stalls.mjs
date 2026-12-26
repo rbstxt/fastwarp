@@ -338,6 +338,7 @@ for (const name of ORDER) {
         const began = performance.now(), page = await engines[name](), load = Math.round(performance.now() - began - 3000);
         for (let run = 1; run <= 2; run++) {
             const before = await usage();
+            if (+process.env.PREWAIT) await page.waitForTimeout(+process.env.PREWAIT);
             await page.evaluate(() => go());
             await page.waitForTimeout(SECONDS * 1000);
             const {frames, size, glInfo} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(), size: window.size, glInfo: window.glInfo}));
