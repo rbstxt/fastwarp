@@ -64,7 +64,7 @@ export function startWarmup (source, runtime, {
             end(reason, true);
         }
     };
-    const end = (reason, terminate) => {
+    const end = (reason, terminate, details = null) => {
         if (settled) return;
         settled = true;
         controller.reason = reason;
@@ -73,7 +73,7 @@ export function startWarmup (source, runtime, {
         try {
             if (terminate) worker.terminate();
         } finally {
-            finish({reason, terminated: terminate});
+            finish({reason, terminated: terminate, ...details});
         }
     };
 
@@ -86,7 +86,8 @@ export function startWarmup (source, runtime, {
     worker.onmessageerror = () => end('message error', true);
     worker.onmessage = event => {
         const data = event.data || {};
-        if (data.type === 'done' || data.type === 'failed') end(data.type === 'done' ? 'done' : `failed: ${data.error || 'unknown'}`, true);
+        if (data.type === 'done') end('done', true, {steps: data.steps, ms: data.ms});
+        else if (data.type === 'failed') end(`failed: ${data.error || 'unknown'}`, true);
     };
 
     try {
