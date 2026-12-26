@@ -31,26 +31,6 @@ const hasExternalCssUrl = text => {
     return false;
 };
 
-const embeddedImageUrls = text => {
-    const urls = [];
-    for (const match of text.matchAll(/<image\b[^>]*>/g)) {
-        const href = /\s(?:xlink:href|href)\s*=\s*(["'])(.*?)\1/.exec(match[0]);
-        if (href && href[2].startsWith('data:image/')) urls.push(href[2]);
-    }
-    return urls;
-};
-
-const decodeImageUrl = url => new Promise(resolve => {
-    const image = new Image();
-    const done = () => resolve(image);
-    image.onload = () => {
-        if (image.decode) image.decode().then(done, done);
-        else done();
-    };
-    image.onerror = () => resolve(null);
-    image.src = url;
-});
-
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
     image.naturalHeight || image.videoHeight || image.height
@@ -524,21 +504,23 @@ export class CostumeStore {
                     }
                     costume.photo = text.includes('<image');
                 }
-                // Chromium can draw an SVG photograph before the raster inside it has finished
-                // decoding, and the partially decoded pixels are not the later ones. An SVG
-                // image's own decode() does not reach those resources, so warm them first and
-                // let that work overlap the other costumes instead of the first canvas draw.
-                if (costume.photo) {
-                    const warmed = await Promise.all(embeddedImageUrls(text).map(decodeImageUrl));
-                    // The SVG document and this warm-up share Chromium's memory cache. Keep the
-                    // warm-up image alive until the first draw; otherwise a large project can evict
-                    // the decoded raster in between and the draw sees the partial pixels again.
-                    if (warmed.length) costume.warmedImages = warmed;
-                }
                 await new Promise((resolve, reject) => {
                     let url = null, decoding = null;
                     costume.source.onload = () => {
-                        const loaded = () => {
+                        const loaded = async () => {
+                            // Chromium can draw an SVG photograph before the raster inside it has
+                            // finished decoding, and the partially decoded pixels are not the later
+                            // ones. Rasterizing the image itself through createImageBitmap is the
+                            // asynchronous image-decoding path; when it settles, the raster resource
+                            // in this image is decoded for the canvas draws that follow.
+                            if (costume.photo && typeof createImageBitmap === 'function') {
+                                try {
+                                    const bitmap = await createImageBitmap(costume.source);
+                                    bitmap.close();
+                                } catch (error) {
+                                    // A browser without SVG bitmaps still has the old synchronous path.
+                                }
+                            }
                             if (url) URL.revokeObjectURL(url);
                             resolve();
                         };
@@ -596,7 +578,6 @@ export class CostumeStore {
         }
         context.setTransform(mipScale, 0, 0, mipScale, region ? -region[0] : 0, region ? -region[1] : 0);
         context.drawImage(costume.source, 0, 0);
-        costume.warmedImages = null;
         return canvas;
     }
 
