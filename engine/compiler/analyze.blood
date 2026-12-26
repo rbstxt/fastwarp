@@ -7,6 +7,7 @@ pub fn analyze(mut c: C) {
     observe(mut c)
     plain_constants(mut c)
     plain_arguments(mut c)
+    uniform_procedure_args(mut c)
     fold_pass(mut c)
     numeric_params(mut c)
     literal_assigns(mut c)
@@ -317,6 +318,192 @@ fn plain_arguments(mut c: C) {
         }
     }
     for i in 0..c.ns.len() { if into[i] != NONE && plain[into[i]] { as_number(mut c, i, true) } }
+}
+
+
+/// 呼び出しのたびに同じ数値定数を受け取る引数を、手続きの中ではその定数として読む。
+/// 引数列は残すので、呼び出し側の評価順も手続きの入口も変わらない。repeatの回数やifの条件が
+/// コンパイル時に決まり、既存のループ展開と定数畳み込みがそのまま効く。
+fn bump_ref(mut refs: Vec<u64>, i: u64) {
+    if i < refs.len() { refs[i] += 1 }
+}
+
+fn count_call_refs(c: C, k: u64, mut refs: Vec<u64>) {
+    let p = c.args[k]
+    for i in 0..c.ps[p].an { bump_ref(mut refs, c.args[k + 1 + i]) }
+}
+
+/// 式ノードがIR全体で何度参照されるか。直接の親だけを数える。変数やリストの番号は式ではないので数えない。
+fn count_arg_refs(c: C) -> Vec<u64> {
+    let refs = Vec.filled<u64>(c.ns.len(), 0)
+    for i in 0..c.ns.len() {
+        let n = c.ns[i]
+        match n.op {
+            .Get => bump_ref(mut refs, n.b),
+            .Has | .Find => bump_ref(mut refs, n.b),
+            .Call => count_call_refs(c, n.a, mut refs),
+            .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .Random => {
+                bump_ref(mut refs, n.a)
+                bump_ref(mut refs, n.b)
+            }
+            .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => bump_ref(mut refs, n.a),
+            _ => {}
+        }
+    }
+    for i in 1..c.ss.len() {
+        let s = c.ss[i]
+        match s.op {
+            .Set | .Push | .Del => bump_ref(mut refs, s.b),
+            .Insert | .Replace => {
+                bump_ref(mut refs, s.b)
+                bump_ref(mut refs, s.c)
+            }
+            .If => bump_ref(mut refs, s.a),
+            .Repeat | .Until | .While => bump_ref(mut refs, s.a),
+            .For => bump_ref(mut refs, s.b),
+            .Goto => {
+                if s.a != NONE { bump_ref(mut refs, s.a) }
+                if s.b != NONE { bump_ref(mut refs, s.b) }
+            }
+            .Glide => {
+                bump_ref(mut refs, s.a)
+                bump_ref(mut refs, s.b)
+                bump_ref(mut refs, s.c)
+            }
+            .Ext => {
+                bump_ref(mut refs, s.b)
+                bump_ref(mut refs, s.c)
+            }
+            .SayFor => {
+                bump_ref(mut refs, s.a)
+                bump_ref(mut refs, s.c)
+            }
+            .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => bump_ref(mut refs, s.b),
+            .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => bump_ref(mut refs, s.a),
+            .Call => count_call_refs(c, s.a, mut refs),
+            _ => {}
+        }
+    }
+    refs
+}
+
+fn uniform_call_args(c: C, k: u64, mut state: Vec<u64>, mut bits: Vec<u64>, mut calls: Vec<u64>) {
+    let p = c.args[k]
+    calls[p] += 1
+    for i in 0..c.ps[p].an {
+        let q = c.ps[p].a0 + i
+        if state[q] == 2 { continue }
+        let e = c.args[k + 1 + i]
+        if c.ns[e].op != Op.Num {
+            state[q] = 2
+            continue
+        }
+        let x = c.ns[e].f.to_bits()
+        if state[q] == 0 {
+            state[q] = 1
+            bits[q] = x
+        } else if bits[q] != x {
+            state[q] = 2
+        }
+    }
+}
+
+fn specialize_call(mut c: C, k: u64, param: u64, bits: u64, refs: Vec<u64>) -> u64 {
+    let p = c.args[k]
+    let out: u64 = 0
+    for i in 0..c.ps[p].an { out += specialize_expr(mut c, c.args[k + 1 + i], param, bits, refs) }
+    out
+}
+
+fn specialize_expr(mut c: C, i: u64, param: u64, bits: u64, refs: Vec<u64>) -> u64 {
+    if i >= c.ns.len() { return 0 }
+    let n = c.ns[i]
+    if n.op == Op.Arg && n.a == param {
+        if refs[i] != 1 { return 0 }
+        let v = std.f64.from_bits(bits)
+        c.ns[i] = N { op: .Num, m: if v.abs() == std.f64.INFINITY { 2 } else { 1 }, a: 0, b: 0, c: 0, f: v }
+        return 1
+    }
+    match n.op {
+        .Get => specialize_expr(mut c, n.b, param, bits, refs),
+        .Has | .Find => specialize_expr(mut c, n.b, param, bits, refs),
+        .Call => specialize_call(mut c, n.a, param, bits, refs),
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains | .ColorTouch | .Of | .Ext | .Random => {
+            specialize_expr(mut c, n.a, param, bits, refs) + specialize_expr(mut c, n.b, param, bits, refs)
+        }
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen | .Key | .Touching | .TouchColor | .Dist => specialize_expr(mut c, n.a, param, bits, refs),
+        _ => 0
+    }
+}
+
+fn specialize_stmts(mut c: C, head: u64, param: u64, bits: u64, refs: Vec<u64>) -> u64 {
+    let out: u64 = 0
+    let i = head
+    while i != 0 {
+        let s = c.ss[i]
+        match s.op {
+            .Set | .Push | .Del => out += specialize_expr(mut c, s.b, param, bits, refs),
+            .Insert | .Replace => {
+                out += specialize_expr(mut c, s.b, param, bits, refs)
+                out += specialize_expr(mut c, s.c, param, bits, refs)
+            }
+            .If => {
+                out += specialize_expr(mut c, s.a, param, bits, refs)
+                out += specialize_stmts(mut c, s.b, param, bits, refs)
+                out += specialize_stmts(mut c, s.c, param, bits, refs)
+            }
+            .Repeat | .Until | .While => {
+                out += specialize_expr(mut c, s.a, param, bits, refs)
+                out += specialize_stmts(mut c, s.b, param, bits, refs)
+            }
+            .Forever => out += specialize_stmts(mut c, s.b, param, bits, refs),
+            .For => {
+                out += specialize_expr(mut c, s.b, param, bits, refs)
+                out += specialize_stmts(mut c, s.c, param, bits, refs)
+            }
+            .Goto => {
+                if s.a != NONE { out += specialize_expr(mut c, s.a, param, bits, refs) }
+                if s.b != NONE { out += specialize_expr(mut c, s.b, param, bits, refs) }
+            }
+            .Glide => {
+                out += specialize_expr(mut c, s.a, param, bits, refs)
+                out += specialize_expr(mut c, s.b, param, bits, refs)
+                out += specialize_expr(mut c, s.c, param, bits, refs)
+            }
+            .Ext => {
+                out += specialize_expr(mut c, s.b, param, bits, refs)
+                out += specialize_expr(mut c, s.c, param, bits, refs)
+            }
+            .SayFor => {
+                out += specialize_expr(mut c, s.a, param, bits, refs)
+                out += specialize_expr(mut c, s.c, param, bits, refs)
+            }
+            .Effect | .EffectAdd | .PenParam | .PenParamAdd | .SoundEffect | .Layer => out += specialize_expr(mut c, s.b, param, bits, refs),
+            .Wait | .WaitUntil | .Move | .Dir | .GotoMenu | .Towards | .Costume | .Backdrop | .BackdropWait | .Size | .SizeAdd | .Say | .Clone | .Broadcast | .BroadcastWait | .Ask | .PenSize | .PenSizeAdd | .PenColor | .Sound | .SoundWait | .Vol | .Monitor | .Return | .Edge => out += specialize_expr(mut c, s.a, param, bits, refs),
+            .Call => out += specialize_call(mut c, s.a, param, bits, refs),
+            _ => {}
+        }
+        i = s.nx
+    }
+    out
+}
+
+/// state: 0未観測、1すべて同じ数値、2混在または数値でない。
+fn uniform_procedure_args(mut c: C) {
+    if c.params.len() == 0 { return }
+    let state = Vec.filled<u64>(c.params.len(), 0)
+    let bits = Vec.filled<u64>(c.params.len(), 0)
+    let calls = Vec.filled<u64>(c.ps.len(), 0)
+    for i in 0..c.ns.len() { if c.ns[i].op == Op.Call { uniform_call_args(c, c.ns[i].a, mut state, mut bits, mut calls) } }
+    for i in 1..c.ss.len() { if c.ss[i].op == Sp.Call { uniform_call_args(c, c.ss[i].a, mut state, mut bits, mut calls) } }
+    let refs = count_arg_refs(c)
+    for p in 0..c.ps.len() {
+        if calls[p] == 0 { continue }
+        for i in 0..c.ps[p].an {
+            let q = c.ps[p].a0 + i
+            if state[q] == 1 { let _ = specialize_stmts(mut c, c.ps[p].body, q, bits[q], refs) }
+        }
+    }
 }
 
 fn as_number(mut c: C, i: u64, cast: bool) {

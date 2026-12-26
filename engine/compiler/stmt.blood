@@ -1690,10 +1690,10 @@ fn opened_size(c: C, head: u64) -> u64 {
         let s = c.ss[i]
         size += 1
         match s.op {
-            .Set | .Push | .Del => { size += nodes(c, s.b) }
+            .Set | .Push | .Del => { size += open_nodes(c, s.b) }
             .DelAll => {}
-            .Insert | .Replace => { size += nodes(c, s.b) + nodes(c, s.c) }
-            .If => { size += nodes(c, s.a) + opened_size(c, s.b) + opened_size(c, s.c) }
+            .Insert | .Replace => { size += open_nodes(c, s.b) + open_nodes(c, s.c) }
+            .If => { size += open_nodes(c, s.a) + opened_size(c, s.b) + opened_size(c, s.c) }
             .Repeat => {
                 let n = copies(c, s)
                 size += if n < 0 { LARGE } else { n.to_u64() * opened_size(c, s.b) }
@@ -1701,7 +1701,7 @@ fn opened_size(c: C, head: u64) -> u64 {
             .Call => {
                 let q = c.args[s.a]
                 size += if in_place(c, q) { c.fits[q] } else { 6 }
-                for j in 0..c.ps[q].an { size += nodes(c, c.args[s.a + 1 + j]) }
+                for j in 0..c.ps[q].an { size += open_nodes(c, c.args[s.a + 1 + j]) }
             }
             _ => { return LARGE }
         }
@@ -2372,13 +2372,20 @@ fn weight_of(mut c: C, head: u64) -> u64 {
     size
 }
 
-fn nodes(c: C, i: u64) -> u64 {
+fn nodes(c: C, i: u64) -> u64 { nodes_in(c, i, false) }
+
+/// 回数の決まった繰り返しを並べるときの大きさ。乱数は1回分の実行を複製するだけなので、
+/// 並べても発生回数と順序は変わらない。手続きのインライン判定には使わない。
+fn open_nodes(c: C, i: u64) -> u64 { nodes_in(c, i, true) }
+
+fn nodes_in(c: C, i: u64, opening: bool) -> u64 {
     let n = c.ns[i]
     match n.op {
         .Num | .Str | .Arg | .Var | .Len | .X | .Y | .Dir | .Size | .Spot | .True | .MouseX | .MouseY | .MouseDown => 1,
-        .Get => 1 + nodes(c, n.b),
-        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => 1 + nodes(c, n.a) + nodes(c, n.b),
-        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => 1 + nodes(c, n.a),
+        .Get => 1 + nodes_in(c, n.b, opening),
+        .Random => if opening { 1 + nodes_in(c, n.a, opening) + nodes_in(c, n.b, opening) } else { LARGE },
+        .Add | .Sub | .Mul | .Div | .Mod | .Lt | .Gt | .Eq | .And | .Or | .Join | .Letter | .Contains => 1 + nodes_in(c, n.a, opening) + nodes_in(c, n.b, opening),
+        .Round | .Abs | .Floor | .Ceil | .Sqrt | .Sin | .Cos | .Tan | .Asin | .Acos | .Atan | .Ln | .Log | .Exp | .Pow10 | .Not | .StrLen => 1 + nodes_in(c, n.a, opening),
         _ => LARGE
     }
 }

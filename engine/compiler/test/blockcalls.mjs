@@ -468,6 +468,38 @@ async function numericArguments() {
   }
 }
 
+async function uniformConstantArguments() {
+  // Every call passes the same numeric literal. Inside the block that literal may become the exact
+  // repeat count, but the output must still be the same as evaluating the argument each time.
+  {
+    const b = builder();
+    const p = b.proc('fixed %s', ['n']);
+    const roll = ['operator_random', {FROM: b.num(1), TO: b.num(10)}];
+    p.define([b.repeat(b.arg('n'), [b.out(roll)])]);
+    b.flag(p.call(b.num(3)), p.call(b.num(3)));
+    await check('uniform constant repeat argument', b.done());
+  }
+
+  // A different constant at another call site is not one specialization. Both repeat counts must survive.
+  {
+    const b = builder();
+    const p = b.proc('mixed %s', ['n']);
+    p.define([b.repeat(b.arg('n'), [b.out(b.op('add', b.arg('n'), 1))])]);
+    b.flag(p.call(b.num(2)), p.call(b.num(3)));
+    await check('mixed constant repeat arguments', b.done());
+  }
+
+  // Zero constants keep IEEE signs in subtraction. In particular -0 - 0 is still -0,
+  // so reciprocal signs must differ after the two calls.
+  {
+    const b = builder({z: 0});
+    const p = b.proc('minuszero %s %s', ['x', 'y']);
+    p.define([b.set('z', b.op('subtract', b.arg('x'), b.arg('y'))), b.out(b.op('divide', 1, b.v('z')))]);
+    b.flag(p.call(b.num(-0), b.num(0)));
+    await check('uniform constant zero sign', b.done());
+  }
+}
+
 async function tailArgumentSwap() {
   // A tail call evaluates all of its arguments before replacing the current frame's arguments.
   // z is both read before write (in the base case) and changed before the jump (in the recursive case).
@@ -623,6 +655,7 @@ await argumentIndexValues();
 await comparedTextIndexes();
 await externallyVisibleReads();
 await numericArguments();
+await uniformConstantArguments();
 await tailArgumentSwap();
 await recursiveArgumentCache();
 boundedInlineProjects();
