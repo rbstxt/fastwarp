@@ -1,0 +1,18 @@
+name: Pen zero
+on: { push: { branches: ["bench/penzero"] } }
+permissions: { contents: read, actions: read }
+jobs:
+  pen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env: { GH_TOKEN: "${{ github.token }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm init -y >/dev/null && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm i playwright@latest >/dev/null 2>&1
+      - run: |
+          gh run download 51913361738 -R ${{ github.repository }} -n web-dist -D old
+          until gh run download 51916154238 -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done
+          PORT=8123 node serve.mjs old & PORT=8124 node serve.mjs new & sleep 3
+          perl -pi -e "s/, '--use-angle=metal'//" pen.mjs; node pen.mjs
