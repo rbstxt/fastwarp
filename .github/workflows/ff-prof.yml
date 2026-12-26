@@ -24,14 +24,16 @@ jobs:
         with: { symbols: "true" }
       - name: Install the browser harness
         working-directory: engine/tools/ref
-        run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Check the browser
+        run: ls -l /usr/bin/google-chrome && /usr/bin/google-chrome --version
       - name: Fetch the project and its recording (not kept)
         working-directory: engine
         env: { ID: "${{ matrix.id }}" }
         run: node tools/conform/fetch-first.mjs --ids "$ID"
       - name: Profile the first frames
         working-directory: engine
-        env: { ID: "${{ matrix.id }}", CONDITIONS: "${{ inputs.conditions }}" }
+        env: { ID: "${{ matrix.id }}", CONDITIONS: "${{ inputs.conditions }}", CHROME: "/usr/bin/google-chrome" }
         run: node tools/conform/first-prof.mjs --ids "$ID" --recordings corpus/first-recordings --conditions "$CONDITIONS" --reps 1 --out "out/first-$ID.json"
       - if: always()
         uses: actions/upload-artifact@v4
