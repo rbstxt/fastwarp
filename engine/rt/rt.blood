@@ -9226,23 +9226,31 @@ priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
         wr32(bank + 212, 256u32 << (if turns > 4 { 4u32 } else { turns }))
         wr32(bank + 240, turns + 1)
         if turns > 1 { wr32(bank + 236, 0) }
-        record_probe(clock + 32)
-    } else { record_off(bank) }
+        record_probe(clock + 32, bank, rd32(rd32(base + 32).to_u64() + 4))
+    } else { record_off(bank, 0.0) }
 }
 
 @overflow(wrap)
-priv fn record_probe(probe: u64) needs { std.Unsafe, Heap } {
+priv fn record_probe(probe: u64, bank: u64, frame: u32) needs { std.Unsafe, Heap } {
     zero_bytes(probe - 16, 64)
+    wr32(bank + 256, frame)
     wr32(probe, 1)
 }
 
-/// 当分は使わない。続けて外れるほど長く休む
+/// 当分は使わない。続けて外れるほど長く、また試すのに使った時間が普通の実行の2%に収まるまで休む
 @overflow(wrap)
-priv fn record_off(bank: u64) needs { std.Unsafe, Heap } {
+priv fn record_off(bank: u64, spent: f64) needs { std.Unsafe, Heap } {
     let tries = rd32(bank + 236)
     wr32(bank + 208, 2)
     wr32(bank + 240, 0)
-    wr32(bank + 212, 1024u32 << (if tries > 8 { 8u32 } else { tries }))
+    let rest = 256u32 << (if tries > 10 { 10u32 } else { tries })
+    let sum = rdf64(bank + 216)
+    if spent > 0.0 && sum > 0.0 {
+        let paid = spent * 50.0 * rd32(bank + 232).to_f64() / sum
+        if paid > 1000000.0 { paid = 1000000.0 }
+        if paid > rest.to_f64() { rest = paid.to_u32() }
+    }
+    wr32(bank + 212, rest)
     wr32(bank + 236, tries + 1)
 }
 
@@ -9379,7 +9387,7 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
     let ordinal = rd32(base + 756)
     wr32(base + 756, ordinal + 1)
     wr32(base + 44, 0)
-    if !record_space(base, base + 56, 256, false) { return 0 }
+    if !record_space(base, base + 56, 272, false) { return 0 }
     let bank = rd32(base + 56).to_u64()
     // 外れ続けた手続きは、呼び出しの数とコマの数の両方が過ぎるまで普通に実行する
     let wait = rd32(bank + 68)
@@ -9400,7 +9408,7 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
         if state == 1 {
             if rd32(probe) == 0 {
                 // 256回に1度、また測る
-                if (rd32(bank + 212) & 255) == 0 { record_probe(probe) }
+                if (rd32(bank + 212) & 255) == 0 { record_probe(probe, bank, frame) }
             } else {
                 // 直前の1回に、照合・書き戻し・記録で使った時間
                 let spent = rdf64(probe + 24)
@@ -9419,11 +9427,13 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
                 wrf64(probe + 24, spent)
                 wr32(probe + 32, calls)
                 wr32(probe + 36, hits)
-                if spent >= 2.0 && calls > 24 || calls > 256 {
+                // 3コマ続けて1度も当たらなければ、それ以上は試さない
+                let missed = hits == 0 && calls > 3 && frame - rd32(bank + 256) >= 3
+                if missed || spent >= 2.0 && calls > 24 || calls > 256 {
                     wr32(probe, 0)
                     // 普通に実行せずに済んだ時間の7割を超えるなら、割に合わない
                     if spent > rdf64(bank + 216) / rd32(bank + 232).to_f64() * hits.to_f64() * 0.7 {
-                        record_off(bank)
+                        record_off(bank, spent)
                         return 0
                     }
                 }

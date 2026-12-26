@@ -6,6 +6,7 @@ import Monitors from './monitors.js';
 import Interpolator from './interpolate.js';
 import createFallbackRenderer from './fallback-renderer.js';
 import {TargetOffset} from './targets.js';
+import {afterPaint, startWarmup} from './warmup.js';
 
 const digest = items => {
     let hash = 0;
@@ -50,6 +51,9 @@ export class Player {
         this.stepTime = 0;
         this.interpolator = null;
         this.drawId = 0;
+        this.warmup = null;
+        this.warmupSource = null;
+        this.warmupTried = false;
         if (!headless && typeof ResizeObserver !== 'undefined') new ResizeObserver(() => this.fitStage()).observe(this.stageBox);
         this.env = {
             perfNow: () => performance.now(),
@@ -91,6 +95,9 @@ export class Player {
 
     close () {
         this.stopLoop();
+        this.cancelWarmup('project closed');
+        this.warmupSource = null;
+        this.warmupTried = false;
         if (this.runtime) {
             this.runtime.stopAll();
             this.runtime.dispose?.();
@@ -106,6 +113,13 @@ export class Player {
     installRuntime (result) {
         this.runtime = result.runtime;
         this.info = result.info;
+        this.warmupSource = result.warmupSource || null;
+        this.warmupTried = false;
+        const greenFlag = this.runtime.greenFlag.bind(this.runtime);
+        this.runtime.greenFlag = () => {
+            this.cancelWarmup('flag');
+            greenFlag();
+        };
         const {stageWidth, stageHeight, config} = this.runtime;
         this.stageBox.style.setProperty('--aspect', stageWidth / stageHeight);
         if (this.headless) {
@@ -127,6 +141,30 @@ export class Player {
         requestAnimationFrame(() => setTimeout(() => this.audio === result.runtime.audio && this.audio.begin(), 0));
         this.openCostumes(result.pictureAccess);
         this.prepareCostumes(result.pictureAccess);
+    }
+
+    cancelWarmup (reason) {
+        if (!this.warmup) return;
+        this.warmup.cancel(reason);
+        this.warmup = null;
+    }
+
+    // The first step after loading draws the project's initial picture. On the next painted frame
+    // the rehearsal can begin; at the green flag it is stopped at once.
+    offerWarmup () {
+        if (!this.warmupSource || this.warmup || this.warmupTried || !this.runtime || this.runtime.held) return;
+        if (this.started || this.runtime.threads.length) return;
+        this.warmupTried = true;
+        const runtime = this.runtime, source = this.warmupSource, turn = this.turn;
+        afterPaint(() => {
+            if (turn !== this.turn || this.runtime !== runtime || this.warmup) return;
+            if (runtime.held || this.started || runtime.threads.length) {
+                this.warmupTried = false;
+                return;
+            }
+            const warmup = this.warmup = startWarmup(source, runtime);
+            if (warmup) warmup.outcome.then(() => { if (this.warmup === warmup) this.warmup = null; });
+        });
     }
 
     // Opens first the pictures a script can read, then the rest in spare moments. A project that
@@ -245,6 +283,7 @@ export class Player {
         this.runtime.step();
         if (interpolator) interpolator.compare();
         else if (this.renderer.submit) this.renderer.submit();
+        this.offerWarmup();
         const cpu = realNow() - a;
         this.lastCpu = cpu;
         this.cpuTotal += cpu;
@@ -391,6 +430,7 @@ export function setupPage () {
     const flag = async () => {
         const {runtime} = player;
         if (!runtime) return;
+        player.cancelWarmup('flag');
         player.started = true;
         player.audio.begin();
         if (player.picturesReady) {
