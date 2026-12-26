@@ -6007,9 +6007,10 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
             ny = fenced(oy, y, rdf64(t + 216u64), rdf64(t + 232u64), fence_at(t, rdf64(IO + 40u64) * 0.5))
         }
     }
+    let moved: bool = nx != ox || ny != oy
     wrf64(t, nx)
     wrf64(t + 8u64, ny)
-    mark_dirty(t)
+    if moved { mark_dirty(t) }
     if rd32(t + 120u64) != 0u32 { emit_pen_line(t, ox, oy, nx, ny) }
 }
 
@@ -6027,9 +6028,11 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
             let yh: f64 = rdf32(t + 252u64).to_f64()
             if x1 > xl && x1 < xh && y1 > yl && y1 < yh && x2 > xl && x2 < xh && y2 > yl && y2 < yh {
                 if rd32(t + 120u64) == 0u32 {
-                    wrf64(t, x2)
-                    wrf64(t + 8u64, y2)
-                    mark_dirty(t)
+                    if x2 != rdf64(t) || y2 != rdf64(t + 8u64) {
+                        wrf64(t, x2)
+                        wrf64(t + 8u64, y2)
+                        mark_dirty(t)
+                    }
                     return
                 }
                 let state: u32 = rd32(t + T_PEN)
@@ -6046,12 +6049,14 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
                     let diameter: f64 = drawn_pen_size(t)
                     let offset: f64 = if diameter == 1.0 || diameter == 3.0 { 0.5 } else { 0.0 }
                     pen_line_pair_words(t, q, ox, oy, x1, y1, x2, y2, diameter, offset)
-                    wrf64(t, x2)
-                    wrf64(t + 8u64, y2)
+                    if x2 != ox || y2 != oy {
+                        wrf64(t, x2)
+                        wrf64(t + 8u64, y2)
+                        mark_dirty(t)
+                    }
                     wr32(CMD + 4u64, idx + 2u32)
                     let rp: u64 = rd32(CMD + 24u64).to_u64() + (runs - 1u32).to_u64() * 12u64
                     wr32(rp + 8u64, rd32(rp + 8u64) + 2u32)
-                    mark_dirty(t)
                     return
                 }
             }
@@ -6110,8 +6115,11 @@ priv fn dir_inner(t32: u32, direction: f64) needs { std.Unsafe, Heap } {
     if t32 == 0u32 || rd32(t32.to_u64() + 124u64) != 0u32 { return }
     if direction != direction || direction == std.f64.INFINITY || direction == std.f64.NEG_INFINITY { return }
     let t: u64 = t32.to_u64()
-    wrf64(t + 16u64, wrap_clamp(direction, -179.0, 180.0))
-    target_invalidate(t)
+    let wrapped: f64 = wrap_clamp(direction, -179.0, 180.0)
+    if wrapped != rdf64(t + 16u64) {
+        wrf64(t + 16u64, wrapped)
+        target_invalidate(t)
+    }
 }
 
 @overflow(wrap)
@@ -6138,8 +6146,10 @@ pub fn rt_size(t32: u32, size: f64) {
             let maxscale: f64 = least((1.5 * rdf64(IO + 32u64)) / w, (1.5 * rdf64(IO + 40u64)) / h)
             out = clamp_js(size / 100.0, minscale, maxscale) * 100.0
         }
-        wrf64(t + 24u64, out)
-        target_invalidate(t)
+        if out != rdf64(t + 24u64) {
+            wrf64(t + 24u64, out)
+            target_invalidate(t)
+        }
     }
 }
 
@@ -6150,7 +6160,7 @@ priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     let same: u32 = rd32(t + 96u64)
     let whole: i32 = index.to_i32_sat()
     if whole >= 0 && whole < count && whole.to_f64() == index {
-        if whole.to_u32() == same { mark_dirty(t) } else {
+        if whole.to_u32() != same {
             wr32(t + 96u64, whole.to_u32())
             target_invalidate(t)
         }
@@ -6160,8 +6170,10 @@ priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     if muti != muti || muti == std.f64.INFINITY || muti == std.f64.NEG_INFINITY || muti == 0.0 { muti = 0.0 }
     let range: f64 = count.to_f64()
     let wrapped: f64 = muti - (muti / range).floor() * range
-    wr32(t + 96u64, wrapped.to_u32())
-    target_invalidate(t)
+    if wrapped.to_u32() != same {
+        wr32(t + 96u64, wrapped.to_u32())
+        target_invalidate(t)
+    }
 }
 
 @overflow(wrap)
@@ -6311,8 +6323,11 @@ pub fn rt_costume_index(t32: u32, index: f64) {
 @overflow(wrap)
 priv fn effect_store(t: u64, effect: u32, value: f64) needs { std.Unsafe, Heap } {
     let v: f64 = if effect < 5u32 { value } else { least(100.0, most(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
-    wrf64(t + 40u64 + effect.to_u64() * 8u64, v)
-    mark_dirty(t)
+    let at: u64 = t + 40u64 + effect.to_u64() * 8u64
+    if v != rdf64(at) {
+        wrf64(at, v)
+        mark_dirty(t)
+    }
 }
 
 @overflow(wrap)
@@ -6338,8 +6353,13 @@ pub fn rt_effect_change(t32: u32, effect: u32, value: f64) {
 pub fn rt_effects_clear(t32: u32) {
     provide { std.Unsafe, Heap } {
         if t32 != 0u32 {
-            for i in 0..7u64 { wrf64(t32.to_u64() + 40u64 + i * 8u64, 0.0) }
-            mark_dirty(t32.to_u64())
+            let t: u64 = t32.to_u64()
+            let any: bool = false
+            for i in 0..7u64 {
+                if rdf64(t + 40u64 + i * 8u64) != 0.0 { any = true }
+                wrf64(t + 40u64 + i * 8u64, 0.0)
+            }
+            if any { mark_dirty(t) }
         }
     }
 }
@@ -6351,9 +6371,13 @@ pub fn rt_show(t32: u32, visible: u32) {
         if t32 != 0u32 && rd32(t32.to_u64() + 124u64) == 0u32 {
             // The host asks for a redraw when a visible sprite is dirty. One that changed while it was visible
             // and hides before the host looks has asked for it all the same.
-            if visible == 0u32 && rd32(t32.to_u64() + 100u64) != 0u32 && rd32(t32.to_u64() + 196u64) != 0u32 { wr32(IO + 20u64, 1u32) }
-            wr32(t32.to_u64() + 100u64, if visible == 0u32 { 0u32 } else { 1u32 })
-            mark_dirty(t32.to_u64())
+            let t: u64 = t32.to_u64()
+            let next: u32 = if visible == 0u32 { 0u32 } else { 1u32 }
+            if visible == 0u32 && rd32(t + 100u64) != 0u32 && rd32(t + 196u64) != 0u32 { wr32(IO + 20u64, 1u32) }
+            if next != rd32(t + 100u64) {
+                wr32(t + 100u64, next)
+                mark_dirty(t)
+            }
         }
     }
 }
@@ -6362,7 +6386,7 @@ pub fn rt_show(t32: u32, visible: u32) {
 @export("rt_rotation_style")
 pub fn rt_rotation_style(t32: u32, style: u32) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 && style <= 2u32 {
+        if t32 != 0u32 && style <= 2u32 && style != rd32(t32.to_u64() + 108u64) {
             wr32(t32.to_u64() + 108u64, style)
             target_invalidate(t32.to_u64())
         }

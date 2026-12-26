@@ -1061,6 +1061,63 @@ section('targets motion costumes', () => {
   rt.e.rt_show(T, 1);
   rt.u32[(IO + 20) / 4] = 0;
 
+  // Rewriting the picture state it already has does not ask for another frame.
+  {
+    const dirty = () => rt.u32[(T + 196) / 4] !== 0 || rt.u32[CMD / 4 + 11] !== 0;
+    const clearDirty = () => {
+      rt.u32[(T + 196) / 4] = 0;
+      rt.u32[CMD / 4 + 11] = 0;
+    };
+    const expectDirty = (name, fn, wanted) => {
+      clearDirty();
+      fn();
+      check(dirty() === wanted, `unchanged state dirty: ${name}`, `${wanted ? 'missing' : 'unexpected'} dirty flag`);
+    };
+
+    rt.u32[(T + 100) / 4] = 1;
+    rt.u32[(T + 120) / 4] = 0; // pen up
+    setRaw(12, 34, 90, 100, 0);
+    rt.e.rt_goto(T, 12, 34);
+    expectDirty('same position', () => rt.e.rt_goto(T, 12, 34), false);
+    expectDirty('new position', () => rt.e.rt_goto(T, 13, 34), true);
+
+    setRaw(12, 34, 90, 100, 0);
+    rt.e.rt_dir(T, 90);
+    expectDirty('same direction', () => rt.e.rt_dir(T, 90), false);
+    expectDirty('new direction', () => rt.e.rt_dir(T, 91), true);
+
+    setRaw(12, 34, 90, 100, 0);
+    expectDirty('same size', () => rt.e.rt_size(T, 100), false);
+    expectDirty('new size', () => rt.e.rt_size(T, 101), true);
+
+    rt.e.rt_costume_index(T, 0);
+    expectDirty('same costume', () => rt.e.rt_costume_index(T, 0), false);
+    expectDirty('new costume', () => rt.e.rt_costume_index(T, 1), true);
+    rt.e.rt_costume_index(T, 0);
+
+    rt.e.rt_effect_set(T, 0, 0);
+    expectDirty('same effect', () => rt.e.rt_effect_set(T, 0, 0), false);
+    expectDirty('new effect', () => rt.e.rt_effect_set(T, 0, 3), true);
+    clearDirty();
+    rt.e.rt_effects_clear(T);
+    check(dirty(), 'unchanged state dirty: clearing a visible effect', 'missing dirty flag');
+    expectDirty('clearing empty effects', () => rt.e.rt_effects_clear(T), false);
+
+    rt.u32[(T + 100) / 4] = 1;
+    expectDirty('same visibility', () => rt.e.rt_show(T, 1), false);
+    expectDirty('new visibility', () => rt.e.rt_show(T, 0), true);
+    rt.e.rt_show(T, 1);
+
+    rt.u32[(T + 108) / 4] = 0;
+    expectDirty('same rotation style', () => rt.e.rt_rotation_style(T, 0), false);
+    expectDirty('new rotation style', () => rt.e.rt_rotation_style(T, 1), true);
+    rt.e.rt_rotation_style(T, 0);
+
+    clearDirty();
+    rt.u32[(T + 100) / 4] = 1;
+    rt.u32[(T + 108) / 4] = 0;
+  }
+
   for (const d of [-720, -541, -540, -539, -181, -180, -179, -90, 0, 90, 179, 180, 181, 359, 360, 540, 541, 720, NaN, Infinity]) {
     setRaw(0, 0, 90);
     const before = 90;
