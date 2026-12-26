@@ -1,0 +1,41 @@
+name: Measure procedure inputs
+on:
+  push:
+    branches: [bench/reuse]
+permissions: { contents: read }
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix: { part: [0,1,2,3,4,5,6,7,8,9] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          git init -q "$RUNNER_TEMP/p"
+          git -C "$RUNNER_TEMP/p" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/p" checkout -q FETCH_HEAD
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
+          (echo '871320560 1240409773 1444810493 1440134756 839537501 1236379243' | tr ' ' '\n'; head -60 ids; node -p "require('./tools/corpus/projects.json')['3d'].slice(0,10).join('\\n')") | awk '!seen[$0]++' > wanted
+          for id in $(awk -v p="$PART" 'NR%10==p' wanted); do
+            if grep -qx "$id" ids; then
+              timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
+              d=corpus/replay/$id
+            else
+              timeout 75 node tools/corpus/fetch.mjs "$id" >/dev/null 2>&1 || true
+              d=corpus/$id
+            fi
+            timeout 50 node --max-old-space-size=2500 reuse.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(PROC|RESULT) [0-9. ]+$' >> "$PART.txt" || echo "FAIL $id" >> "$PART.txt"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: numbers-${{ matrix.part }}
+          path: engine/${{ matrix.part }}.txt
+          retention-days: 1
