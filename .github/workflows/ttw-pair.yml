@@ -146,13 +146,20 @@ jobs:
           SYNC: "1"
           FW: ${{ github.workspace }}
           PIANOLA: ${{ runner.temp }}/pianola
-          GPU_ARGS: ${{ runner.os == 'macOS' && '--enable-gpu --use-angle=metal' || '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' }}
+          GPU_ARGS: ${{ runner.os == 'macOS' && '--enable-gpu --use-angle=metal --ignore-gpu-blocklist' || '--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist' }}
         run: |
           pair="$RUNNER_TEMP/pair"
           mkdir -p "$pair"
           ln -s "$GITHUB_WORKSPACE/engine" "$pair/engine"
           ln -s "$RUNNER_TEMP/ttw" "$pair/ttw"
-          export PAIR_ROOT="$pair"
+          if [ "$RUNNER_OS" = macOS ]; then
+            CHROME=$(find "$HOME/Library/Caches/ms-playwright" -type f -path '*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing' | head -1)
+          else
+            CHROME=$(find "$HOME/.cache/ms-playwright" -type f -path '*/chrome-linux/chrome' | head -1)
+          fi
+          test -n "$CHROME" && test -x "$CHROME"
+          export PAIR_ROOT="$pair" FW="$GITHUB_WORKSPACE" PIANOLA="$RUNNER_TEMP/pianola" CHROME="$CHROME"
+          echo "Chrome: $CHROME"
           mkdir -p out/ttw-pair
           ids=$(printf '%s' "$IDS" | tr ',' ' ')
           # shellcheck disable=SC2086
