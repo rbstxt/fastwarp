@@ -300,6 +300,10 @@ function installProbe() {
     LB.startFrameCapture = count => {
         const state = LB.frameCapture = {result: null, done: null};
         state.done = (async () => {
+            // connectBlood replaces runtime._step when it is attached, so wait for that replacement
+            // before adding the frame probe. The page has often not even created window.vm yet when
+            // capture is installed right after navigation.
+            await LB.waitUntil(() => currentVm?.blood && typeof currentVm.runtime?._step === 'function', 30000, 10);
             const runtime = currentVm?.runtime;
             if (!runtime || typeof runtime._step !== 'function') throw new Error('no runtime step to capture');
             const frames = [];
