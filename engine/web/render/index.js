@@ -13,8 +13,10 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
-const LINE_CAP_FLOATS = 65536;
-const MOST_LINES = 262144;
+const LINE_BYTES = FLOATS_PER_LINE * 4;
+const LINE_RING_MIN_BYTES = 1024 * 1024;
+const LINE_RING_MAX_BYTES = 8 * 1024 * 1024;
+const MOST_LINES = Math.floor(LINE_RING_MAX_BYTES / LINE_BYTES);
 const INSTANCE_STRIDE = 32;
 const INSTANCE_CAPACITY = 8192;
 const BG = [1, 1, 1, 1];
@@ -385,6 +387,9 @@ class Renderer {
         this._glActiveTexture = 0;
         this._clearR = NaN; this._clearG = NaN; this._clearB = NaN; this._clearA = NaN;
         this._lineView = null;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
+        this._lineBufferBytes = 0;
         this._segmentPool = [];
         this._frameSeq = 0;
         this._lastBatchTex = null;
@@ -556,7 +561,10 @@ class Renderer {
         gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
         this.lineDataBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, LINE_CAP_FLOATS * 4, gl.STREAM_DRAW);
+        gl.bufferData(gl.ARRAY_BUFFER, LINE_RING_MIN_BYTES, gl.STREAM_DRAW);
+        this._lineBufferBytes = LINE_RING_MIN_BYTES;
+        this._lineWriteAt = 0;
+        this._lineAttribOffset = -1;
         gl.enableVertexAttribArray(2);
         gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
         gl.vertexAttribDivisor(2, 1);
@@ -1280,14 +1288,14 @@ class Renderer {
                             const kept = scanned >>> 1;
                             if (!kept) continue;
                             this.penEmpty = false;
-                            this._uploadLines(v, this._penPackPtr, kept);
-                            this._drawLines(kept);
+                            const byteOffset = this._uploadLines(v, this._penPackPtr, kept);
+                            this._drawLines(kept, byteOffset);
                             continue;
                         }
                     }
                     this.penEmpty = false;
-                    this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
-                    this._drawLines(part);
+                    const byteOffset = this._uploadLines(v, linesPtr0 + (at * FLOATS_PER_LINE * 4), part);
+                    this._drawLines(part, byteOffset);
                 }
             } else {
                 this.penEmpty = false;
@@ -1314,17 +1322,39 @@ class Renderer {
     }
 
     _uploadLines (v, linesPtr, lineCount) {
-        if (!lineCount) return;
+        if (!lineCount) return 0;
         if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
+        const bytes = floats * 4;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this._lineFloats(v, linesPtr, floats), gl.STREAM_DRAW);
+        const wanted = Math.min(LINE_RING_MAX_BYTES, Math.max(LINE_RING_MIN_BYTES, bytes * 4));
+        if (this._lineBufferBytes < wanted) {
+            let size = LINE_RING_MIN_BYTES;
+            while (size < bytes * 4 && size < LINE_RING_MAX_BYTES) size *= 2;
+            gl.bufferData(gl.ARRAY_BUFFER, size, gl.STREAM_DRAW);
+            this._lineBufferBytes = size;
+            this._lineWriteAt = 0;
+        }
+        const capacity = this._lineBufferBytes;
+        let at = this._lineWriteAt;
+        if (at + bytes > capacity) at = 0;
+        this._lineWriteAt = at + bytes;
+        gl.bufferSubData(gl.ARRAY_BUFFER, at, this._lineFloats(v, linesPtr, floats));
+        return at;
     }
 
-    _drawLines (count) {
+    _drawLines (count, byteOffset = 0) {
         const gl = this.gl;
         if (!this.lineProgram) this._initLine();
+        if (this._lineAttribOffset !== byteOffset) {
+            this._bindVertexArray(this.lineVAO);
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, byteOffset);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, byteOffset + 16);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, byteOffset + 24);
+            this._lineAttribOffset = byteOffset;
+        }
         this._useProgram(this.lineProgram);
         gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
         gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
