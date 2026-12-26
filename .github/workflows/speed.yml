@@ -73,7 +73,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
       - run: sh tools/ref/setup.sh && node tools/ref/build.mjs && cd tools/ref && npx playwright-core install --only-shell chromium
       - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}" }
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}" }
         run: |
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
@@ -127,7 +127,7 @@ jobs:
           node --check oldweb/host/loader.js
           node --check oldweb/host/player.js
       - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}" }
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}" }
         run: |
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
