@@ -1193,6 +1193,35 @@ section('undefined', () => {
   check(rt.dec(again) === 'undefined' && rt.e.rt_bool(again) === 0, 'undefined survives collection', '');
 });
 
+// The collector passes over eight numbers at a time, and marks a list that holds no text any more.
+section('collection of long lists', () => {
+  const rt = new RT();
+  const l = rt.e.rt_alloc(16), push = v => rt.e.rt_list_push(l, v), num = x => { const f = new DataView(new ArrayBuffer(8)); f.setFloat64(0, x); return f.getBigUint64(0); };
+  for (const [k, v] of [[0, 0], [1, 0], [2, 0], [3, 1]]) rt.u32[l / 4 + k] = v;
+  rt.e.rt_list_root(l);
+  const collect = () => { rt.enc('pressure'); rt.u64[(CTRL + 104) / 8] = 0n; rt.e.rt_gc_maybe(); };
+  const at = i => rt.u64[rt.u32[l / 4] / 8 + i], numbers = () => rt.u32[l / 4 + 3] & 1;
+  for (let lane = 0; lane < 29; lane++) {
+    rt.e.rt_list_clear(l);
+    for (let i = 0; i < 29; i++) push(i === lane ? rt.enc('text ' + lane) : num([1.5, Infinity, -Infinity, -0][i % 4]));
+    const before = at(lane);
+    collect();
+    check(at(lane) !== before && rt.dec(at(lane)) === 'text ' + lane, 'text among numbers is moved', lane);
+    check(numbers() === 0, 'a list with text is not marked', lane);
+    rt.u64[rt.u32[l / 4] / 8 + lane] = num(7);
+    collect();
+    check(numbers() === 1, 'a list left with numbers is marked', lane);
+    check(Array.from({length: 29}, (_, i) => at(i) === num(i === lane ? 7 : [1.5, Infinity, -Infinity, -0][i % 4])).every(Boolean), 'numbers stay', lane);
+  }
+  rt.e.rt_list_clear(l);
+  for (let i = 0; i < 16; i++) push(num(1));
+  rt.u32[l / 4 + 3] &= ~1;
+  rt.u64[rt.u32[l / 4] / 8 + 3] = num(NaN);
+  collect();
+  check(numbers() === 0, 'a list with NaN is not marked', '');
+  rt.e.rt_list_unroot(l);
+});
+
 // A costume is chosen, then the sprite goes to two places: only for the second does the runtime work out its box.
 section('fence after a new costume', () => {
   // Its own numbers: later sections depend on where the shared ones stand.
@@ -1298,6 +1327,31 @@ section('pen', () => {
   }
   rt.e.rt_pen_clear();
   check(rt.cmdViews().cleared === 1 && rt.cmdViews().lineCount === 0 && rt.cmdViews().runCount === 0, 'pen clear', JSON.stringify(rt.cmdViews()));
+
+  // With high quality pen or without limits a pen may be thinner than 1, even 0. The renderer draws
+  // `diameter || 1`, so 0 and NaN come out as a line of 1 (half-pixel offset and all), while the
+  // sprite keeps the 0 that "change pen size" adds to.
+  const io = rt.e.rt_io();
+  for (const [at, value] of [[56, 1], [52, 0]]) {
+    const before = rt.u32[(io + at) / 4];
+    rt.u32[(io + at) / 4] = value;
+    for (const [set, change, drawn] of [[0, 0, 1], [-3, 0, 1], [NaN, 0, 1], [0, 0.5, 0.5], [0.5, 0, 0.5], [3, 0, 3], [2000, 0, 2000]]) {
+      rt.e.rt_cmd_reset();
+      rt.e.rt_pen_size(T, set);
+      if (change) rt.e.rt_pen_size_change(T, change);
+      rt.f64v[T / 8] = 10;
+      rt.e.rt_pen_down(T); // one line,
+      rt.e.rt_goto2(T, 20, 30, 40, 30); // and two that are written together
+      rt.e.rt_pen_up(T);
+      const lines = rt.cmdViews(), offset = drawn === 1 || drawn === 3 ? 0.5 : 0;
+      for (const [i, x] of [10, 10, 20].entries()) {
+        const l = lines.lines / 4 + i * 10;
+        check(rt.f32v[l + 4] === drawn && rt.f32v[l + 6] === x + offset, 'thin pen', `size ${set} + ${change}: line ${i} is ${rt.f32v[l + 4]} wide at ${rt.f32v[l + 6]}`);
+      }
+    }
+    rt.u32[(io + at) / 4] = before;
+  }
+  rt.e.rt_cmd_reset(); rt.e.rt_pen_size(T, 1); rt.e.rt_pen_clear();
 });
 
 section('allocator and GC', () => {

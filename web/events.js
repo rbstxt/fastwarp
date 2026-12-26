@@ -1,6 +1,7 @@
 import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
 import {ProjectRejected} from './project-guard.js';
 import {perfMark, perfSpan} from './perf-marks.js';
+import {monitorRecordVersion, monitorStructureVersion} from './monitor-structure.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
@@ -701,6 +702,11 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     });
     let lastVisibleMonitorsKey = null;
     let lastMonitorVisibility = null;
+    let monitorCacheState = null;
+    let monitorCacheVersion = -1;
+    let monitorCacheSize = -1;
+    let monitorVisibleRecords = null;
+    let monitorSeenRecords = new WeakMap();
     runtime.on('PROJECT_LOADED', () => {
         invalidateBlocksJsonCache();
         lastSentBlocksJsonGeneration = -1;
@@ -711,13 +717,58 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         lastDynamic = null;
         lastMonitorVisibility = null;
         lastVisibleMonitorsKey = null;
+        monitorCacheState = null;
+        monitorCacheVersion = -1;
+        monitorCacheSize = -1;
+        monitorVisibleRecords = null;
+        monitorSeenRecords = new WeakMap();
         flushPendingTargets();
         emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
     vm.on('MONITORS_UPDATE', monitorMap => {
         if (!canEmit()) return;
-        const monitors = monitorMap.values();
-        stage.updateMonitors(monitors);
+        const state = runtime._monitorState;
+        const stateMap = state?.map instanceof Map ? state.map : null;
+        let monitors = null;
+        if (!stateMap) monitors = monitorMap.values();
+        const size = stateMap ? stateMap.size : monitors.length;
+        const structureVersion = monitorStructureVersion(state);
+        const unchangedStructure = stateMap &&
+            state === monitorCacheState &&
+            monitorCacheVersion === structureVersion &&
+            monitorCacheSize === size &&
+            monitorVisibleRecords;
+        if (unchangedStructure) {
+            let changed = null;
+            for (let i = 0; i < monitorVisibleRecords.length; i++) {
+                const record = monitorVisibleRecords[i];
+                const revision = monitorRecordVersion(state, record);
+                if (monitorSeenRecords.get(record) === revision) continue;
+                monitorSeenRecords.set(record, revision);
+                if (!changed) changed = new Set();
+                changed.add(record.id);
+            }
+            if (changed) stage.updateMonitors(monitorVisibleRecords, changed);
+            return;
+        }
+        if (!monitors) monitors = Array.from(stateMap.values());
+        const visible = [];
+        for (let i = 0; i < monitors.length; i++) {
+            if (monitors[i].visible) visible.push(monitors[i]);
+        }
+        if (stateMap) {
+            monitorCacheState = state;
+            monitorCacheVersion = structureVersion;
+            monitorCacheSize = size;
+            monitorVisibleRecords = visible;
+        }
+        const seen = new WeakMap();
+        for (let i = 0; i < visible.length; i++) {
+            const record = visible[i];
+            seen.set(record, monitorRecordVersion(state, record));
+        }
+        monitorSeenRecords = seen;
+        stage.updateMonitors(visible);
         // Monitor visibility almost never changes; only sync blocks and emit when it does.
         const previous = lastMonitorVisibility;
         let visibilityChanged = previous === null || previous.size !== monitors.length;
@@ -735,12 +786,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         const next = new Map();
         for (let i = 0; i < monitors.length; i++) {
             const monitor = monitors[i];
-            const visible = Boolean(monitor.visible);
-            next.set(monitor.id, visible);
+            const visibleNow = Boolean(monitor.visible);
+            next.set(monitor.id, visibleNow);
             // Keep runtime.monitorBlocks in sync when monitors are hidden/shown from the Stage.
             const block = runtime.monitorBlocks?.getBlock?.(monitor.id);
             if (block) {
-                block.isMonitored = visible;
+                block.isMonitored = visibleNow;
             }
         }
         lastMonitorVisibility = next;
