@@ -33,6 +33,7 @@ const TIMEOUT = 120_000;
 const SYNTHETIC_ID = '4242424242';
 const PUBLIC_APPEL = '60917032';
 const PUBLIC_MINECRAFT = '10128407';
+const BRIEF_PROJECTS = ['825356154', '1045449083', '899032011', '1240409773', '1201938491', '622435399'];
 
 const SCENARIOS = {
     'synthetic-editor': {kind: 'synthetic', path: id => `/${id}/editor`, mode: 'editor'},
@@ -41,6 +42,9 @@ const SCENARIOS = {
     'appel-editor': {kind: 'public', id: PUBLIC_APPEL, path: id => `/${id}/editor`, mode: 'editor', minTargets: 20, minCostumes: 300},
     'appel-player': {kind: 'public', id: PUBLIC_APPEL, path: id => `/${id}`, mode: 'player', minTargets: 20, minCostumes: 300},
     'minecraft-editor': {kind: 'public', id: PUBLIC_MINECRAFT, path: id => `/${id}/editor`, mode: 'editor', minTargets: 20, minCostumes: 500},
+    ...Object.fromEntries(BRIEF_PROJECTS.map(id => [`brief-${id}`, {
+        kind: 'public', id, path: projectId => `/${projectId}`, mode: 'player', minTargets: 1, minCostumes: 1,
+    }])),
 };
 const DEFAULT_SCENARIOS = [
     'synthetic-editor', 'synthetic-player', 'synthetic-sb3',
@@ -67,6 +71,7 @@ function installProbe() {
         wasmMax: 0,
         memories: [],
         samples: 0,
+        memoryPoints: {},
     };
     const sample = () => {
         try {
@@ -231,10 +236,28 @@ function installProbe() {
         LB.ticks = null;
         LB.loadError = null;
     };
+    LB.captureMemory = label => {
+        sample();
+        let wasm = 0;
+        for (const memory of LB.memories) {
+            try {
+                wasm += memory.buffer.byteLength;
+            } catch {
+                // detached buffer
+            }
+        }
+        LB.memoryPoints[label] = {
+            at: performance.now(),
+            heap: performance.memory?.usedJSHeapSize || 0,
+            heapTotal: performance.memory?.totalJSHeapSize || 0,
+            wasm,
+        };
+    };
     LB.markProjectPainted = async expectedCount => {
         await LB.waitUntil(() => LB.projectLoadedCount >= expectedCount);
         await LB.nextFrames(2);
         LB.stagePaintedAt = performance.now();
+        LB.captureMemory('ready');
         // Press the green flag the moment the first stage frame has been requested, from inside
         // the page so a busy main thread cannot delay the press behind a DevTools round trip.
         LB.sendGreenFlag();
@@ -324,6 +347,7 @@ function installProbe() {
                 bloodStatus: vm?.blood?.status ?? null,
                 hasHost: typeof window.rustwarpHost === 'object',
             },
+            memoryPoints: LB.memoryPoints,
             memory: {
                 heapMax: LB.heapMax,
                 heapNow: LB.heapNow,
@@ -446,7 +470,12 @@ async function runLoad(page, scenario, synthetic, origin, diagnostics) {
     } else {
         await page.evaluate(() => window.__loadBench.nextFrames(2));
     }
-    await delay(180);
+    await page.evaluate(() => new Promise(resolve => {
+        const bench = window.__loadBench;
+        const left = 5000 - (performance.now() - bench.flagSentAt);
+        setTimeout(resolve, Math.max(0, left));
+    }));
+    await page.evaluate(() => window.__loadBench.captureMemory('afterFlag5s'));
     const result = await page.evaluate(() => window.__loadBench.collect());
     result.checks = validateSample(scenario, synthetic, result, diagnostics);
     if (result.engine !== 'bloodwarp' && scenario.kind === 'synthetic') {
@@ -623,6 +652,7 @@ function summarizeSide(samples, scenarioName) {
     const heapMax = [];
     const wasmMax = [];
     const heapNow = [];
+    const memoryPoints = new Map();
     for (const sample of samples) {
         const t0 = t0Of(sample, scenarioName);
         for (const [point, at] of Object.entries(sample.points)) {
@@ -647,6 +677,11 @@ function summarizeSide(samples, scenarioName) {
             if (!measures.has(name)) measures.set(name, []);
             measures.get(name).push(value);
         }
+        for (const [label, point] of Object.entries(sample.memoryPoints || {})) {
+            if (!memoryPoints.has(label)) memoryPoints.set(label, {heap: [], wasm: []});
+            memoryPoints.get(label).heap.push(point.heap);
+            memoryPoints.get(label).wasm.push(point.wasm);
+        }
         heapMax.push(sample.memory.heapMax);
         wasmMax.push(sample.memory.wasmMax);
         heapNow.push(sample.memory.heapNow);
@@ -657,6 +692,10 @@ function summarizeSide(samples, scenarioName) {
         count: samples.length,
         markMedians,
         measureMedians,
+        memoryPoints: new Map([...memoryPoints].map(([label, values]) => [label, {
+            heapMedian: median(values.heap),
+            wasmMedian: median(values.wasm),
+        }])),
         memory: {
             heapPeakMedian: median(heapMax),
             heapPeakMax: Math.max(...heapMax),
@@ -743,6 +782,13 @@ function buildSummary({baseSha, headSha, browserVersion, platform, pairs, sample
         lines.push(`| JS heap peak, largest sample | ${mib(base.memory.heapPeakMax)} | ${mib(head.memory.heapPeakMax)} |`);
         lines.push(`| wasm memory peak, median of per-sample maxima | ${mib(base.memory.wasmPeakMedian)} | ${mib(head.memory.wasmPeakMedian)} |`);
         lines.push(`| JS heap at end of sample, median | ${mib(base.memory.heapEndMedian)} | ${mib(head.memory.heapEndMedian)} |`);
+        for (const label of ['ready', 'afterFlag5s']) {
+            const basePoint = base.memoryPoints.get(label);
+            const headPoint = head.memoryPoints.get(label);
+            if (!basePoint && !headPoint) continue;
+            lines.push(`| JS heap at ${label}, median | ${mib(basePoint?.heapMedian)} | ${mib(headPoint?.heapMedian)} |`);
+            lines.push(`| wasm memory at ${label}, median | ${mib(basePoint?.wasmMedian)} | ${mib(headPoint?.wasmMedian)} |`);
+        }
         lines.push('');
     }
     if (profiles.length > 0) {

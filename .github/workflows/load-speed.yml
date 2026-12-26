@@ -27,7 +27,7 @@ on:
       group:
         description: "Only run one measurement group (for quick checks)"
         type: choice
-        options: [all, synthetic, appel, minecraft]
+        options: [all, synthetic, appel, minecraft, brief]
         default: all
 
 concurrency:
@@ -151,6 +151,7 @@ jobs:
               {group: "synthetic", scenarios: "synthetic-editor,synthetic-player,synthetic-sb3"},
               {group: "appel", scenarios: "appel-editor,appel-player"},
               {group: "minecraft", scenarios: "minecraft-editor"},
+              {group: "brief", scenarios: "brief-825356154,brief-1045449083,brief-899032011,brief-1240409773,brief-1201938491,brief-622435399"},
             ];
             const wanted = process.env.GROUP || "all";
             const picked = wanted === "all" ? all : all.filter(entry => entry.group === wanted);
@@ -160,8 +161,8 @@ jobs:
 
   measure:
     needs: [resolve, build, plan]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: macos-15
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -184,7 +185,7 @@ jobs:
         working-directory: tools/pixeldiff
         run: |
           npm ci
-          npx playwright install --with-deps chromium
+          npx playwright install chromium
       - name: Measure project load (${{ matrix.group }})
         env:
           LOAD_SPEED_BASE: perf-dist/base
