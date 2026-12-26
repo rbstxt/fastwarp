@@ -178,18 +178,18 @@ const runPreStartState = async (url, name) => {
             const lists = {};
             for (const entry of twin.info.lists) lists[entry.id] = twin.readListItems(entry, 0, twin.listLength(entry));
             return {
-                name: target.name, variables, lists,
+                name: twin.name, variables, lists,
                 x: twin.x, y: twin.y, direction: twin.direction, size: twin.size, volume: twin.volume,
                 visible: twin.visible, draggable: twin.draggable, rotationStyle: twin.rotationStyle,
                 costume: twin.costumeIndex,
             };
         };
         const pairs = {};
-        for (const pair of session.pairs) pairs[pair.target.name] = read(pair.target, pair.twin);
+        for (const pair of session.pairs) pairs[pair.twin.name] = read(pair.target, pair.twin);
         return {
             pairs,
             order: session.twin.executableTargets.map(target => target.name),
-            scratchOrder: runtime.executableTargets.filter(target => target.isOriginal).map(target => target.name),
+            scratchOrder: runtime.executableTargets.filter(target => target.isOriginal).map(target => target.getName()),
             tempo: session.twin.extensions.tempo,
             stageTempo: session.twin.info.targets[0].tempo,
         };
@@ -281,7 +281,7 @@ const runRestartAfterDetach = async (url, name) => {
     const state = await page.evaluate(() => {
         const session = window.vm.blood.session();
         const read = name => {
-            const pair = session.pairs.find(item => item.target.name === name);
+            const pair = session.pairs.find(item => item.twin.name === name);
             const variables = {};
             for (const entry of pair.twin.info.variables) variables[entry.id] = pair.twin.readVariable(entry);
             const lists = {};
