@@ -28,14 +28,29 @@ pub enum Level {
 /// Gets what a project logs, at once and in the order in which it does.
 pub type Sink = Box<dyn FnMut(Level, &str)>;
 
+/// Mapping from 0-indexed MIDI program (0..127) to 1-indexed Scratch instrument ID
+/// (`scratch3_music/index.js`).
+const MIDI_INSTRUMENTS: [u8; 128] = [
+    1, 1, 1, 1, 2, 2, 4, 4, 17, 17, 17, 16, 19, 16, 17, 17,
+    3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 5, 5, 5, 5, 5, 5,
+    6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 8, 8, 7, 8, 19,
+    8, 8, 8, 8, 15, 15, 15, 19, 9, 9, 9, 9, 9, 9, 9, 9,
+    11, 11, 11, 11, 14, 14, 14, 10, 12, 12, 13, 13, 13, 13, 12, 12,
+    20, 20, 20, 20, 20, 20, 20, 20, 21, 21, 21, 21, 21, 21, 21, 21,
+    21, 21, 21, 21, 21, 21, 21, 21, 4, 4, 4, 4, 17, 14, 8, 10,
+    17, 17, 18, 19, 1, 1, 1, 1, 21, 21, 21, 21, 21, 21, 21, 21,
+];
+
 /// Per sprite, and copied to its clones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpriteState {
     shade: f64,
+    /// 0-indexed Scratch music instrument (`0..21`).
+    pub instrument: u8,
 }
 
 impl Default for SpriteState {
-    fn default() -> Self { SpriteState { shade: 50.0 } }
+    fn default() -> Self { SpriteState { shade: 50.0, instrument: 0 } }
 }
 
 #[derive(Default)]
@@ -141,6 +156,22 @@ pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
             let tempo = &mut cx.data_mut().extensions.tempo;
             *tempo = clamp(*tempo + n, 20.0, 500.0);
         }
+        2 | 3 => {
+            let inst = if kind == 2 {
+                if n.is_finite() { wrap(n.round() - 1.0, 21.0) as u8 } else { 0 }
+            } else {
+                let idx = n.round() - 1.0;
+                let mapped = if idx.is_finite() && (0.0..128.0).contains(&idx) { MIDI_INSTRUMENTS[idx as usize] as f64 } else { 0.0 };
+                wrap(mapped - 1.0, 21.0) as u8
+            };
+            if let Some(target) = cx.data_mut().targets.get_mut(id) {
+                target.extension.instrument = inst;
+            }
+            host::effects_changed(cx, id);
+            if let Some(speaker) = cx.data_mut().audio.speaker_mut() {
+                speaker.instrument(inst);
+            }
+        }
         4 | 5 => {
             take_pen_color(cx, id);
             legacy_pen(cx, id, n / 2.0, kind == 5)?;
@@ -168,8 +199,23 @@ pub fn run(cx: &mut Cx, ptr: i32, kind: i32, a: i64, b: i64) -> Result<i32> {
         16 | 17 | 18 => {
             let beats = number(cx, b)?;
             let seconds = seconds(cx, beats);
-            if kind == 18 && !(seconds != 0.0) {
+            if kind == 18 && (seconds == 0.0 || seconds.is_nan()) {
                 return Ok(0);
+            }
+            if cx.data().audio.has_speaker() {
+                let vol = host::f64_of(cx, id, at::VOLUME);
+                let inst = cx.data().targets.get(id).map_or(0, |t| t.extension.instrument);
+                if let Some(speaker) = cx.data_mut().audio.speaker_mut() {
+                    if kind == 18 {
+                        speaker.note(inst, clamp(n, 0.0, 130.0), seconds, vol);
+                    } else if kind == 17 {
+                        let code = if n.is_finite() { n.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32 } else { 0 };
+                        speaker.drum(code, true, vol);
+                    } else {
+                        let drum = if n.is_finite() { wrap(n.round() - 1.0, 18.0) as i32 + 1 } else { 1 };
+                        speaker.drum(drum, false, vol);
+                    }
+                }
             }
             return Ok(rest(cx, seconds));
         }
