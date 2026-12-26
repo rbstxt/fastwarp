@@ -1999,13 +1999,14 @@ impl Editor {
         let mut broadcasts = Vec::new();
         let mut old = before.blocks.iter().peekable();
         for (id, block) in &self.workspace.blocks {
-            while let Some((old_id, _)) = old.peek()
-                && old_id.as_str() < id.as_str()
-            {
+            while let Some((old_id, _)) = old.peek() {
+                if old_id.as_str() >= id.as_str() {
+                    break;
+                }
                 old.next();
             }
             let is_new = match old.peek() {
-                Some((old_id, _)) if *old_id == *id => {
+                Some((old_id, _)) if old_id.as_str() == id.as_str() => {
                     old.next();
                     false
                 }
