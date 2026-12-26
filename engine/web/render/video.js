@@ -59,7 +59,7 @@ export class VideoLayer {
     draw (fbScaleX, fbScaleY) {
         if (!this.visible || !this.hasFrame || !(this.ghost > 0) || !this.texture) return;
         const renderer = this.renderer, gl = this.gl, l = this.locations;
-        renderer._flushInstances();
+        renderer.flush();
         renderer._useProgram(this.program);
         gl.uniformMatrix4fv(l.u_projectionMatrix, false, renderer.projection);
         gl.uniformMatrix4fv(l.u_modelMatrix, false, this.model);

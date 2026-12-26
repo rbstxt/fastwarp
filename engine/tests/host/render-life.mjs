@@ -126,6 +126,8 @@ function openRuntime () {
 function tellSizes (e, renderer) {
     const {costumes} = renderer.costumes, at = e.rt_metrics(costumes.length) >>> 3, d = new Float64Array(e.memory.buffer);
     costumes.forEach((c, i) => d.set([c.width, c.height, c.centerX, c.centerY], at + (i * 4)));
+    // The store tells the batch about what it opens itself.
+    costumes.forEach((c, id) => { c.id = id; if (renderer._batch) renderer._batch.costume(c); });
 }
 
 // A sprite as the compiler lays it out: at (x, y), facing 90, size 100, costume 0, visible.
@@ -257,10 +259,6 @@ function loadingCostume (width = 100, height = 100) {
     for (const x of [1, 2, 3]) { state.x = x; state.y = 0; renderer._lookAhead(state, target, null, 0, scene); }
     const ahead = renderer._ahead.at;
     assert.ok(ahead > 0, 'places looked at ahead allocated');
-    // A line upload leaves a view over the runtime's memory.
-    v = renderer._memoryViews(e.memory);
-    renderer._lineFloats(v, e.rt_alloc(40) >>> 0, 10);
-    assert.ok(renderer._lineView);
     renderer._unchanged([target]);
     const sprites = renderer._sprites.at;
     assert.ok(sprites > 0, 'draw records allocated');
@@ -275,7 +273,6 @@ function loadingCostume (width = 100, height = 100) {
     assert.equal(renderer._look.list, 0);
     assert.equal(renderer._look.words, 0);
     assert.equal(renderer._views, null, 'views of the old memory dropped');
-    assert.equal(renderer._lineView, null, 'line view of the old memory dropped');
     assert.equal(renderer._sprites, null, 'what the last frame looked like forgotten');
     assert.equal(renderer.stale, true, 'the new project is drawn');
     // Binding another runtime, or disposing, gives back what the new one lent too.
