@@ -2,7 +2,7 @@
 // Measures the first frames of the real player with and without the rehearsal worker. `engine/oldweb`
 // is a copy of engine/web with the base revision's host files; projects come from engine/corpus and
 // are never written anywhere else.
-import { existsSync } from 'node:fs';
+import { appendFileSync, existsSync } from 'node:fs';
 import { serve } from '../ref/server.mjs';
 import { allIds, launch, median, quantile, round, writeJson, parseArgs } from './common.mjs';
 
@@ -200,6 +200,46 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
     }
 }
 
+
+const geomean = values => {
+    const good = values.filter(x => Number.isFinite(x) && x > 0);
+    return good.length ? Math.exp(good.reduce((a, x) => a + Math.log(x), 0) / good.length) : null;
+};
+const fmt = (x, digits = 2) => x == null || !Number.isFinite(x) ? '-' : x.toFixed(digits);
+
+function markdownReport(output) {
+    const rows = [];
+    const ratios = {flagToFirstMs: [], frames1_20Ms: [], frames21_120Ms: [], lateMs: [], loadMs: []};
+    for (const [id, byDelay] of Object.entries(output.projects)) {
+        for (const [delay, pair] of Object.entries(byDelay)) {
+            const oldM = pair.old || {}, newM = pair.new || {};
+            const cell = key => {
+                const before = oldM[key]?.median, after = newM[key]?.median;
+                const ratio = Number.isFinite(before) && Number.isFinite(after) && after > 0 ? before / after : null;
+                if (ratio) ratios[key].push(ratio);
+                return {before, after, ratio};
+            };
+            const first = cell('flagToFirstMs'), early = cell('frames1_20Ms'), middle = cell('frames21_120Ms'), late = cell('lateMs'), load = cell('loadMs');
+            rows.push({id, delay: +delay, first, early, middle, late, load});
+        }
+    }
+    const ratioText = ratio => ratio == null ? '-' : `${fmt(ratio, 2)}x`;
+    const lineFor = row => `| ${row.id} | ${row.delay} | ${fmt(row.first.before)} → ${fmt(row.first.after)} | ${ratioText(row.first.ratio)} | ${fmt(row.early.before)} → ${fmt(row.early.after)} | ${ratioText(row.early.ratio)} | ${fmt(row.middle.before)} → ${fmt(row.middle.after)} | ${ratioText(row.middle.ratio)} | ${fmt(row.late.before)} → ${fmt(row.late.after)} | ${ratioText(row.late.ratio)} | ${fmt(row.load.before)} → ${fmt(row.load.after)} |`;
+    const lines = [
+        '### Rehearsal before/after',
+        '',
+        'Milliseconds are medians of alternating fresh-browser repetitions. Ratios are old/new, so above 1 means the rehearsal is faster. Script time is the sum of CPU milliseconds in the named frames.',
+        '',
+        '| id | delay ms | flag→first old → new | ratio | frames 1–20 old → new | ratio | frames 21–120 old → new | ratio | late old → new | ratio | load old → new |',
+        '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |',
+        ...rows.map(lineFor),
+        '',
+        `**Geometric-mean ratios:** flag→first ${ratioText(geomean(ratios.flagToFirstMs))}; frames 1–20 ${ratioText(geomean(ratios.frames1_20Ms))}; frames 21–120 ${ratioText(geomean(ratios.frames21_120Ms))}; late ${ratioText(geomean(ratios.lateMs))}.`,
+        ''
+    ];
+    return lines.join('\n');
+}
+
 const server = await serve();
 try {
     const runs = [];
@@ -252,6 +292,9 @@ try {
     const outFile = opt.out ?? `out/rehearse/${ids.length === 1 ? ids[0] : 'all'}.json`;
     writeJson(outFile, output);
     console.log('RESULT ' + JSON.stringify({projects}));
+    const markdown = markdownReport(output);
+    console.log(markdown);
+    if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown + '\n');
     console.log(`wrote ${outFile}`);
 } finally {
     server.close();
