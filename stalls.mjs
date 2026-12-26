@@ -245,6 +245,13 @@ const engines = {
                 window.t0 = performance.now();
                 vm.greenFlag();
             };
+            try {
+                const gl0 = vm.blood.session()?.twin.renderer.gl;
+                if (gl0) {
+                    const ext = gl0.getExtension('WEBGL_debug_renderer_info');
+                    window.glInfo = ext ? gl0.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl0.getParameter(gl0.RENDERER);
+                }
+            } catch (e) {}
             vm.runtime._step = function () {
                 const session = vm.blood.session(), before = session?.frame;
                 installMethodSpies(session);
@@ -316,6 +323,10 @@ const engines = {
                 document.getElementById('start').hidden = true;
                 player.greenFlag();
             };
+            try {
+                const ext = gl.getExtension('WEBGL_debug_renderer_info');
+                window.glInfo = ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER);
+            } catch (e) {}
         });
         return page;
     }
@@ -329,12 +340,12 @@ for (const name of ORDER) {
             const before = await usage();
             await page.evaluate(() => go());
             await page.waitForTimeout(SECONDS * 1000);
-            const {frames, size} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(), size: window.size}));
+            const {frames, size, glInfo} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(), size: window.size, glInfo: window.glInfo}));
             const after = await usage();
             const total = frames.map(f => f.total), script = frames.map(f => f.script), sorted = [...total].sort((a, b) => a - b);
             const late = total.filter(t => t > 1000 / 60).length;
             console.log('ROW', JSON.stringify({
-                id, name, run, size: size?.join('x'), load,
+                id, name, run, size: size?.join('x'), gl: glInfo, load,
                 first: frames.length ? +(frames[0].at + frames[0].total).toFixed(1) : null,
                 frames: frames.length,
                 script: +mean(script).toFixed(3),
