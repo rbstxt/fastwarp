@@ -9,7 +9,7 @@
 - 値は NaN ボクシングです。タグは `TAG_BOOL=0xfff9_0000_0000_0000`、`TAG_STR=0xfffa_0000_0000_0000`、`LOW32=0xffff_ffff`。数値はそのままの浮動小数点、真偽値・文字列・リストなどはタグ付き 64 ビット値で表します。
 - 文字列ヘッダは +4 に数値キャッシュを持ちます。下位 8 ビットは 0=未知、1=数値、2=NaN、3=自身の表示、4=別表記。フラグは `STR_EXT=0x100`、`STR_CMP=0x200`、`STR_CMP_NAN=0x400`、`STR_LOWER=0x800`、`STR_LOWER_FULL=0x1000`、`STR_ASCII=0x2000`、`STR_UNDEF=0x4000`、`STR_KEEP=0xffffff00`。
 - リストのフラグは `ALLNUM=1`、`STATIC=2`（前方ギャップは上位ビット）。ヘッダは data / len / cap / flags を持ちます。
-- 制御ワードは `C_INIT=0` から `C_SCHED=216` まで。主なものに `C_RNG=40`、`C_ROOTS=60`、`C_LISTROOTS=64`、`C_CHUNKS=72`、`C_FREE_CHUNKS=76`、`C_PAGES=84`、`C_ONES=88`、`C_COLORS=92`、`C_OWN=140`、`C_LETTER=144`、`C_LETTER_TEXT=152`、`C_LETTER_MADE=160`、`C_LETTER_SET=168`、`C_CHUNK_SIZE=172`、`C_LAST=184`、`C_SPELLED=2048` があります。
+- 制御ワードは `C_INIT=0` から `C_SCHED=216` まで。主なものに `C_RNG=40`、`C_ROOTS=60`、`C_LISTROOTS=64`、`C_CHUNKS=72`、`C_FREE_CHUNKS=76`、`C_PAGES=84`、`C_ONES=88`、`C_COLORS=92`、`C_OWN=140`、`C_LETTER=144`、`C_LETTER_TEXT=152`、`C_LETTER_MADE=160`、`C_LETTER_SET=168`、`C_CHUNK_SIZE=172`、`C_LAST=184`、`C_SPELLED=120` があります。
 - 定数: `CLASSES=1280`、`CHUNK_SIZE=4194304`（4 MiB）、`GC_MIN=8388608`（8 MiB）。
 
 ## アロケータ
@@ -21,7 +21,7 @@
 
 - **数値→文字列**: `number_string` は `numbers.c` 相当の Schubfach / fast_float アルゴリズムと `js_number_units` を使い、JavaScript / Scratch の数値表記に合わせます。
 - **文字列→数値**: `parse_js_string_num` は 16 進・2 進・8 進、空白、`Infinity` などを JavaScript 準拠で処理します。`value_num` / `value_num_nan` / `rt_num` / `rt_num_nan` / `string_num` が変換します。
-- **正準化**: `rt_canon` は `C_SPELLED`（2048 スロット、16 バイトのハッシュ）で、同じ数値を表す文字列（例 `"01"` と `"1"`）を共有します。
+- **正準化**: `rt_canon` は `C_SPELLED` が指す表（2048 スロット、16 バイトのハッシュ）で、同じ数値を表す文字列（例 `"01"` と `"1"`）を共有します。
 - **真偽値**: `rt_bool`。
 - **連結**: `rt_join_own` は既存の文字列見出しを再利用し、延伸バッファを使います。数値 1 個の連結は 32 ユニット分の余裕を確認して `number_units` を直接書き込みます。
 - **結合の一般経路**: `grown` / `join_inner` / `join_texts` は前後に余白を持たせた共有成長バッファを使います。`rt_join`、`rt_join_own`、共通の 3 葉形状を 1 回の確保で連結する `rt_join5` があります。`long_or_ext` / `as_text` は長い文字列や拡張文字列の扱いです。

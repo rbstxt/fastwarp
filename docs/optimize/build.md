@@ -18,14 +18,14 @@ Rust / Wasm / Webpack / ネイティブのビルド設定と、出力サイズ�
 - `RUSTFLAGS` に `-C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext` を追加します。
 - デバッグ時は `cargo rustc ... -C strip=debuginfo` で最終成果物の DWARF を落としてから wasm-bindgen に渡します。
 - `wasm-bindgen --target web` の後、リリースでは `wasm-opt -O3` に `--enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext` を付けて適用します。各 wasm は `gzip -9`（デバッグは `gzip -1`）で `.wasm.gz` も作ります。
-- **`BUILD_SHA` の焼き込み**: ビルド元のコミットを `RUSTWARP_BUILD_SHA` として wasm の `BUILD_SHA` と `pkg/build-sha.txt` に書き込み、CI の `tools/ci/check-build-sha.sh` が `github.sha` と照合します。復元したキャッシュが別コミットの wasm を計測するのを防ぎます。
+- **`BUILD_SHA` の焼き込み**: ビルド元のコミットを、環境変数で wasm の `BUILD_SHA` と `pkg/build-sha.txt` に書き込み、CI の `tools/ci/check-build-sha.sh` が `github.sha` と照合します。復元したキャッシュが別コミットの wasm を計測するのを防ぎます。
 - **外部アセットの配置** (`stage_external_assets`): 非英語の i18n（gui / blocks / addons）を 12 バイトの LE ヘッダ（各長さ）＋連結の `<slug>.rwi18n` として `dist/static/i18n/` に出す。ペイント用 TTF を `dist/static/fonts/`、packager のロケール JSON を `dist/static/i18n/packager/` に置きます。
 - `--watch` は `crates/`、`Cargo.toml`、`Cargo.lock` の `*.rs` / `Cargo.toml` / `Cargo.lock` のチェックサムが変わったら再ビルドします。`--no-pixeltest` は `--no-default-features` を渡します。
 
 ## Webpack（`web/webpack.config.cjs`）
 
 - 出力ファイル名は `[name].[contenthash].js` と contenthash 付きで、長期キャッシュを可能にします。
-- エントリ／チャンク: `early-preload`、`external-assets`、`addons-prefetch`、`main`、`addons-entry`、`packager-entry` など。`perf=1` のときだけ動く `rustwarp:bundle-start` の `performance.mark` を `BannerPlugin` で `main` などに付けます。
+- エントリ／チャンク: `early-preload`、`external-assets`、`addons-prefetch`、`main`、`addons-entry`、`packager-entry` など。`perf=1` のときだけ動く開始時刻の `performance.mark` を `BannerPlugin` で `main` などに付けます。
 - Wasm は asset/resource として contenthash 付き: `rw_app_bg.[contenthash].wasm.gz`、`rw_addons_page_bg...`、`rw_packager_page_bg...`。
 - エンジンの `engine/(dist|web)/*.{wasm,pack,woff2}` は `blood/[name].[contenthash][ext]` として出力します。
 - **フォントの遅延化**: `resolve.alias` で `scratch-render-fonts$` を `web/render-fonts.js` に差し替え、556 KB の base64 woff2 を `main` から外して遅延チャンク `render-fonts.<hash>.js` に移します。`?inline` で data URI を作る用途（`web/render-fonts-data.js`）もあります。

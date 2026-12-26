@@ -5,20 +5,20 @@
 ## 1. HTML シェルとスプラッシュ
 
 - `web/index.html` はバンドルより先に TurboWarp のアクセント色のスプラッシュを静的 HTML/CSS で描くため、First Contentful Paint (FCP) はエディターの canvas ではなくシェルになる。Chromium はスピナーだけを contentful と数えないため、FastWarp の wordmark を表示する。
-- `web/main.js` は egui の最初のパスが終わった時点で同期的にスプラッシュを外す（`window.__rustwarpStartupMark`）。スプラッシュの下にエディターが一瞬見えるフレームを作らない。計測用の `?perf=1` マークはそのまま。`?pixeltest=1` では撮影ツール用に無効化する。
-- **実測（`docs/perf.md`、実行 [46200016319](https://github.com/rbstxt/rustwarp/actions/runs/46200016319)、Ubuntu、Playwright Chromium 159 + SwiftShader WebGPU、1280×720 CSS px、DPR 1、`en-US`、8 組の交互 cold/warm）**
+- `web/main.js` は egui の最初のパスが終わった時点で同期的にスプラッシュを外す。スプラッシュの下にエディターが一瞬見えるフレームを作らない。計測用の `?perf=1` マークはそのまま。`?pixeltest=1` では撮影ツール用に無効化する。
+- **実測（`docs/perf.md`、実行 46200016319、Ubuntu、Playwright Chromium 159 + SwiftShader WebGPU、1280×720 CSS px、DPR 1、`en-US`、8 組の交互 cold/warm）**
   - コールド FCP: 336.0 ms（比較: 同時実行の本番ビルド 1378.0 ms）
   - ウォーム FCP: 53.7 ms（比較 737.6 ms）
   - FCP はシェルの描画であり、Editor Ready はランナーのばらつきの範囲内で変わらないと記録されている。
 
 ## 2. Wasm の早期取得と直接ストリーミング
 
-- `web/index.html` のインラインスクリプトが、`rw_app_bg.wasm` を `fetch(wasmUrl, {priority: 'high'})` で開始する。遅延バンドルより後ろに並ばせないため。結果の Response は `window.__rustwarpWasmSource` に渡し、`web/early-preload.js` / `web/wasm-startup.js` が `WebAssembly.instantiateStreaming` へそのまま渡す。
+- `web/index.html` のインラインスクリプトが、`rw_app_bg.wasm` を `fetch(wasmUrl, {priority: 'high'})` で開始する。遅延バンドルより後ろに並ばせないため。結果の Response を `window` の変数で渡し、`web/early-preload.js` / `web/wasm-startup.js` が `WebAssembly.instantiateStreaming` へそのまま渡す。
   - 元の HTTP Response を渡すことで、ブラウザーがコンパイル済みコードを URL と関連付けてキャッシュできる（`docs/perf.md`）。
   - コメントに「明示的な priority がないと Chromium が遅延バンドルの後ろにスケジューリングし、レスポンスヘッダーが約 400 ms 遅れることがある（`docs/perf.md` §9）」とある。
 - `web/early-preload.js` は `?perf=1` の計測モード（`wasm=raw-early` / `compile-early` など）で `performance.mark` を追加するが、通常は早期取得した Response を使う。
 - `web/_headers` はコンテンツハッシュ付き `.wasm` を immutable にする。`web/sw.js` は `.wasm` を Cache Storage ではなくブラウザーの HTTP キャッシュに残す。ブラウザーが HTTP レスポンスと一緒にコンパイル済みコードのキャッシュを保持できるようにするため。
-- **実測（`docs/perf.md`、実行 [46141864184](https://github.com/rbstxt/rustwarp/actions/runs/46141864184)、`4bb43ab`、ループバック、Brotli quality 3、Chromium 159、1280×720、DPR 1、`en-US`、オンディスクの新規プロファイル、5 組）**
+- **実測（`docs/perf.md`、実行 46141864184、`4bb43ab`、ループバック、Brotli quality 3、Chromium 159、1280×720、DPR 1、`en-US`、オンディスクの新規プロファイル、5 組）**
   - 早期取得＋直接ストリーミング＋プロジェクト読み込みの重ね合わせ: **コールド 772.8 ms / ウォーム 311.0 ms**
   - 早期コンパイル: 855.3 / 321.4 ms、従来の JavaScript-gzip 経路: 854.7 / 301.6 ms
   - ウォーム再読み込み 5/5 で `v8.wasm.moduleCacheHit` が報告され、Wasm バイトはネットワークを流れなかった。
@@ -38,8 +38,8 @@
 - **コンテンツハッシュ付きバンドル（JS/CSS/画像/フォント/WASM など）**: Cache-First。`HASHED_ASSET_RE` に一致。
 - **`.wasm`**: HTTP キャッシュに任せる（上記のコンパイル済みコードキャッシュのため）。
 - **`install` でプリキャッシュしない**: 初回訪問時は Wasm のダウンロード中であり、追加の HTML リクエストが帯域を競合するだけなので、ページが操作可能になってからキャッシュを温める。
-- **ウォームアップ**: ページが Editor Ready 後に `rustwarp-warm` メッセージで shell と `<script>` の URL を報告する。ワーカーは最大 `SHELL_WARM_LIMIT = 24` 件を取得してキャッシュに入れる。初回のクリティカルパスには載せない。クエリ付き URL やリトライ用 URL は対象外。
-- **Scratch の MD5 アセット**: `https://assets.scratch.mit.edu/internalapi/asset/<md5ext>/get/` を共有キャッシュ `rustwarp-md5-assets-v1` で Cache-First。`web/early-preload.js` と `scratch-storage` も同じキャッシュを使う。
+- **ウォームアップ**: ページが Editor Ready 後にメッセージで shell と `<script>` の URL を報告する。ワーカーは最大 `SHELL_WARM_LIMIT = 24` 件を取得してキャッシュに入れる。初回のクリティカルパスには載せない。クエリ付き URL やリトライ用 URL は対象外。
+- **Scratch の MD5 アセット**: `https://assets.scratch.mit.edu/internalapi/asset/<md5ext>/get/` を共有キャッシュで Cache-First。`web/early-preload.js` と `scratch-storage` も同じキャッシュを使う。
 - **デプロイ不整合の修復**: `index.html` のインラインの復旧スクリプトが、クリティカルなスクリプトの読み込み失敗を検知して 2 秒 / 4 秒 / 8 秒でリトライ（`/fastwarp-asset-retry/<token>/...` でキャッシュを回避）。1 回目は `sessionStorage` の印付きで `fastwarp-shell-refresh` を付けて再読み込みし、古いシェルが残っている場合はネットワークのシェルを取り直す。ワーカー側の `retriedAssetUrl` / `fetchRetriedAsset` もリトライ時に HTML が返ってきた場合に備える。
 
 ## 5. プロジェクト読み込み
@@ -48,8 +48,8 @@
 
 - `web/routing.js` の `resolveRoute` を共有し、`/123/editor`、`/123`、`#123`、`?project_url=`、`?token=` などを解釈。
 - バンドルと Wasm の読み込み前から、プロジェクトのトークン・`project.json` / `.sb3` の取得を開始する。
-- `project.json` から MD5 ファイル名を重複排除して抽出し、**最初に見えるコスチューム → 残りのコスチューム → 音**の順に優先付けして並列取得（同時 32）。Cache Storage `rustwarp-md5-assets-v1` を使い、再訪時はネットワーク往復なしで返す。
-- `window.__rustwarpPreload` を公開し、`web/main.js` が `scratch-storage` に helper を登録する。取得済みのアセットは `storage.createAsset` に渡し、未取得のものはキャッシュへ入れる。
+- `project.json` から MD5 ファイル名を重複排除して抽出し、**最初に見えるコスチューム → 残りのコスチューム → 音**の順に優先付けして並列取得（同時 32）。Cache Storage を使い、再訪時はネットワーク往復なしで返す。
+- 先に取得した結果を `window` に公開し、`web/main.js` が `scratch-storage` に helper を登録する。取得済みのアセットは `storage.createAsset` に渡し、未取得のものはキャッシュへ入れる。
 
 ### 5.2 1 回だけ読む SB3 ローダー（`web/fast-sb3.js`）
 
@@ -90,7 +90,7 @@
 - **Canvas テキストスタックの事前ウォーム**: `web/main.js` が最初の egui パス前に `setTimeout(..., 0)` で Canvas2D のテキスト描画・計測スタックを慣らす。コードのコメントでは、メニューバーなどの初回テキスト描画で 2D コンテキスト生成・CSS フォント解決・グリフのラスタライズに一度だけ約 90 ms かかることへの対策として説明されている（詳細は `docs/perf.md` の `first-pass-menu-bar` を参照）。
 - **最初の egui パスで 1 ピクセルクリア**: GPU デバイス生成をパスの後ではなくパスと重ねて行う。
 - **WebGPU を維持**: WebGL2（wgpu の GL バックエンド）を試すとウォーム時の present 時間は短くなったが、初期化が同期化してコールドの Editor Ready が TurboWarp より悪化し、エディター層が WebGL2 に依存するようになったため元に戻した（`docs/perf.md`）。
-- **アドオン設定専用のエントリーポイント**: `/addons` は必要な JS と Wasm だけを配信し、マニフェストの詳細は要求に応じて読み、表示中のカードだけをレイアウトする（`web/addons-entry.js`、`crates/rw-addons`）。CI 計測（`docs/perf.md`、実行 [46205530318](https://github.com/rbstxt/rustwarp/actions/runs/46205530318)、`3d23446` 対 `516e47a`、ループバック、SwiftShader、5 コールド、1280×720、DPR 1、ライト、`en-US`）では初回描画 292.9 → 112.0 ms、最初の設定トグル 597.5 → 376.6 ms。スクロールのフレーム時間 p95 はソフトウェア GPU ランナーでは変わらなかったと記録されている。
+- **アドオン設定専用のエントリーポイント**: `/addons` は必要な JS と Wasm だけを配信し、マニフェストの詳細は要求に応じて読み、表示中のカードだけをレイアウトする（`web/addons-entry.js`、`crates/rw-addons`）。CI 計測（`docs/perf.md`、実行 46205530318、`3d23446` 対 `516e47a`、ループバック、SwiftShader、5 コールド、1280×720、DPR 1、ライト、`en-US`）では初回描画 292.9 → 112.0 ms、最初の設定トグル 597.5 → 376.6 ms。スクロールのフレーム時間 p95 はソフトウェア GPU ランナーでは変わらなかったと記録されている。
 - **ライブラリとアセット一覧**: 表示中の行だけをレイアウト・デコードし、近くのサムネイルを先読みする。ライブラリは高さの違う行と区切りを扱う。遅延サムネイル処理は egui パスから分離して追跡する（`docs/perf.md`、`crates/rw-gui/src/asset_list.rs` の `first_visible..last_visible` と `prefetch_start..prefetch_end` 参照）。
 
 ## 8. 関連ファイル

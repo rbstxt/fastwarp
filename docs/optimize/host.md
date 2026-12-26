@@ -10,7 +10,7 @@
 - `fetchBytes` はサウンドに `priority:'low'` を付けます。
 - **エンジン Wasm の並列コンパイル**: `engine()` は `rt.wasm` と `bwc.wasm` を `compileStreaming` で並列にコンパイルし、Promise を共有します。
 - **アセットの先行取得**: `makeSource` はアセットの Promise を重複排除して先に投げ、`openSource` は HTML が先に開始したダウンロードを利用します。`begin()` はエンジンと URL のプロジェクト読み込みを先行開始します。
-- **Cache Storage**: キャッシュ名は `projects-1`、`modified` 付き URL で保存し、`KEPT=8`。2 MB 未満（`0x2000000` バイト未満）は 3 秒後に保存します。
+- **Cache Storage**: キャッシュ名は `projects-1`、`modified` 付き URL で保存し、`KEPT=8`。32 MB 未満（`0x2000000` バイト未満）は 3 秒後に保存します。
 
 ## プロジェクト読み込み（`loader.js`）
 
@@ -26,7 +26,7 @@
 - `planCache` は broadcast 引数の hat 検索をキャッシュします（512 件上限）。
 - `_pointers` / `layerOrder` を共有し、`layersChanged()` で renderer の look キャッシュも無効化します。コスチュームの寸法は全到着後に JS ミラーを更新します。リストの容量は limit に合わせてクランプします。
 - IO 設定は値が変わったときだけ書き込みます。
-- **スケジューラ**: thread は Wasm メモリに常駐し、スクリプトごとの place を再利用します（`S_BYTES=88`、`KNOWN=256`、`T_BYTES=64`、テーブル初期 64）。place のフレームは `rt_root_add` で GC のルートに登録します。`Place` / `Thread` の JS ラッパーは必要なときだけ生成します。`S_*` / `T_*` 定数は `rt.blood` と一致させます。
+- **スケジューラ**: thread は Wasm メモリに常駐し、スクリプトごとの place を再利用します（`KNOWN=256`、`T_BYTES=64`、テーブル初期 64）。place のフレームは `rt_root_add` で GC のルートに登録します。`Place` / `Thread` の JS ラッパーは必要なときだけ生成します。`S_*` / `T_*` 定数は `rt.blood` と一致させます。
 - `WARP_TIME=500` ms、`IO_BUDGET=104` / `IO_GIVEN=105` で経過を追い、スレッドはネイティブループで連続実行します。実行中のコンパイル済みコードは `rt_send` / `rt_busy` / `rt_sweep` / `rt_pass` / `rt_tick` を直接呼びます。
 - hat は `RESTARTS` で処理し、エッジ hat は実行前に評価します。pass はテーブル変更に追従し、JS 実行のフォールバック経路もあります。終了した thread の通知リスト、メッセージ受信者の計画、予算の会計も持ちます。
 - **ステップ順序**（`_step`）: sweep → IO 更新 → video → promises → touching / greater の hat → 必要なら描画要求 → scheduler → extensions → GC 解放 → monitors → `drawFrame` → `rt.rt_gc_maybe()`。
