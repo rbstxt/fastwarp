@@ -1434,7 +1434,7 @@ class Renderer {
                 // Only pay the findCover raster/readback cost when THIS costume alone covers multiple
                 // stage-areas in a single frame (so cropping or tinting actually earns back the CPU cost).
                 const stageArea = this.stageWidth * this.stageHeight;
-                if (costume._fArea > stageArea * 3 && this.drawStats.lines < 2000) {
+                if (costume._fArea > stageArea * 3) {
                     if (costume.type === 'svg' && !costume.photo && costume.sourceSize > MOST_COVER_SVG_LENGTH) {
                         costume.noCover = true;
                     } else {
@@ -1833,7 +1833,7 @@ class Renderer {
             const cover = costume.cover;
             const large = (flags & 2) !== 0;
             const needInitCover = !cover && !costume.noCover && (large || (mask & COLOR_EFFECTS) !== 0) &&
-                costume._fArea > stageArea3 && this.drawStats.lines < 2000;
+                costume._fArea > stageArea3;
             const extremePix = (mask & 31) === 8 && costume.width / f32[o + 9] <= 3 && costume.height / f32[o + 9] <= 3;
             if (needInitCover || extremePix) {
                 const state = this._stampState || (this._stampState = this._newTargetState());

@@ -724,13 +724,14 @@ export class CostumeStore {
         return false;
     }
 
-    // Does one more piece of slow work ahead of its first use. False when none is left.
-    prepareNext () {
+    // Does one more piece of slow work ahead of its first use. False when none is left. Making `photos`
+    // in every size takes video memory.
+    prepareNext (photos = true) {
         if (this.lost) return false;
         while (this.prepared < this.costumes.length) {
             const costume = this.costumes[this.prepared];
             // A photo inside a drawing is decoded again for every size.
-            const level = costume && costume.photo && costume.imageLoaded && this.bytes < TEXTURE_BUDGET / 4 ? this._nextShared(costume) : 0;
+            const level = photos && costume && costume.photo && costume.imageLoaded && this.bytes < TEXTURE_BUDGET / 4 ? this._nextShared(costume) : 0;
             if (level) {
                 this.variantFor(costume, 100 * level, 100 * level);
                 return true;

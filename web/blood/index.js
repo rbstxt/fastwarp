@@ -281,9 +281,17 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             }
         }
         const more = async () => {
-            if (next.disposed || !costumes.closed.size) return;
+            if (next.disposed) return;
+            if (!costumes.closed.size) return void idle(examine);
             await costumes.openSome(session === next ? 1 : 8);
             idle(more);
+        };
+        // Large drawings take long to examine, which would hold up the frame that first shows them.
+        const examine = deadline => {
+            if (next.disposed || session === next) return;
+            let left = true;
+            do left = costumes.prepareNext(false); while (left && deadline?.timeRemaining?.() > 5);
+            if (left) idle(examine);
         };
         idle(more);
     }
