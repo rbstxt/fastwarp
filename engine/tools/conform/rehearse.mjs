@@ -127,6 +127,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
         const setup = await page.evaluate(() => {
             const player = window.ref.player;
             const runtime = player.runtime;
+            if (runtime.renderer) runtime.renderer.isBehind = () => false;
             const measure = window.measure = {
                 frames: [], flagAt: null, drawMs: 0, warmupStarts: 0, warmupOutcomes: [], warmupCancels: []
             };
