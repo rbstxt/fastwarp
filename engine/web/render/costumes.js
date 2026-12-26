@@ -551,8 +551,7 @@ export class CostumeStore {
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
-        // Only the costumes worn at the start: the others are read when a sprite first asks about them.
-        this.outlined ||= this.costumes.filter(costume => costume && costume.worn && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
+        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
         while (this.outlined.length) {
             const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||

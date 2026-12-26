@@ -28,14 +28,9 @@ const makeCanvas = () => {
 };
 
 const decoded = [];
-<<<<<<< HEAD
-let failDecode = 0;
-globalThis.createImageBitmap = async () => {
-=======
 let failDecode = 0, decodeCalls = 0;
 globalThis.createImageBitmap = async () => {
     decodeCalls++;
->>>>>>> perf/tab-memory
     if (failDecode > 0) { failDecode--; throw new Error('decode failed'); }
     const bitmap = {width: 10, height: 8, closed: 0, close () { bitmap.closed++; }};
     decoded.push(bitmap);
@@ -88,9 +83,6 @@ const gl = new Proxy({}, {
     assert.equal(costume.source.closed, 0, 'the decoded bitmap is the picture and stays open');
     await gc();
     assert.equal(ref.deref(), undefined, 'the encoded picture is not kept beside the decoded one');
-<<<<<<< HEAD
-    console.log('bitmap: encoded bytes released once decoded');
-=======
     // Opening again has nothing to decode: the picture is already there.
     const calls = decodeCalls, source = costume.source;
     await costume.open();
@@ -103,7 +95,6 @@ const gl = new Proxy({}, {
     assert.equal(costume.source, source);
     assert.equal(costume.imageLoaded, true);
     console.log('bitmap: encoded bytes released once decoded, and open runs once');
->>>>>>> perf/tab-memory
 }
 
 // 2. A bitmap at half resolution is enlarged to a canvas; the decoded bitmap beside it is closed
@@ -169,35 +160,6 @@ const gl = new Proxy({}, {
     console.log('bitmap: a failed decode keeps its bytes for the next open');
 }
 
-<<<<<<< HEAD
-// 5. The shared canvas used to rasterize a drawing does not keep the last large picture.
-{
-    const store = new CostumeStore(gl, 2048);
-    const costume = {
-        type: 'bitmap', width: 100, height: 100, centerX: 50, centerY: 50, pixelWidth: 100, pixelHeight: 100,
-        source: makeCanvas(), imageLoaded: true, variants: new Map(), silhouette: {update () {}}, maxTextureScale: 1
-    };
-    costume.source.width = 100; costume.source.height = 100;
-    store.costumes[0] = costume;
-    store.canvas.width = 100;
-    store.canvas.height = 100;
-    store._store(costume, 0, store.canvas, 100, 100);
-    assert.equal(store.canvas.width, 0, 'the rasterizing canvas is emptied after its picture was stored');
-    assert.equal(store.canvas.height, 0);
-    // An outline reads the pixels at once too; the canvas does not stay behind.
-    const svg = {
-        type: 'svg', width: 64, height: 48, centerX: 32, centerY: 24, pixelWidth: 64, pixelHeight: 48,
-        source: {naturalWidth: 64, naturalHeight: 48}, imageLoaded: true, variants: new Map(),
-        silhouette: null, silhouetteScale: 0, largestMIPScale: 0, maxTextureScale: 1, maxLevel: 8
-    };
-    const silhouette = store._outline(svg, 2);
-    assert.ok(silhouette._colorData && silhouette._colorData.length === 128 * 96 * 4);
-    assert.equal(store.canvas.width, 0, 'the rasterizing canvas is emptied after an outline was read');
-    console.log('canvas: the rasterizing canvas keeps no large picture');
-}
-
-// 6. Outlines are read ahead only for the costumes worn at the start; the others wait until asked.
-=======
 // 5. The shared canvas used to rasterize a drawing is emptied after a large picture (over a million
 //    pixels) but keeps its room for small ones, which are drawn at that size again and again.
 {
@@ -236,7 +198,6 @@ const gl = new Proxy({}, {
 }
 
 // 6. Outlines are read ahead for every costume, so the first touch of any of them does not wait.
->>>>>>> perf/tab-memory
 {
     const store = new CostumeStore(gl, 2048);
     const svg = (worn) => ({
@@ -247,19 +208,10 @@ const gl = new Proxy({}, {
     const worn = svg(true), spare = svg(false);
     store.costumes[0] = worn;
     store.costumes[1] = spare;
-<<<<<<< HEAD
-    assert.equal(store.prepareOutline(), true, 'the worn costume is prepared');
-    assert.ok(worn.early && worn.early.silhouette, 'the worn costume has its outline');
-    assert.equal(spare.early, undefined, 'the costume not worn is left for when it is asked for');
-    assert.equal(store.prepareOutline(), false, 'nothing else is prepared ahead');
-    assert.equal(store.canvas.width, 0, 'the rasterizing canvas is empty again');
-    console.log('outline: only the costumes worn at the start are read ahead');
-=======
     assert.equal(store.prepareOutline(), true, 'the worn costume is prepared first');
     assert.ok(worn.early && worn.early.silhouette, 'the worn costume has its outline');
     assert.equal(store.prepareOutline(), true, 'the other costume is prepared next');
     assert.ok(spare.early && spare.early.silhouette, 'a costume not worn is prepared ahead too');
     assert.equal(store.prepareOutline(), false, 'nothing else is prepared ahead');
     console.log('outline: every costume is read ahead');
->>>>>>> perf/tab-memory
 }
