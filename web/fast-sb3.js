@@ -12,7 +12,7 @@ import {
     guardSpriteJson,
     isSpriteJsonName,
 } from './project-guard.js';
-import {parseProjectJsonBytes, parseProjectJsonText, hasBackspaceControlEscapes} from './sb3-json.js';
+import {parseProjectJsonBytes, parseProjectJsonText, hasBackspaceControlEscapes, stripBackspaceControlChars} from './sb3-json.js';
 import {hasUnsafeVariableIds, installLazyBlocks, installLazyLists, takeLazyBlocks, takeLazyLists} from './lazy-vm-blocks.js';
 import {perfMark, perfSpan} from './perf-marks.js';
 

@@ -151,6 +151,7 @@ const LAZY_LIST_MIN_ITEMS = 1000;
  * them back from the engine or by reading those bytes again only when editing/fallback needs them.
  */
 export function takeLazyLists(json) {
+    if (hasUnsafeVariableIds(json)) return null;
     const visible = new Set();
     for (const monitor of json?.monitors || []) {
         if (monitor?.opcode === 'data_listcontents' && monitor.visible) visible.add(monitor.id);
