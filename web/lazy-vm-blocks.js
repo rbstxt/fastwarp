@@ -77,11 +77,21 @@ export function takeLazyBlocks(json) {
     return taken;
 }
 
+const installedTargetsMatch = (targets, sourceTargets) => {
+    if (!Array.isArray(sourceTargets) || targets.length !== sourceTargets.length) return false;
+    return targets.every((target, index) => {
+        const source = sourceTargets[index];
+        if (!target || !source || target.isStage !== Boolean(source.isStage)) return false;
+        const name = typeof target.getName === 'function' ? target.getName() : target.sprite?.name;
+        return name === source.name;
+    });
+};
+
 /** Attach the serialized graphs to the installed targets, in original target-pane order. */
-export function installLazyBlocks(vm, taken, extensionURLs) {
-    if (!taken) return;
+export function installLazyBlocks(vm, taken, extensionURLs, sourceTargets = null) {
+    if (!taken) return true;
     const targets = vm.runtime.targets.filter(target => target.isOriginal);
-    if (targets.length !== taken.length) return;
+    if (!installedTargetsMatch(targets, sourceTargets)) return false;
     targets.forEach((target, index) => {
         Object.defineProperty(target, '_rwLazyBlocks', {
             value: taken[index],
@@ -96,6 +106,7 @@ export function installLazyBlocks(vm, taken, extensionURLs) {
         writable: true,
         configurable: true,
     });
+    return true;
 }
 
 /**
@@ -179,14 +190,15 @@ export function takeLazyLists(json, scannedLists = null) {
 }
 
 /** Remember which installed variable objects have deferred list contents. */
-export function installLazyLists(vm, taken, readOriginalBytes, readOriginalBytesSync = null) {
-    if (!taken || typeof readOriginalBytes !== 'function') return;
+export function installLazyLists(vm, taken, readOriginalBytes, readOriginalBytesSync = null, sourceTargets = null) {
+    if (!taken || typeof readOriginalBytes !== 'function') return true;
     const targets = vm.runtime.targets.filter(target => target.isOriginal);
+    if (!installedTargetsMatch(targets, sourceTargets)) return false;
     const entries = [];
     for (const item of taken) {
         const target = targets[item.targetIndex];
         const variable = target?.variables?.[item.id];
-        if (!target || !variable) return;
+        if (!target || !variable) return false;
         entries.push({target, id: item.id, targetIndex: item.targetIndex, variable});
     }
     Object.defineProperty(vm, '_rwLazyLists', {
@@ -194,6 +206,7 @@ export function installLazyLists(vm, taken, readOriginalBytes, readOriginalBytes
         writable: true,
         configurable: true,
     });
+    return true;
 }
 
 /** The engine has written current list contents back; no original-value hydration is pending. */
@@ -232,7 +245,7 @@ export function hydrateLazyVmListsNow(vm) {
 }
 
 /**
- * Materialize deferred list contents. While BloodWarp owns or has compiled the project, the
+ * Materialize deferred list contents. While the engine owns or has compiled the project, the
  * current values come from its memory. Otherwise the untouched original project bytes are read
  * again; this second parse is deferred until scratch-vm genuinely needs the values.
  */

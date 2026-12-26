@@ -808,8 +808,24 @@ export async function tryFastLoadProject(vm, prepared, precheck = null, {lazyBlo
         if (prepared.compileOriginalBytes && !customFontsRoundTrip(validated, vm)) {
             prepared.compileOriginalBytes = false;
         }
-        if (lazyBlockData) installLazyBlocks(vm, lazyBlockData, validated.extensionURLs);
-        if (lazyListData) installLazyLists(vm, lazyListData, prepared.readOriginalBytes, prepared.readOriginalBytesSync);
+        const lazyInstallFailed = () => {
+            if (lazyBlockData) {
+                validated.targets.forEach((target, index) => {
+                    if (target && typeof target === 'object') target.blocks = lazyBlockData[index] || {};
+                });
+                for (const target of vm.runtime.targets) delete target._rwLazyBlocks;
+                delete vm._rwLazyBlockExtensions;
+            }
+            return 'fallback';
+        };
+        if (lazyBlockData && !installLazyBlocks(vm, lazyBlockData, validated.extensionURLs, validated.targets)) {
+            return lazyInstallFailed();
+        }
+        if (lazyListData && !installLazyLists(
+            vm, lazyListData, prepared.readOriginalBytes, prepared.readOriginalBytesSync, validated.targets
+        )) {
+            return lazyInstallFailed();
+        }
         perfSpan('sb3-deserialize', deserializeStart);
         vm.runtime.handleProjectLoaded();
         perfMark('sb3-deserialize-end');

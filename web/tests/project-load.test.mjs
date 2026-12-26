@@ -392,7 +392,7 @@ describe('single-pass project inspection', () => {
         assert.equal(await prepared.readOriginalBytes().then(bytes => new TextDecoder().decode(bytes)), text);
         assert.equal(new TextDecoder().decode(prepared.readOriginalBytesSync()), text);
 
-        const target = {isOriginal: true, variables: {}};
+        const target = {isOriginal: true, isStage: true, variables: {}, getName: () => 'Stage'};
         const vm = {
             runtime: {
                 storage: {},
@@ -468,7 +468,7 @@ describe('single-pass project inspection', () => {
         withList.targets[0].lists = {numbers: ['numbers', items]};
         withList.monitors = [{opcode: 'data_listcontents', id: 'numbers', visible: true}];
         const prepared = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(withList)));
-        const target = {isOriginal: true, variables: {}};
+        const target = {isOriginal: true, isStage: true, variables: {}, getName: () => 'Stage'};
         const vm = {
             runtime: {storage: {}, targets: [], handleProjectLoaded() {}},
             async deserializeProject(json) {
@@ -483,7 +483,7 @@ describe('single-pass project inspection', () => {
         // A hidden list in the same bare input is restored through the async byte reader.
         withList.monitors[0].visible = false;
         const prepared2 = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(withList)));
-        const target2 = {isOriginal: true, variables: {}};
+        const target2 = {isOriginal: true, isStage: true, variables: {}, getName: () => 'Stage'};
         const vm2 = {
             runtime: {storage: {}, targets: [], handleProjectLoaded() {}},
             async deserializeProject(json) {
