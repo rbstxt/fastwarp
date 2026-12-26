@@ -5,9 +5,9 @@
 export const WARMUP_BUDGET_MS = 1500;
 // Guards against making a small machine worse. The static image is copied into the worker, and a
 // very large generated module costs more to instantiate and tier than the first frames can win back.
-export const WARMUP_MAX_WASM_BYTES = 16 * 1024 * 1024;
-export const WARMUP_MAX_STATIC_BYTES = 32 * 1024 * 1024;
-export const WARMUP_MAX_RT_MEMORY_BYTES = 64 * 1024 * 1024;
+export const WARMUP_MAX_WASM_BYTES = 8 * 1024 * 1024;
+export const WARMUP_MAX_STATIC_BYTES = 16 * 1024 * 1024;
+export const WARMUP_MAX_RT_MEMORY_BYTES = 32 * 1024 * 1024;
 
 export const afterPaint = callback => {
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(callback, 0));
