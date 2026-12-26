@@ -153,6 +153,9 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     m.linkProgram = p => { links.push(p); link(p); };
     const renderer = createRenderer(canvasWith(gl), {width: 480, height: 360});
     assert.equal(renderer.lineProgram, null);
+    // A pen upload before the first draw makes the line buffers and program too.
+    renderer._uploadLines({buffer: new Float32Array(10).buffer, byteOffset: 0, length: 10}, 0, 1);
+    assert.ok(renderer.lineProgram && renderer.lineDataBuffer, 'uploading lines makes the line program and buffer');
     renderer._drawLines(1);
     assert.ok(renderer.lineProgram && links.some(p => hasLine(p._frag || '')), 'a line makes the line program');
     assert.equal(renderer.instancePrograms[31], null, 'no all-effects program yet');

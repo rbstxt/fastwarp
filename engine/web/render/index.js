@@ -1314,6 +1314,7 @@ class Renderer {
 
     _uploadLines (v, linesPtr, lineCount) {
         if (!lineCount) return;
+        if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
