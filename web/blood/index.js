@@ -52,6 +52,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let drift = 0; // counts frames in which scratch-vm's scripts may have changed its numbers
     let quiet = 0; // > 0 while changes come from here
     let flagTurn = 0;
+    let flagWaiting = 0; // the turn of the green flag that waits for its engine, or 0
     let broken = false; // the engine canvas's WebGL context is lost: scratch-vm runs until it is back
     let contextLost = false;
     let lostTimer = 0;
@@ -280,9 +281,17 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             }
         }
         const more = async () => {
-            if (next.disposed || !costumes.closed.size) return;
+            if (next.disposed) return;
+            if (!costumes.closed.size) return void idle(examine);
             await costumes.openSome(session === next ? 1 : 8);
             idle(more);
+        };
+        // Large drawings take long to examine, which would hold up the frame that first shows them.
+        const examine = deadline => {
+            if (next.disposed || session === next) return;
+            let left = true;
+            do left = costumes.prepareNext(false); while (left && deadline?.timeRemaining?.() > 5);
+            if (left) idle(examine);
         };
         idle(more);
     }
@@ -852,6 +861,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         } else original.stopAll();
         if (reason || refused.revision === revision) return original.greenFlag();
         flagPreparing++;
+        flagWaiting = turn;
         try {
             perfMark('blood-flag-prepare-start');
             const next = await prepare();
@@ -872,6 +882,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             perfMark('blood-flag-attached');
             start(next);
         } finally {
+            if (flagWaiting === turn) flagWaiting = 0;
             flagPreparing--;
             notifySettled();
         }
@@ -1073,6 +1084,9 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     runtime._step = function () {
         if (session) return step();
+        // The flag has stopped every script, and the project starts once the engine is ready. A "when timer >"
+        // hat would start again meanwhile and change the numbers the engine has just taken over, every time.
+        if (flagWaiting && flagWaiting === flagTurn) return;
         original.step();
         // Scripts that scratch-vm ran have changed the project's numbers.
         if (runtime._nonMonitorThreadCount > 0) drift++;

@@ -139,8 +139,10 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
 }
 
 export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra, onProgress}) {
+    const needs = projectNeeds(projectBytes);
     const result = await compileProject({projectBytes, rtBytes, bwcBytes, renderer, audio, env, monitors, config, rtImportsExtra});
     const {runtime, info, timing} = result;
+    result.needs = needs;
     const rt = runtime.rt;
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     const t0 = now();
@@ -159,6 +161,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
         try { return await assetBytes(name); } catch (_) { return null; }
     };
     if (renderer.reset) renderer.reset(runtime.stageWidth, runtime.stageHeight, customFontSet(info.customFonts, fontAsset));
+    if (renderer.setNeeds) renderer.setNeeds(needs);
     if (renderer.bindRuntime) renderer.bindRuntime(rt);
     if (info.videoSensing && !(info.unsupported && info.unsupported.length)) {
         const {createVideoSensing} = await import('./video-sensing.js');
@@ -232,9 +235,18 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     return result;
 }
 
-// Blocks that look at the pictures themselves, which must then all be ready before the start.
+// What a project's blocks ask of the renderer besides drawing sprites: looking at the pictures
+// themselves (which must then all be ready before the start), changing graphic effects, and the pen.
+// A project without the blocks for the last two never needs those shaders.
 const LOOKS = /"(?:sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|motion_ifonedgebounce|videoSensing_(?:videoOn|whenMotionGreaterThan))"/;
-export const looksAtPictures = bytes => bytes.length > 0x4000000 || LOOKS.test(new TextDecoder('latin1').decode(bytes));
+const EFFECTS = /"opcode"\s*:\s*"looks_(?:seteffectto|changeeffectby)"/;
+const PEN = /"opcode"\s*:\s*"pen_[A-Za-z0-9_]+"/;
+export const projectNeeds = bytes => {
+    if (bytes.length > 0x4000000) return {looks: true, effects: true, pen: true};
+    const text = new TextDecoder('latin1').decode(bytes);
+    return {looks: LOOKS.test(text), effects: EFFECTS.test(text), pen: PEN.test(text)};
+};
+export const looksAtPictures = bytes => projectNeeds(bytes).looks;
 
 // Reading the whole project just to check it takes as long as compiling it, so look closely only at
 // what does not compile or does not look right.
@@ -243,16 +255,12 @@ async function loadChecked (options) {
     if (!/^\s*\{\s*"targets"/.test(head)) checkProject(projectBytes);
     try {
         const result = await loadProjectData(options);
-        result.looksAtPictures = looksAtPictures(projectBytes);
+        result.looksAtPictures = result.needs ? result.needs.looks : looksAtPictures(projectBytes);
         // As above: steps made by hand leave no spare moments to do this in.
         const {costumes} = options.renderer;
         if (result.looksAtPictures && options.audio && options.audio.headless && costumes && costumes.prepareOutline) {
             const end = performance.now() + 1000;
             while (performance.now() < end && costumes.prepareOutline());
-            if (costumes.finishOutlines) {
-                const left = Math.max(0, end - performance.now());
-                if (left) await Promise.race([costumes.finishOutlines(), new Promise(resolve => setTimeout(resolve, left))]);
-            }
         }
         return result;
     } catch (error) {

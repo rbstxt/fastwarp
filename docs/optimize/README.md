@@ -21,7 +21,7 @@ FastWarp に実装されている性能・サイズ・メモリ・起動時間�
 | [editor.md](editor.md) | エディター UI とメモリ（`crates/`、`web/`）。ステージ更新のバッチ化、ブロック配置・テキスト・ペイントのキャッシュと再利用、表示行だけのレイアウト |
 | [build.md](build.md) | Rust・Wasm・Webpack・ネイティブのビルド設定とサイズ最適化 |
 | [measurement.md](measurement.md) | 計測スクリプト、CI ワークフロー、既存の計測結果、再現手順、計測の限界 |
-| [proposals.md](proposals.md) | **未実装**の提案（コンパイラ分割、デスクトップでのエンジン実行）と、実装済み最適化との区別 |
+| [proposals.md](proposals.md) | **未実装**の提案（コンパイラ分割）と、実装済み最適化との区別 |
 
 ## 全体像
 
@@ -72,8 +72,8 @@ FastWarp に実装されている性能・サイズ・メモリ・起動時間�
 
 ## 実装状況の注意
 
-- `docs/compiler-split.md` と `docs/native-app-engine.md` は冒頭に「Status: proposal, nothing here is implemented」とある**未実装の提案**です。実装済みの最適化と混同しないよう [proposals.md](proposals.md) に分けてまとめています。
-- `crates/rw-native-engine` は実装済みで、`engine/docs/architecture.md` の契約に沿ってエンジンの Wasm を Cranelift で機械語にして実行します。デスクトップアプリ（`rw-app`）が既定でこれを使うわけではなく、現状のデスクトップ実行は V8 + `scratch-vm` です（[native.md](../native.md)）。
+- `docs/compiler-split.md` は冒頭に「Status: proposal, nothing here is implemented」とある**未実装の提案**です。実装済みの最適化と混同しないよう [proposals.md](proposals.md) に分けてまとめています。
+- FastWarp Native は `crates/rw-native-engine` にあります。旧 V8 ベースのデスクトップアプリは削除されました。
 - ネイティブのステージ描画は `crates/rw-stage-render` にあり、Web の編集用ステージは既定で TurboWarp の `scratch-render`、`?renderer=rust` で Rust 版を選べます（[architecture.md](../architecture.md)）。
 
 ## 関連する既存資料
@@ -82,6 +82,5 @@ FastWarp に実装されている性能・サイズ・メモリ・起動時間�
 - [docs/speed/README.md](../speed/README.md) — エンジン速度の計測方法と結果（日本語）
 - [engine/docs/architecture.md](../../engine/docs/architecture.md) — エンジンの契約（値、ターゲット構造体、ペンコマンド、コンパイラ、ホスト、レンダラー、ビルド）
 - [docs/architecture.md](../architecture.md) — FastWarp 全体の構成とクレート対応
-- [docs/native.md](../native.md) — デスクトップアプリの現状
 - [crates/rw-native-engine/README.md](../../crates/rw-native-engine/README.md) — FastWarp Native の使い方とファイル対応
-- [docs/compiler-split.md](../compiler-split.md), [docs/native-app-engine.md](../native-app-engine.md) — 未実装の提案
+- [docs/compiler-split.md](../compiler-split.md) — 未実装の提案

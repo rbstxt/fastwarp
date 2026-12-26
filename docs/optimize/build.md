@@ -62,7 +62,7 @@ Rust / Wasm / Webpack / ネイティブのビルド設定と、出力サイズ�
 ## CI での位置づけ
 
 - `.github/workflows/build.yml`: `web/build.sh --release`、エンジン Wasm の準備、`node --test`、Playwright のスモーク（エンジン、エディター、プレイヤーページ）、Wasm サイズチェック、ビルド SHA の照合。
-- `.github/workflows/rust.yml`: クレートグループごとの `cargo test --locked -p <crates> --lib`、Clippy（現状は警告を集計して表示し失敗させない）、`cargo check --locked -p rw-app`、wasm32 の `cargo check`。
+- `.github/workflows/rust.yml`: クレートグループごとの `cargo test --locked -p <crates> --lib`、Clippy（現状は警告を集計して表示し失敗させない）、wasm32 の `cargo check`。
 - `.github/workflows/engine.yml`: エンジン Wasm を作り、ランタイム・ホスト・fuzz・畳み込み・再帰・適合・フォント・ビデオのテストを実行します。
 - `.github/workflows/native.yml`: `crates/rw-native-engine` のビルド・テストと、V8 との一致を調べる fuzz 比較、スレッド順序、GC ストレスのテスト。
 
