@@ -4,9 +4,9 @@
 
 ## インスタンシングとシェーダー特化
 
-- `index.js` の主な上限: `FLOATS_PER_LINE=10`、`LINE_CAP_FLOATS=65536`、`MOST_LINES=100000`、`INSTANCE_STRIDE=36`、`INSTANCE_CAPACITY=8192`、`SOLID_STRIDE=16`、`SOLID_CAPACITY=4096`、`TEXTURE_SLOTS=16`、`SHARED_PLACE=256`。
-- 1 回の draw で最大 16 テクスチャスロットまでまとめるインスタンシングを行います。使用するグラフィック効果の組み合わせごとにシェーダーを必要なときだけ生成し、単一テクスチャ用の `SINGLE=128` 特化も使います。
-- 効果の分類: `MOVING_EFFECTS=6`、`SCATTERING_EFFECTS=24`、`COLOR_EFFECTS=33`、`TINT=256`、`LIMIT=64`、`ALL_FEATURES=127`。
+- `index.js` の主な上限: `FLOATS_PER_LINE=10`、`LINE_CAP_FLOATS=65536`、`MOST_LINES`、`INSTANCE_STRIDE`、`INSTANCE_CAPACITY=8192`、`SOLID_STRIDE`、`SOLID_CAPACITY=4096`、`TEXTURE_SLOTS`、`SHARED_PLACE=256`。
+- 1 回の draw で最大 `TEXTURE_SLOTS` 枚のテクスチャをまとめるインスタンシングを行います。使用するグラフィック効果の組み合わせごとにシェーダーを必要なときだけ生成し、単一テクスチャ用の `SINGLE` 特化も使います。
+- 効果の分類: `MOVING_EFFECTS=6`、`SCATTERING_EFFECTS=24`、`COLOR_EFFECTS=33`、`TINT=256`、`LIMIT`、`ALL_FEATURES`。
 - `KHR_parallel_shader_compile` が使えるときはリンクを非同期に進め、未完了なら全機能版へフォールバックしてフレームを止めません。`MOST_SPLITS=64` を超える場合は全機能版に統合します。
 - program / segment / batch の配列はプールして再利用し、`gl.bufferData` は使用分だけアップロードします。WebGL の状態はキャッシュし、同じ設定の重複呼び出しを省きます。
 - スプライトの変化検出は `SEEN` というターゲットごとのワード配列で、位置・向き・サイズ・効果・コスチューム・可視・回転スタイル・コスチュームの範囲などを比較します。
@@ -36,7 +36,7 @@
 ## テクスチャとコスチューム（`costumes.js`）
 
 - **予算**: `TEXTURE_BUDGET = (deviceMemory>=8 ? 512 : 256) MiB`。超過時は最終使用順に削除し、80% まで減らします。アウトライン用に `OUTLINE_ROOM = 8<<20` ピクセル（4 バイト/px）を別枠で確保します。
-- **アトラス**: ページは 1024×1024。共有は `SHARED_SIZE=340`、パディング `PAD=2`、パディング用 canvas を最大 8 個キャッシュします。`find` は短辺・長辺のフィットが最良の場所を探し、`split` で断片を整理します。`_paddedSource` はエッジを複製してサンプリングの滲みを防ぎます。大型画像は単独テクスチャにします。
+- **アトラス**: 最初のページを小さく作り、足りなくなると大きなページを加えます。`SHARED_SIZE` を超える画像は単独のテクスチャにします。`find` は短辺・長辺のフィットが最良の場所を探し、`split` で断片を整理します。
 - **遅延**: `lazy` のときは SVG を開くのを遅らせ、`fastViewBox` でサイズとオフセットだけ先に取得します。開くときに正規化とフォントの inline 化を行います。ビットマップは `imageHeader` でデコード前の寸法を読みます。
 - **ミップと解像度**: 拡大には `resizeNearest`、ミップはスケールレベル（`INDEX_OFFSET=8`）ごとに variant をキャッシュします。SVG は可視領域だけを `_visibleRegion` でラスタライズします（200k px 未満は全体、1M px 以下かつ予算の半分未満なら全体を優先）。`useNearest` はビットマップ、または 100% 付近で非回転のビットマップで使い、ビットマップ以外は回転・効果なしの 100% のときだけ使います。
 - **先読み**: `prepareOutline` は装着中（worn）の衣装を優先して輪郭を先に用意し、予算は `OUTLINE_ROOM`。`prepareNext` はカバー計算や写真 SVG の共有ミップをバックグラウンドで準備します。

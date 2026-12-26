@@ -4,7 +4,7 @@
 
 ## 1. ページ内の計測フック
 
-- `?perf=1` を付けると `web/perf-marks.js` の `perfMark` / `perfSpan` / `perfDuration` が有効になり、`performance.mark('rustwarp:<name>')` と `performance.measure` を記録します。`?perf=1` が無いページでは何もしません。
+- `?perf=1` を付けると `web/perf-marks.js` の `perfMark` / `perfSpan` / `perfDuration` が有効になり、`performance.mark` と `performance.measure` を記録します。`?perf=1` が無いページでは何もしません。
 - `web/main.js` は `?perf=1` のとき起動マークと `console.table` の要約を出します。`?perf=1&split=1` はコンパイルとインスタンス化を分けて計測します。
 - `web/blood/index.js` は `blood-tojson`、`blood-assets-map`、`blood-bwc-compile`、`blood-wasm-instantiate`、`blood-renderer-costumes`、`blood-load-data`、`blood-open-all` などのスパンを記録します。エンジンのコンパイラ自身の段階時間も `perfDuration` で載せます。
 - `?pixeltest=1` は撮影ツール向けにスプラッシュや先読みを変えるフラグです。計測値を取るときは使いません。
@@ -13,7 +13,7 @@
 ## 2. Web 計測スクリプト（`tools/perf/`）
 
 - **`startup.mjs`**: 1 ビルドの起動計測。8 回反復、2 秒 settle、1280×720、DPR 1、`en-US`、Chromium ヘッドレス＋SwiftShader WebGPU/Vulkan フラグ。コールド→ウォームの組ごとに新しいオンディスクプロファイルを使い、FCP・操作可能・`?perf=1` のフェーズ・転送量を集計します。
-- **`startup-ab.mjs`**: 2 ビルド（base / head）を同じ回線・CPU 速度で交互（A B B A ...）に比較。既定 5 組、`home` / `player` シナリオ。追加レイテンシー 100 ms、下り 1.6 MB/s、上り 0.75 MB/s、CPU 4 倍が既定。first paint、最初のアプリフレーム、操作可能、BloodWarp セッションのアタッチ、プレイヤーの最初の動くフレーム、ウォーターフォールを中央値で報告します。起動コマンドはプレイヤーを操作可能になった時点で緑の旗を押します。
+- **`startup-ab.mjs`**: 2 ビルド（base / head）を同じ回線・CPU 速度で交互（A B B A ...）に比較。既定 5 組、`home` / `player` シナリオ。追加レイテンシー 100 ms、下り 1.6 MB/s、上り 0.75 MB/s、CPU 4 倍が既定。first paint、最初のアプリフレーム、操作可能、エンジンのセッションのアタッチ、プレイヤーの最初の動くフレーム、ウォーターフォールを中央値で報告します。起動コマンドはプレイヤーを操作可能になった時点で緑の旗を押します。
 - **`project-load.mjs`**: プロジェクト読み込みの A/B 比較。`project-load-fixture.mjs` が実行時に合成プロジェクト（291 コスチューム、主に SVG、32 WAV、20,000 ブロックレコード）をメモリ内で作り、実作品 Appel v1.4（#60917032）と Paper Minecraft v11.7（#10128407）を Scratch から直接取得します。`/<id>`、`/<id>/editor`、`.sb3` ファイルを交互に開き、最初のステージ絵、操作可能、緑の旗からの開始、`?perf=1` の合計、JS ヒープ・Wasm メモリのピーク、必要なら V8 CPU プロファイルを出します。作品のバイト列はコミットもアップロードもされません。
 - **`addons-page-speed.mjs`**: `/addons` ページの A/B 比較。空キャッシュと有効キャッシュの両方を、交互・同一スロットルで測ります。
 - **`addons.mjs`**: アドオン設定ページでのベンチマーク。5 回、検索・トグル・スクロール、アイドル時の GPU submission / WebGL draw call 数を測ります。
@@ -70,10 +70,7 @@
 
 ## 5. 既存の主な計測結果（過去の記録）
 
-- **エンジン速度**（[docs/speed/README.md](../speed/README.md)、実行記録、コミット `28947f61`、Apple M1 (Virtual)、3 回ずつ、フレーム時間の中央値の比）:
-  - 重い作品 15: 中央値 **2.30 倍**、2 倍以上 9、1 倍未満 1。
-  - 軽い作品 93: 中央値 **1.85 倍**、2 倍以上 42、1 倍未満 9。
-  - 待ち時間だけの作品 9: 中央値 **196.72 倍**（FastWarp がフレーム残り時間の無駄なループを途中でやめるためで、作品の進行が速くなったわけではない）。
+- **エンジン速度**: [docs/speed/README.md](../speed/README.md) に、結果、条件、除外した作品があります。
   - 測っているのは 1 フレームを進める JS+Wasm 時間で、GPU の描き終わりは含みません。
 - **Web 起動**（[docs/perf.md](../perf.md) の過去の CI 計測、現在の保証ではありません）:
   - スプラッシュを先に描く HTML シェル: コールド FCP 336.0 ms（比較 1378.0 ms）、ウォーム FCP 53.7 ms（比較 737.6 ms）。
