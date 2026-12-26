@@ -7,7 +7,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
-      matrix: { ids: ["821524636 318213127 727212640 1122164995", "899032011 1045449083 468394941 481420453"] }
+      matrix: { ids: ["821524636 318213127 727212640 1122164995 899032011 468394941 481420453"] }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
