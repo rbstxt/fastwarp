@@ -367,7 +367,7 @@ const setup = async ({hq = false, costumeData = COSTUMES} = {}) => {
 const inRuntime = async (renderer, memory, targets, high = false) => {
     const e = (await WebAssembly.instantiate(await (await fetch('/dist/rt.wasm')).arrayBuffer(), {})).instance.exports;
     e.rt_init();
-    if (high) e.rt_alloc(0x7fff0000);
+    if (high) for (let i = 0; i < 2; i++) e.rt_alloc(0x3fff0000);
     const bytes = memory.buffer.byteLength, base = e.rt_alloc(bytes) >>> 0, {costumes} = renderer.costumes;
     const metrics = e.rt_metrics(costumes.length) >>> 3, cmd = e.rt_cmd() >>> 0;
     new Uint8Array(e.memory.buffer).set(new Uint8Array(memory.buffer), base);
