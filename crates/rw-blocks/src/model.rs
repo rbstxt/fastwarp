@@ -769,7 +769,7 @@ mod workspace_xml {
     use quick_xml::reader::Reader;
 
     use super::{
-        Block, Comment, Field, Id, IngestReport, Input, Variable, Workspace, Xml,
+        Block, Comment, Field, Id, IngestReport, Input, StringMap, Variable, Workspace, Xml,
     };
 
     struct BlockFrame {
@@ -2566,7 +2566,7 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             }
             continue;
         };
-        if let Some(parent) = parent.filter(|p| Some(*p) != new_parents.get(id.as_str()).copied()) {
+        if let Some(parent) = parent.filter(|p| Some(*p) != new_parents.get(id.as_str())) {
             let mut event = json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
             parent.event(&mut event, "oldParentId", "oldInputName");
             events.push(event);
@@ -3121,7 +3121,10 @@ mod tests {
             "note".into(),
             Comment {
                 block: Some("gone".into()),
-                ..Comment::default()
+                text: String::new(),
+                at: Pos2::ZERO,
+                size: Vec2::ZERO,
+                minimized: false,
             },
         );
         dirty(&mut workspace);
