@@ -39,7 +39,7 @@ pub struct S { op: Sp, a: u64, b: u64, c: u64, d: u64, y: bool, nx: u64 }
 pub struct V { t: u64, id: R, name: R, list: bool, off: u64, m: u64, init: u64, keep: bool, nogen: bool, fixed: bool, n: u64, data: u64, lit: u64 }
 
 @derive(Copy)
-pub struct Target { j: u64, stage: bool, vars: u64, size: u64, at: u64, clonable: bool, cbase: u64, ccount: u64, def: u64 }
+pub struct Target { j: u64, stage: bool, vars: u64, size: u64, at: u64, clonable: bool, cbase: u64, ccount: u64, def: u64, reads: bool }
 
 @derive(Copy)
 pub struct Param { name: R, m: u64 }

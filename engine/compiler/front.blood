@@ -350,13 +350,15 @@ fn expr(mut c: C, b: u64, keep: bool) -> u64 {
         if eqs(c, o, "sensing_online") { return node(mut c, .Online, 32, 0, 0) }
         if eqs(c, o, "sensing_userid") { return node(mut c, .UserId, 24, 0, 0) }
         if eqs(c, o, "sound_volume") { return node(mut c, .Volume, 1, 0, 0) }
-        if eqs(c, o, "sensing_touchingobject") { return one(mut c, .Touching, 32, b, "TOUCHINGOBJECTMENU") }
+        if eqs(c, o, "sensing_touchingobject") { c.ts[c.t].reads = true; return one(mut c, .Touching, 32, b, "TOUCHINGOBJECTMENU") }
         if eqs(c, o, "sensing_distanceto") { return one(mut c, .Dist, 1, b, "DISTANCETOMENU") }
         if eqs(c, o, "sensing_touchingcolor") {
+            c.ts[c.t].reads = true
             let x = colorin(mut c, b, "COLOR")
             return node(mut c, .TouchColor, 32, x, 0)
         }
         if eqs(c, o, "sensing_coloristouchingcolor") {
+            c.ts[c.t].reads = true
             let x = colorin(mut c, b, "COLOR2")
             let y = colorin(mut c, b, "COLOR")
             return node(mut c, .ColorTouch, 32, x, y)
@@ -661,7 +663,7 @@ fn statement(mut c: C, b: u64) -> u64 {
             let y = node(mut c, if eqs(c, o, "motion_turnright") { Op.Add } else { Op.Sub }, 0, d, x)
             return stmt(mut c, .Dir, y, 0, 0)
         }
-        if eqs(c, o, "motion_ifonedgebounce") { return s0(mut c, .Bounce) }
+        if eqs(c, o, "motion_ifonedgebounce") { c.ts[c.t].reads = true; return s0(mut c, .Bounce) }
         if eqs(c, o, "motion_setrotationstyle") {
             let f = c.r(field(mut c, b, "STYLE"))
             if eqs(c, f, "left-right") { return stmt(mut c, .RotStyle, 1, 0, 0) }
@@ -840,7 +842,7 @@ pub fn front(mut c: C) {
         let cs = c.get(j, "costumes")
         let k = c.count(cs)
         let def = if t == 0 { 0 } else { 0 }
-        c.ts.push(Target { j: j, stage: t == 0, vars: 0, size: 0, at: 0, clonable: false, cbase: base, ccount: k, def: def })
+        c.ts.push(Target { j: j, stage: t == 0, vars: 0, size: 0, at: 0, clonable: false, cbase: base, ccount: k, def: def, reads: false })
         base += k
         costume_names(mut c, cs)
         let i = 0u64
@@ -977,6 +979,7 @@ fn hats(mut c: C, t: u64, o: u64) {
         if hat == 6 || hat == 7 {
             let x: u64 = 0
             if hat == 7 {
+                c.ts[t].reads = true
                 x = one(mut c, .Touching, 32, b, "TOUCHINGOBJECTMENU")
             } else if eqs(c, q, "videoSensing_whenMotionGreaterThan") {
                 c.video = true
