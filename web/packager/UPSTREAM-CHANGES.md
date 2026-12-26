@@ -8,7 +8,7 @@ FastWarp changes in this branch:
 
 - rebrands the user-visible package as FastWarp Packager while retaining upstream copyright notices;
 - serves scaffolding from this repository instead of packagerdata.turbowarp.org;
-- embeds the FastWarp engine runtime, compiler, fonts and instrument samples in the scaffolding bundle;
+- embeds the FastWarp engine runtime in the scaffolding bundle and supplies the compiler only while packaging;
 - layers the FastWarp engine canvas over scratch-render and connects it with `connectBlood`;
 - lets the engine read costume, sound and font bytes back from the embedded project archive or
   sibling assets because scratch-vm's packaged runtime drops those bytes after decoding them;
@@ -17,6 +17,9 @@ FastWarp changes in this branch:
 - marks desktop application targets whose official runtimes cannot be fetched cross-origin as
   unavailable instead of downloading them from TurboWarp's server;
 - adapts webpack asset, CSS-module and extension-worker loading so exported single-file HTML works offline;
+- compiles sb3 project data while packaging and embeds the resulting wasm and static image, so supported exports start without the compiler wasm;
+- builds a reduced scaffolding without custom-extension workers, unused large extensions or duplicate instrument mp3s, selecting the full scaffolding whenever analysis cannot prove those parts absent;
+- embeds only the instrument sample pack and built-in SVG fonts that the serialized project can reach;
 - routes monitor and scaffolding variable edits through `vm.setVariableValue` so the engine copy stays synchronized;
 - fixes pointer-lock Y coordinates to use stage height and mirrors unbounded pointer-lock input into the engine;
 - keeps the engine running across dynamic stage-size changes by updating its IO block, renderer projection and pen layer.

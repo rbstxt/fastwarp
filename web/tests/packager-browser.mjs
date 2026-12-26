@@ -72,6 +72,7 @@ const runExported = async (url, name, localOnly) => {
     });
     await page.goto(url);
     await page.waitForSelector('#launch:not([hidden])');
+    assert.equal(await page.evaluate(() => Boolean(window.FASTWARP_PRECOMPILED_PROJECT?.wasm)), true, `${name}: precompiled project embedded`);
     await page.click('#launch');
     try {
         await page.waitForFunction(() => window.vm?.blood?.running === true);

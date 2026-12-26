@@ -130,6 +130,43 @@ test('a compilable project embeds its compiled engine artifact and omits unreach
     assert.equal(html.includes('FASTWARP_PACKAGED_FONT_CSS'), false);
 });
 
+test('a precompiled artifact starts the same project as a fresh compile', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const loader = await import(pathToFileURL(path.join(modules.root, 'engine', 'web', 'host', 'loader.js')).href);
+    const {default: JSZip} = await import('@turbowarp/jszip');
+    const arrayBuffer = await makeSb3(JSZip, {
+        blocks: {
+            flag: block('event_whenflagclicked', {next: 'move', topLevel: true, x: 0, y: 0}),
+            move: block('motion_changexby', {parent: 'flag', inputs: {DX: [1, [4, '10'] ]}}),
+        },
+    });
+    const zip = await JSZip.loadAsync(arrayBuffer);
+    const projectBytes = await zip.file('project.json').async('uint8array');
+    const readBinary = name => fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
+    const rtBytes = readBinary('rt.wasm');
+    const bwcBytes = readBinary('bwc.wasm');
+    const env = {now: () => 0, random: () => 0.5};
+    const compiled = await loader.compileProjectArtifacts({projectBytes, rtBytes, bwcBytes, env, featureFlags: 0});
+    const compile = precompiled => loader.compileProject({
+        projectBytes, rtBytes, bwcBytes, renderer: null, audio: null, env, precompiled,
+    });
+    const fresh = await compile(null);
+    const packaged = await compile({
+        wasm: compiled.output.wasm,
+        image: compiled.output.image,
+        info: compiled.output.info,
+        base: compiled.base,
+        staticSize: compiled.staticSize,
+    });
+    for (const runtime of [fresh.runtime, packaged.runtime]) {
+        runtime.greenFlag();
+        runtime.step();
+    }
+    const x = runtime => runtime.targets.find(target => !target.isStage).x;
+    assert.equal(x(packaged.runtime), 10);
+    assert.equal(x(packaged.runtime), x(fresh.runtime));
+});
+
 test('projects that need music or a built-in font keep them in the export', {skip: !canRun}, async t => {
     const {default: JSZip} = await import('@turbowarp/jszip');
     const musicHtml = await packageSb3(t, await makeSb3(JSZip, {
