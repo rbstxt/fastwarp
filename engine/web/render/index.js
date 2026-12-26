@@ -11,6 +11,7 @@ import {newPlane, outlinesMeet, planeCovers, planesMeet, straighten} from './pla
 import {createProgram, spriteSources, uniformLocations, createTexture} from './gl.js';
 import {texelBits, pickTexel} from './texel-bits.js';
 
+const COLOR_EFFECTS = 33; // color, brightness
 const FLOATS_PER_LINE = 10;
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
