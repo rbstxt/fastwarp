@@ -310,9 +310,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     for i in 0..3 { globals.append_copy([TI, 1, 0x41, 0, 0x0B]) }
     for i in 0..extra { globals.append_copy([TL, 1, 0x42, 0, 0x0B]) }
     section(mut m, 6, globals)
-    let e: Vec<u8> = [2]
+    let e: Vec<u8> = [3]
     if extra != 0 {
-        e[0] = 3
+        e[0] = 4
         name(mut e, "reuse_hits")
         e.push(3)
         e.push(3)
@@ -323,6 +323,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
     name(mut e, "threads")
     e.push(0)
     leb(mut e, threads + shift(c))
+    name(mut e, "edges")
+    e.push(0)
+    leb(mut e, FEDGES + shift(c))
     section(mut m, 7, e)
     let s: Vec<u8> = []
     leb(mut s, start + shift(c))
@@ -353,9 +356,9 @@ pub fn module(mut c: C, scripts: u64, run: u64, threads: u64, start: u64) -> Vec
 /// 関数名。プロファイラとスタックトレースのため
 fn names(c: C) -> Vec<u8> {
     let b: Vec<u8> = []
-    leb(mut b, 26 + c.scripts.len() + c.ps.len())
-    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "random", "pick", "clone_at", "clone_myself", "delete_clone"]
-    for i in 0..26u64 {
+    leb(mut b, 28 + c.scripts.len() + c.ps.len())
+    let fixed = ["start", "run", "mod", "stuck", "more", "num", "eq", "canon", "digit", "lt", "gt", "threads", "skip", "settle", "text", "sin", "cos", "append", "send", "busy", "turn", "both", "random", "pick", "clone_at", "clone_myself", "delete_clone", "edges"]
+    for i in 0..28u64 {
         leb(mut b, FSTART + i + shift(c))
         name(mut b, fixed[i])
     }
