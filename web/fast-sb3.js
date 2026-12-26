@@ -14,6 +14,7 @@ import {
 } from './project-guard.js';
 import {parseProjectJsonBytes, parseProjectJsonText, hasBackspaceControlEscapes, stripBackspaceControlChars} from './sb3-json.js';
 import {hasUnsafeVariableIds, installLazyBlocks, installLazyLists, takeLazyBlocks, takeLazyLists} from './lazy-vm-blocks.js';
+import {scanProjectJsonForLargeLists} from './sb3-list-scan.js';
 import {perfMark, perfSpan} from './perf-marks.js';
 
 
@@ -397,6 +398,9 @@ function createFastZip(bytes, entries) {
 
     return {
         files,
+        releaseEntries() {
+            cache.clear();
+        },
         file(query) {
             if (query instanceof RegExp) {
                 const matched = [];
@@ -532,6 +536,32 @@ function findProjectEntry(entries) {
     return null;
 }
 
+// Parse project.json without materializing very large list contents. The scanner validates the
+// complete JSON byte stream first; only a visible list monitor forces the ordinary full parse,
+// because those values are part of the initial scratch-vm state.
+function parseProjectJsonSkippingLargeLists(projectBytes) {
+    const full = () => ({json: parseProjectJsonBytes(projectBytes), strippedLists: null});
+    // Below a few MiB the extra whole-file scan can cost more time than the list values cost
+    // to parse. Large-list projects cross this size long before their contents matter to memory.
+    if (projectBytes.byteLength < 4 * 1024 * 1024) return full();
+    if (hasBackspaceControlEscapes(projectBytes)) return full();
+    const scanned = scanProjectJsonForLargeLists(projectBytes);
+    if (!scanned || scanned.stripped.length === 0) return full();
+    const json = parseProjectJsonBytes(scanned.bytes);
+    const visible = new Set();
+    for (const monitor of json?.monitors || []) {
+        if (monitor?.opcode === 'data_listcontents' && monitor.visible) visible.add(monitor.id);
+    }
+    if (scanned.stripped.some(item => visible.has(item.id))) return full();
+    return {json, strippedLists: scanned.stripped};
+}
+
+function restoreFullProjectJson(prepared) {
+    if (!prepared?.strippedLists) return;
+    prepared.json = parseProjectJsonBytes(prepared.jsonBytes);
+    prepared.strippedLists = null;
+}
+
 /**
  * Read a project's container once, before any block walk or VM work: check the archive entries
  * and inflate and parse `project.json` at most once. The returned `fastZip` is the same archive
@@ -573,14 +603,13 @@ export async function inspectProjectInput(data, preloadedJson = null) {
         try {
             const projectBytes = await fastZip.file(projectEntry.name).async('uint8array');
             prepared.jsonBytes = projectBytes;
-            prepared.json = parseProjectJsonBytes(projectBytes);
+            const parsedProject = parseProjectJsonSkippingLargeLists(projectBytes);
+            prepared.json = parsedProject.json;
+            prepared.strippedLists = parsedProject.strippedLists;
             prepared.fastZip = fastZip;
             const compressedProject = compressedEntryCopy(bytes, projectEntry);
             prepared.readOriginalBytes = compressedProject ? async () => readCompressedEntryCopy(compressedProject) : null;
             prepared.readOriginalBytesSync = compressedProject ? () => readCompressedEntryCopySync(compressedProject) : null;
-            // The first compile can reuse the bytes already inflated for parsing; the long-lived
-            // lazy reader above cannot, because it must not pin the uncompressed project text.
-            prepared.readCompileBytes = async () => projectBytes;
         } catch {
             return prepared;
         }
@@ -632,6 +661,7 @@ export async function inspectProjectInput(data, preloadedJson = null) {
         prepared.readOriginalBytes = null;
         prepared.readOriginalBytesSync = null;
         prepared.readCompileBytes = null;
+        prepared.strippedLists = null;
     }
     return prepared;
 }
@@ -645,19 +675,43 @@ export async function inspectProjectInput(data, preloadedJson = null) {
 export async function tryFastLoadProject(vm, prepared, precheck = null, {lazyBlocks = false} = {}) {
     if (!prepared?.json || !Array.isArray(prepared.json.targets)) return 'fallback';
 
+    // A stripped list scan is only valid input for a player that can restore those values from
+    // the original bytes. Editor loads and inputs without a byte source need the ordinary object.
+    if (prepared.strippedLists && (!lazyBlocks || typeof prepared.readOriginalBytes !== 'function')) {
+        restoreFullProjectJson(prepared);
+    }
+
     // Duplicates make validate() run the in-place repairer even when the schema itself passes.
     // Remember them before repair so original bytes are compiled only for truly untouched input.
     const duplicatesBeforeValidation = hasDuplicateAssets(prepared.json);
 
-    // Validate (and automatically repair via @turbowarp/sb3fix when possible).
-    let validated;
+    // Validate (and automatically repair via @turbowarp/sb3fix when possible). A scanned object
+    // that would need repair is first reparsed in full: repairing stripped JSON would otherwise
+    // discard list values that schema validation never needed to inspect.
+    let validated = null;
     const validateStart = perfMark('sb3-validate-start');
-    try {
-        validated = await new Promise((resolve, reject) => {
-            validate(false, prepared.json, (err, res) => (err ? reject(err) : resolve(res)));
-        });
-    } catch {
-        return 'fallback';
+    if (prepared.strippedLists) {
+        let schemaValid = false;
+        try {
+            schemaValid = sb3Validators.project(prepared.json);
+        } catch {
+            schemaValid = false;
+        }
+        if (schemaValid && !hasDuplicateAssets(prepared.json)) {
+            prepared.json.projectVersion = 3;
+            validated = prepared.json;
+        } else {
+            restoreFullProjectJson(prepared);
+        }
+    }
+    if (!validated) {
+        try {
+            validated = await new Promise((resolve, reject) => {
+                validate(false, prepared.json, (err, res) => (err ? reject(err) : resolve(res)));
+            });
+        } catch {
+            return 'fallback';
+        }
     }
     perfSpan('sb3-validate', validateStart);
     perfMark('sb3-validate-end');
@@ -717,7 +771,13 @@ export async function tryFastLoadProject(vm, prepared, precheck = null, {lazyBlo
     // Deferred list contents are read back from the container bytes. Unlike lazy blocks, whose
     // serialized objects are still held for synchronous reconstruction, this path therefore
     // requires exact original bytes.
-    const lazyListData = lazyBlocks && originalBytesExact ? takeLazyLists(validated) : null;
+    const lazyListData = lazyBlocks && originalBytesExact ? takeLazyLists(validated, prepared.strippedLists) : null;
+
+    // project.json itself is not read again during deserialization. Drop the inflated text before
+    // asset loading so a large list project is not held in memory simply because installation is
+    // still in progress; exact compilation and hydration reread the small compressed entry.
+    prepared.jsonBytes = null;
+    prepared.fastZip?.releaseEntries?.();
 
     try {
         const deserializeStart = perfMark('sb3-deserialize-start');

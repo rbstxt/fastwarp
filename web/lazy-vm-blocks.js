@@ -150,13 +150,23 @@ const LAZY_LIST_MIN_ITEMS = 1000;
  * not retained here: the engine reads them from the original project bytes, and scratch-vm gets
  * them back from the engine or by reading those bytes again only when editing/fallback needs them.
  */
-export function takeLazyLists(json) {
+export function takeLazyLists(json, scannedLists = null) {
     if (hasUnsafeVariableIds(json)) return null;
     const visible = new Set();
     for (const monitor of json?.monitors || []) {
         if (monitor?.opcode === 'data_listcontents' && monitor.visible) visible.add(monitor.id);
     }
     const taken = [];
+    if (scannedLists) {
+        // A byte scan already emptied these arrays before JSON.parse. Keep only their identity
+        // here; the values remain solely in the original bytes until scratch-vm needs them.
+        for (const item of scannedLists) {
+            const list = json?.targets?.[item.targetIndex]?.lists?.[item.id];
+            if (!Array.isArray(list?.[1]) || list[1].length !== 0 || visible.has(item.id)) continue;
+            taken.push({targetIndex: item.targetIndex, id: item.id});
+        }
+        return taken.length ? taken : null;
+    }
     (json?.targets || []).forEach((target, targetIndex) => {
         for (const [id, list] of Object.entries(target?.lists || {})) {
             const items = Array.isArray(list) ? list[1] : null;
