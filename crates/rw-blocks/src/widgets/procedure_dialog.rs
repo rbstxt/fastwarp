@@ -1,7 +1,7 @@
 use super::*;
-use rw_theme::text::{self, Overflow};
 use crate::definitions::Shape;
 use crate::geometry::{NOTCH_HEIGHT, Outline, STACK_HEIGHT};
+use rw_theme::text::{self, Overflow};
 
 /// `.workspace` uses Scratch Blocks' `startScale: 0.9`.
 // scratch-gui containers/custom-procedures.jsx:155-160
@@ -499,9 +499,7 @@ impl Editor {
         } else {
             8.0
         };
-        let width =
-            (lead + fields.iter().sum::<f32>() + fields.len() as f32 * 8.0)
-                .max(64.0);
+        let width = (lead + fields.iter().sum::<f32>() + fields.len() as f32 * 8.0).max(64.0);
         let height = STACK_HEIGHT + NOTCH_HEIGHT;
         let scaled_size = vec2(width, height) * scale;
         let painter = ui.painter().with_clip_rect(preview);
@@ -706,7 +704,11 @@ impl Editor {
                 );
                 render::paint_media(&painter, "icons/remove.svg", delete);
                 let button = ui
-                    .interact(delete.intersect(preview), id.with(("remove", index)), Sense::click())
+                    .interact(
+                        delete.intersect(preview),
+                        id.with(("remove", index)),
+                        Sense::click(),
+                    )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 // Upstream removes on mousedown, before the editor loses focus.
                 // scratch-blocks core/field_textinput_removable.js:69-70,

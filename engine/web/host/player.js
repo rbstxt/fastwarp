@@ -139,8 +139,8 @@ export class Player {
         this.started = false;
         // After the start button has been painted.
         requestAnimationFrame(() => setTimeout(() => this.audio === result.runtime.audio && this.audio.begin(), 0));
-        this.openCostumes(result.looksAtPictures);
-        this.prepareCostumes(result.looksAtPictures);
+        this.openCostumes(result.pictureAccess);
+        this.prepareCostumes(result.pictureAccess);
     }
 
     cancelWarmup (reason) {
@@ -167,33 +167,37 @@ export class Player {
         });
     }
 
-    // Opens the pictures nobody has needed yet: fast while the project waits for its start, then only
-    // in spare moments. A project that reads pictures starts when all are open.
-    openCostumes (needed) {
+    // Opens first the pictures a script can read, then the rest in spare moments. A project that
+    // reads pictures starts when its needed pictures are open.
+    openCostumes (access) {
         const {runtime, renderer: {costumes}} = this;
         if (!costumes || !costumes.openSome) return;
+        const needed = Boolean(access && access.asked);
         const idle = typeof requestIdleCallback === 'function' ? requestIdleCallback : callback => setTimeout(callback, 20);
-        const all = (async () => {
+        const script = costumes.openScript();
+        (async () => {
+            await script;
             while (this.runtime === runtime && costumes.closed.size) {
-                const calm = this.started && !needed;
+                const calm = needed || this.started;
                 await new Promise(resolve => idle(resolve, calm ? undefined : {timeout: 50}));
                 await costumes.openSome(calm ? 1 : 16);
             }
-            await costumes.openAll();
+            if (this.runtime === runtime) await costumes.openAll();
         })();
-        this.picturesReady = needed ? all : null;
-        if (needed) all.then(() => { if (this.runtime === runtime) this.picturesReady = null; });
+        this.picturesReady = needed ? script : null;
+        if (needed) script.then(() => { if (this.runtime === runtime) this.picturesReady = null; });
     }
 
     // Large drawings take long to examine, which would hold up the frame that first shows them.
-    prepareCostumes (looksAtPictures) {
+    prepareCostumes (access) {
+        const looksAtPictures = Boolean(access && access.looks);
         if (typeof requestIdleCallback !== 'function') return;
         const {runtime, renderer: {costumes}} = this;
         const some = deadline => {
             if (this.runtime !== runtime || this.started) return;
             if (costumes.unready.size) return void setTimeout(() => requestIdleCallback(some), 100);
             let more = true;
-            while (more && deadline.timeRemaining() > 5) more = costumes.prepareNext() || (looksAtPictures && costumes.prepareOutline());
+            while (more && deadline.timeRemaining() > 5) more = costumes.prepareNext() || (looksAtPictures && costumes.prepareOutline(true));
             if (more) requestIdleCallback(some);
         };
         requestIdleCallback(some);

@@ -212,7 +212,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     async function compile(wanted) {
         const compileStart = perfMark('blood-compile-start');
-        const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
+        const {createRenderer, loadProjectData, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
         if (wanted !== state() || session) return null;
         if (usesAddonBlocks()) return refuse('addon blocks');
@@ -229,14 +229,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const assetsStart = perfMark('blood-assets-map-start');
         const assets = assetsByName();
         perfSpan('blood-assets-map', assetsStart);
-        // Scripts that read pictures need every costume open before the start, so their drawings
-        // are parsed while they are added (openAll still opens the images right after the compile).
-        const needsPictures = looksAtPictures(projectBytes);
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
         }
-        renderer.eagerSvg = needsPictures;
+        renderer.eagerSvg = false;
         const audioEngine = runtime.audioEngine;
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
@@ -281,7 +278,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false, warmupSource: result.warmupSource,
         };
-        next.ready = openCostumes(next, needsPictures);
+        next.ready = openCostumes(next, result.pictureAccess);
         rehearseCompiled(next);
         perfSpan('blood-compile', compileStart);
         perfMark('blood-compile-end');
@@ -295,15 +292,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         return null;
     }
 
-    // Opens the pictures nobody has needed yet. Scripts that look at pictures wait until all are open.
-    async function openCostumes(next, needed) {
+    // Opens first the pictures a script can read, then the rest when the browser is idle.
+    async function openCostumes(next, access) {
         const {costumes} = renderer;
-        if (needed) {
-            const start = perfMark('blood-open-all-start');
+        if (access && access.asked) {
+            const start = perfMark('blood-open-needed-start');
             try {
-                return await costumes.openAll();
+                await costumes.openScript();
             } finally {
-                perfSpan('blood-open-all', start);
+                perfSpan('blood-open-needed', start);
             }
         }
         const more = async () => {

@@ -1298,6 +1298,31 @@ section('pen', () => {
   }
   rt.e.rt_pen_clear();
   check(rt.cmdViews().cleared === 1 && rt.cmdViews().lineCount === 0 && rt.cmdViews().runCount === 0, 'pen clear', JSON.stringify(rt.cmdViews()));
+
+  // With high quality pen or without limits a pen may be thinner than 1, even 0. The renderer draws
+  // `diameter || 1`, so 0 and NaN come out as a line of 1 (half-pixel offset and all), while the
+  // sprite keeps the 0 that "change pen size" adds to.
+  const io = rt.e.rt_io();
+  for (const [at, value] of [[56, 1], [52, 0]]) {
+    const before = rt.u32[(io + at) / 4];
+    rt.u32[(io + at) / 4] = value;
+    for (const [set, change, drawn] of [[0, 0, 1], [-3, 0, 1], [NaN, 0, 1], [0, 0.5, 0.5], [0.5, 0, 0.5], [3, 0, 3], [2000, 0, 2000]]) {
+      rt.e.rt_cmd_reset();
+      rt.e.rt_pen_size(T, set);
+      if (change) rt.e.rt_pen_size_change(T, change);
+      rt.f64v[T / 8] = 10;
+      rt.e.rt_pen_down(T); // one line,
+      rt.e.rt_goto2(T, 20, 30, 40, 30); // and two that are written together
+      rt.e.rt_pen_up(T);
+      const lines = rt.cmdViews(), offset = drawn === 1 || drawn === 3 ? 0.5 : 0;
+      for (const [i, x] of [10, 10, 20].entries()) {
+        const l = lines.lines / 4 + i * 10;
+        check(rt.f32v[l + 4] === drawn && rt.f32v[l + 6] === x + offset, 'thin pen', `size ${set} + ${change}: line ${i} is ${rt.f32v[l + 4]} wide at ${rt.f32v[l + 6]}`);
+      }
+    }
+    rt.u32[(io + at) / 4] = before;
+  }
+  rt.e.rt_cmd_reset(); rt.e.rt_pen_size(T, 1); rt.e.rt_pen_clear();
 });
 
 section('allocator and GC', () => {

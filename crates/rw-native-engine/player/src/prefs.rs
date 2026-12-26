@@ -24,10 +24,22 @@ pub const SWITCHES: [Switch; 6] = [
     Switch::EndlessLists,
 ];
 /// The frame rates to pick from; `None` is the project's.
-pub const RATES: [Option<f64>; 4] = [None, Some(30.0), Some(60.0), Some(120.0)];
+pub const RATES: [Option<f64>; 5] = [None, Some(30.0), Some(60.0), Some(120.0), Some(MAX_RATE)];
+/// The engine runs no faster, like TurboWarp.
+pub const MAX_RATE: f64 = 250.0;
 pub const VOLUMES: [f64; 4] = [0.25, 0.5, 0.75, 1.0];
 /// From here on a number of clones counts as no limit.
 const ENDLESS: f64 = 1e6;
+
+/// The frame rate somebody typed. `None` if it is not a number.
+pub fn typed_rate(text: &str) -> Option<f64> {
+    let rate = text
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|rate| rate.is_finite())?;
+    Some(rate.clamp(1.0, MAX_RATE))
+}
 
 /// `None`: as the project wants it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -180,6 +192,25 @@ mod tests {
         assert_eq!(prefs.max_clones(&own), 300);
         prefs.toggle(&own, Switch::EndlessClones);
         assert_eq!(prefs, Prefs::default());
+    }
+
+    #[test]
+    fn a_typed_rate_stays_in_range() {
+        for (text, rate) in [
+            ("144", Some(144.0)),
+            (" 23.5 ", Some(23.5)),
+            ("0", Some(1.0)),
+            ("999", Some(250.0)),
+            ("", None),
+            (".", None),
+        ] {
+            assert_eq!(typed_rate(text), rate, "{text:?}");
+        }
+        assert_eq!(crate::session::effective_framerate(MAX_RATE), MAX_RATE);
+        assert_eq!(
+            crate::session::effective_framerate(MAX_RATE + 1.0),
+            MAX_RATE
+        );
     }
 
     #[test]

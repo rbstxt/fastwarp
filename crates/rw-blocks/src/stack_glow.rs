@@ -244,12 +244,7 @@ impl StackGlow {
     }
 
     pub(crate) fn pixels(&self) -> usize {
-        self.recycle_pixels
-            + self
-                .tiles
-                .values()
-                .map(|tile| tile.pixels)
-                .sum::<usize>()
+        self.recycle_pixels + self.tiles.values().map(|tile| tile.pixels).sum::<usize>()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -370,12 +365,7 @@ impl StackGlow {
 
     /// A freshly computed shape for `view` without walking the blocks, or `Err` when a visible
     /// tile has not been rasterized yet.
-    fn shape_for_view(
-        &mut self,
-        view: View,
-        clip: Rect,
-        now: u64,
-    ) -> Result<Option<Shape>, ()> {
+    fn shape_for_view(&mut self, view: View, clip: Rect, now: u64) -> Result<Option<Shape>, ()> {
         let visible = self.visible_local(view, clip);
         let wanted = tile_rects(visible, self.region, self.ppu);
         if wanted.is_empty() {
@@ -724,22 +714,35 @@ fn box_blur_axis(
     }
     let stride = if horizontal { 1 } else { width };
     let scale = 1.0 / (2 * radius + 1) as f32;
+    let head = radius.min(len);
+    let mid_end = len.saturating_sub(radius + 1);
     for line in 0..lines {
         let base = if horizontal { line * width } else { line };
-        let idx = |pos: usize| base + pos * stride;
         let mut sum = 0.0_f32;
-        for pos in 0..=radius.min(len - 1) {
-            sum += input[idx(pos)];
+        for pos in 0..=head.min(len - 1) {
+            sum += input[base + pos * stride];
         }
-        for pos in 0..len {
-            output[idx(pos)] = sum * scale;
-            if pos >= radius {
-                sum -= input[idx(pos - radius)];
-            }
+        let mut pos = 0usize;
+        while pos < head {
+            output[base + pos * stride] = sum * scale;
             let add = pos + radius + 1;
             if add < len {
-                sum += input[idx(add)];
+                sum += input[base + add * stride];
             }
+            pos += 1;
+        }
+        while pos < mid_end {
+            output[base + pos * stride] = sum * scale;
+            sum +=
+                input[base + (pos + radius + 1) * stride] - input[base + (pos - radius) * stride];
+            pos += 1;
+        }
+        while pos < len {
+            output[base + pos * stride] = sum * scale;
+            if pos >= radius {
+                sum -= input[base + (pos - radius) * stride];
+            }
+            pos += 1;
         }
     }
 }
@@ -801,16 +804,30 @@ fn rasterize_tile(
     let mask_w = out_w + support * 2;
     let mask_h = out_h + support * 2;
     let mut mask = vec![0.0_f32; mask_w * mask_h];
-    rasterize_local_paths(
-        &mut mask,
-        mask_w,
-        mask_h,
-        blocks.iter().copied(),
-        anchor,
-        ppu,
-        pos2(mx0 as f32, my0 as f32),
-        filter != StackFilter::Glow,
-    );
+    if filter == StackFilter::DragShadow {
+        // The drag shadow is a blurred silhouette: filling each block's outline polygon directly
+        // avoids tessellating its antialiased stroke and fringe only to throw those triangles away.
+        rasterize_local_polygons(
+            &mut mask,
+            mask_w,
+            mask_h,
+            blocks.iter().copied(),
+            anchor,
+            ppu,
+            pos2(mx0 as f32, my0 as f32),
+        );
+    } else {
+        rasterize_local_paths(
+            &mut mask,
+            mask_w,
+            mask_h,
+            blocks.iter().copied(),
+            anchor,
+            ppu,
+            pos2(mx0 as f32, my0 as f32),
+            filter != StackFilter::Glow,
+        );
+    }
 
     let coverage = if filter == StackFilter::PathGlow {
         let mut coverage = vec![0.0_f32; out_w * out_h];
@@ -843,7 +860,8 @@ fn rasterize_tile(
             let alpha = match filter {
                 StackFilter::Glow => transfer_alpha(mask[src + col]),
                 StackFilter::PathGlow => {
-                    transfer_alpha(mask[src + col]) * (1.0 - coverage.as_ref().unwrap()[row * out_w + col])
+                    transfer_alpha(mask[src + col])
+                        * (1.0 - coverage.as_ref().unwrap()[row * out_w + col])
                 }
                 // SourceAlpha, followed by a linear feFuncA (core/block_drag_surface.js:149–164).
                 StackFilter::DragShadow => mask[src + col],
@@ -856,11 +874,7 @@ fn rasterize_tile(
             ));
         }
     }
-    Some((
-        tile_local,
-        uv,
-        ColorImage::new([out_w, out_h], pixels),
-    ))
+    Some((tile_local, uv, ColorImage::new([out_w, out_h], pixels)))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -931,12 +945,94 @@ fn rasterize_local_paths<'a>(
                     vertex.pos[0] + vertex.normal[0] * half_stroke,
                     vertex.pos[1] + vertex.normal[1] * half_stroke,
                 );
-                pos2(
-                    at.x * ppu - origin_px.x,
-                    at.y * ppu - origin_px.y,
-                )
+                pos2(at.x * ppu - origin_px.x, at.y * ppu - origin_px.y)
             });
             rasterize_triangle(mask, width, points);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize_local_polygons<'a>(
+    mask: &mut [f32],
+    width: usize,
+    height: usize,
+    blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
+    anchor: Pos2,
+    ppu: f32,
+    origin_px: Pos2,
+) {
+    if width == 0 || height == 0 {
+        return;
+    }
+    let region = Rect::from_min_max(
+        pos2(origin_px.x / ppu, origin_px.y / ppu),
+        pos2(
+            (origin_px.x + width as f32) / ppu,
+            (origin_px.y + height as f32) / ppu,
+        ),
+    );
+    let mut path: Vec<Pos2> = Vec::with_capacity(128);
+    for block in blocks {
+        let rel = block.at - anchor;
+        let local_bounds = block
+            .measure
+            .outline
+            .bounds()
+            .translate(rel)
+            .expand(PATH_STROKE);
+        if !local_bounds.intersects(region) {
+            continue;
+        }
+        block.measure.outline.write_points(&mut path);
+        for point in &mut path {
+            point.x = (point.x + rel.x) * ppu - origin_px.x;
+            point.y = (point.y + rel.y) * ppu - origin_px.y;
+        }
+        fill_polygon(mask, width, height, &path);
+    }
+}
+
+fn fill_polygon(mask: &mut [f32], width: usize, height: usize, path: &[Pos2]) {
+    if path.len() < 3 {
+        return;
+    }
+    let pixel = |pos: f32| (pos - 0.5).ceil().max(0.0) as usize;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for point in path {
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    if !min_y.is_finite() || !max_y.is_finite() {
+        return;
+    }
+    let first_y = pixel(min_y).min(height);
+    let end_y = pixel(max_y).min(height);
+    let mut crossings: Vec<f32> = Vec::with_capacity(16);
+    for y in first_y..end_y {
+        let sample_y = y as f32 + 0.5;
+        crossings.clear();
+        let mut previous = path[path.len() - 1];
+        for &point in path {
+            let crosses = (previous.y <= sample_y && point.y > sample_y)
+                || (point.y <= sample_y && previous.y > sample_y);
+            if crosses {
+                let t = (sample_y - previous.y) / (point.y - previous.y);
+                crossings.push(previous.x + (point.x - previous.x) * t);
+            }
+            previous = point;
+        }
+        if crossings.len() < 2 {
+            continue;
+        }
+        crossings.sort_unstable_by(|a, b| a.total_cmp(b));
+        for pair in crossings.chunks_exact(2) {
+            let x0 = pixel(pair[0]).min(width);
+            let x1 = pixel(pair[1]).min(width).max(x0);
+            if x1 > x0 {
+                mask[y * width + x0..y * width + x1].fill(1.0);
+            }
         }
     }
 }
@@ -1064,11 +1160,7 @@ mod tests {
             }
             // Zooming scales the same local texture instead of re-rasterizing it.
             let zoomed = cached
-                .translated_drag_shape(
-                    &painter,
-                    View { zoom: 2.0, ..view },
-                    color,
-                )
+                .translated_drag_shape(&painter, View { zoom: 2.0, ..view }, color)
                 .unwrap();
             assert!(zoomed.visual_bounding_rect().width() > rect.width());
             assert_eq!(texture, cached.tiles.values().next().unwrap().texture.id());
@@ -1180,7 +1272,10 @@ mod tests {
             assert!(zoomed.visual_bounding_rect().is_positive());
             let cached = cache.as_mut().unwrap();
             assert_eq!(cached.tiles.len(), tiles_before);
-            assert_eq!(crate::GLOW_RASTERS.with(|count| count.get()), rasters_before);
+            assert_eq!(
+                crate::GLOW_RASTERS.with(|count| count.get()),
+                rasters_before
+            );
 
             // Panning far enough exposes a new tile row; only the newly exposed tiles are built.
             let panned = View {
@@ -1232,7 +1327,10 @@ mod tests {
         // The occluder overlaps the halo above the active block, where the glow is brightest.
         let filter_rect = Rect::from_min_max(pos2(-40.0, -20.0), pos2(120.0, 60.0));
         let ppu = StackFilter::PathGlow.pixels_per_unit(filter_rect);
-        assert_eq!(ppu, PIXELS_PER_UNIT_PATH, "a normal block keeps the sharp local grid");
+        assert_eq!(
+            ppu, PIXELS_PER_UNIT_PATH,
+            "a normal block keeps the sharp local grid"
+        );
         let (_, uv, image) = rasterize_tile(
             StackFilter::PathGlow,
             color,
@@ -1253,7 +1351,11 @@ mod tests {
         // Just outside the occluder's 1wu stroke (which starts at x = 59.5) the halo is still
         // bright; one texel inside the stroke the cutout is already fully transparent.
         assert!(sample(pos2(59.0, -5.0)) > 200);
-        assert_eq!(sample(pos2(60.0, -5.0)), 0, "the later block cuts the halo out");
+        assert_eq!(
+            sample(pos2(60.0, -5.0)),
+            0,
+            "the later block cuts the halo out"
+        );
         // Inside the active block itself the halo is cut out as well (SourceGraphic over glow).
         assert_eq!(sample(pos2(40.0, 20.0)), 0);
 
@@ -1282,7 +1384,9 @@ mod tests {
             let raster_before = crate::GLOW_RASTERS.with(|count| count.get());
             let tiles_before = cached.tiles.len();
             let now = painter.ctx().cumulative_frame_nr();
-            cached.shape_for_view(view, painter.clip_rect(), now).unwrap();
+            cached
+                .shape_for_view(view, painter.clip_rect(), now)
+                .unwrap();
             let zoomed = View { zoom: 2.0, ..view };
             cached
                 .shape_for_view(zoomed, painter.clip_rect(), now)

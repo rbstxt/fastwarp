@@ -337,6 +337,11 @@ impl PlayerApp {
             return;
         }
 
+        if self.ui.rate_field.is_some() {
+            self.handle_rate_key(&event);
+            return;
+        }
+
         // Route typing to the "ask and wait" text field whenever a question is active.
         if self.ui.ask.is_some() {
             self.handle_ask_key(&event);
@@ -366,6 +371,11 @@ impl PlayerApp {
         match &event.logical_key {
             Key::Named(NamedKey::F11) => {
                 self.toggle_fullscreen();
+                true
+            }
+            Key::Named(NamedKey::Escape) if self.ui.rate_field.is_some() => {
+                self.ui.take_rate();
+                self.sync_overlay_and_redraw();
                 true
             }
             Key::Named(NamedKey::Escape) if self.ui.options_open => {
@@ -399,6 +409,43 @@ impl PlayerApp {
             }
             _ => false,
         }
+    }
+
+    /// Takes over the frame rate typed, if there is one.
+    fn finish_rate(&mut self) {
+        if self.ui.rate_field.is_some() {
+            match self.ui.take_rate() {
+                Some(rate) => self.change_prefs(|prefs| prefs.fps = Some(rate)),
+                None => self.sync_overlay_and_redraw(),
+            }
+        }
+    }
+
+    fn handle_rate_key(&mut self, event: &KeyEvent) {
+        if event.logical_key == Key::Named(NamedKey::Enter) {
+            self.finish_rate();
+            return;
+        }
+        let Some(field) = &mut self.ui.rate_field else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Backspace) => _ = field.backspace(),
+            Key::Named(NamedKey::Delete) => _ = field.delete(),
+            Key::Named(NamedKey::ArrowLeft) => _ = field.move_left(),
+            Key::Named(NamedKey::ArrowRight) => _ = field.move_right(),
+            Key::Named(NamedKey::Home) => _ = field.move_home(),
+            Key::Named(NamedKey::End) => _ = field.move_end(),
+            _ => {
+                let text = event.text.as_deref().unwrap_or("");
+                let number = |c: char| c.is_ascii_digit() || c == '.';
+                if field.text.len() + text.len() <= 6 && text.chars().all(number) {
+                    field.insert(text);
+                }
+            }
+        }
+        self.ui.mark_dirty();
+        self.sync_overlay_and_redraw();
     }
 
     fn handle_ask_key(&mut self, event: &KeyEvent) {
@@ -496,6 +543,9 @@ impl PlayerApp {
         }
 
         let hit = self.ui.hit_test(lx, ly);
+        if !matches!(hit, Hit::RateField | Hit::PickRate(_)) {
+            self.finish_rate();
+        }
         if self.ui.options_open && matches!(hit, Hit::Stage | Hit::Background) {
             // This click only closes the options.
             self.show_options(false);
@@ -503,7 +553,14 @@ impl PlayerApp {
         }
         match hit {
             Hit::Options => self.show_options(!self.ui.options_open),
-            Hit::PickRate(rate) => self.change_prefs(|prefs| prefs.fps = rate),
+            Hit::PickRate(rate) => {
+                self.ui.take_rate();
+                self.change_prefs(|prefs| prefs.fps = rate);
+            }
+            Hit::RateField => {
+                self.ui.edit_rate();
+                self.sync_overlay_and_redraw();
+            }
             Hit::PickVolume(volume) => self.change_prefs(|prefs| prefs.volume = volume),
             Hit::Flip(switch) => self.flip(switch),
             Hit::Flag if self.modifiers.shift_key() => {

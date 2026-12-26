@@ -1,4 +1,5 @@
-# FastWarp Native Player (docs/native-player.md): checks it on three systems and keeps the apps as artifacts.
+# FastWarp Native Player (docs/native-player.md): checks it on three systems and keeps the apps as artifacts. Started by
+# hand on main, it publishes them as the latest release, under the version in player/Cargo.toml.
 name: Native Player
 on:
   push:
@@ -62,10 +63,17 @@ jobs:
       - name: Pack
         run: |
           mkdir out; built=crates/rw-native-engine/target/release/fastwarp-native-player
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rw-native-engine/player/Cargo.toml)
+          name="FastWarp Native Player" licenses="$PWD/pack/$name/Licenses"
+          mkdir -p "$licenses" && cp LICENSE engine/LICENSES/* "$licenses/"
           case "$RUNNER_OS" in
-            macOS) sh crates/rw-native-engine/player/macos/bundle.sh "$built" "out/FastWarp Native Player.app"; (cd out && ditto -c -k --keepParent "FastWarp Native Player.app" app.zip && rm -r "FastWarp Native Player.app") ;;
-            Windows) cp "$built.exe" "out/FastWarp Native Player.exe" ;;
-            Linux) strip "$built" && cp "$built" out/ ;;
+            macOS)
+              sh crates/rw-native-engine/player/macos/bundle.sh "$built" "app/$name.app" "$version" "$licenses"
+              ditto -c -k --keepParent "app/$name.app" out/FastWarp-Native-Player-macOS-arm64.zip ;;
+            Windows)
+              cp "$built.exe" "pack/$name/$name.exe" && (cd pack && 7z a -tzip ../out/FastWarp-Native-Player-Windows-x64.zip "$name" > /dev/null) ;;
+            Linux)
+              strip "$built" && cp "$built" "pack/$name/" && tar -C pack -czf out/FastWarp-Native-Player-Linux-x64.tar.gz "$name" ;;
           esac
           ls -l out
       # Starts the real window, without and with a project, and looks whether it stays up.
@@ -87,3 +95,20 @@ jobs:
         with: { name: "screens-${{ runner.os }}", path: screens, if-no-files-found: ignore, retention-days: 7 }
       - uses: actions/upload-artifact@v4
         with: { name: "FastWarp-Native-Player-${{ runner.os }}-${{ runner.arch }}", path: out/*, if-no-files-found: error, retention-days: 14 }
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [check, app]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: FastWarp-Native-Player-*, path: out, merge-multiple: true }
+      # `engine-*` releases are never the latest (engine-release.yml), so /releases/latest stays the player.
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/rw-native-engine/player/Cargo.toml)
+          (cd out && sha256sum FastWarp-* | tee SHA256SUMS.txt)
+          gh release create "native-player-v$version" out/* --target "$GITHUB_SHA" --latest --title "FastWarp Native Player $version" --notes-file crates/rw-native-engine/player/RELEASE.md
