@@ -5,6 +5,7 @@ const DECLARATION = 'const loadCostume = function (md5ext, costume, runtime, opt
 const EXPORTS = 'module.exports = {\n    loadCostume,\n    loadCostumeFromAsset\n};';
 
 module.exports = function deferredCostumeLoader(source) {
+    source = String(source);
     if (!source.includes(DECLARATION) || !source.includes(EXPORTS)) {
         throw new Error('scratch-vm load-costume.js changed: cannot install the deferred costume loader');
     }
@@ -18,4 +19,3 @@ module.exports = function deferredCostumeLoader(source) {
 
 ${EXPORTS}`);
 };
-module.exports.raw = true;
