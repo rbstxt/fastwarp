@@ -10,9 +10,10 @@ const rss = () => {
     return Math.round(sum / 1024);
 };
 const online = async port => { try { return (await fetch(`http://localhost:${port}/`)).ok; } catch { return false; } };
+const TRACE = process.env.TRACE === '1';
 const builds = [];
 for (const b of ['base', 'new']) if (await online(PORT[b])) builds.push(b);
-for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; round++) for (const name of builds.flatMap(b => [b, b + 'split'])) {
+for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 : ROUNDS); round++) for (const name of TRACE ? ['base'] : builds.flatMap(b => [b, b + 'split'])) {
     const browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
     try {
         const page = await browser.newPage({viewport: {width: 1280, height: 800}});
@@ -80,6 +81,7 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; rou
         const loadSpans = await page.evaluate(() => { const s = window.spans.slice(); window.spans.length = 0; return s; });
         const loadUp = await page.evaluate(() => [acc.upN, Math.round(acc.upMB), acc.big.slice()]);
         const marks = await page.evaluate(() => performance.getEntriesByType('measure').filter(m => m.duration > 20).map(m => [m.name, Math.round(m.startTime), +m.duration.toFixed(1)]));
+        if (TRACE) await browser.startTracing(page, {categories: ['toplevel', 'gpu', 'viz', 'cc', 'blink', 'blink.user_timing', 'disabled-by-default-gpu.service', 'v8', 'ui', 'media']});
         const r = await page.evaluate(async SPLIT => {
             acc.phase = 'flag';
             const px = new Uint8Array(4), frames = []; let t0 = 0;
@@ -93,12 +95,24 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= ROUNDS; rou
                 return r;
             };
             t0 = performance.now();
+            performance.mark('FLAG');
             vm.greenFlag();
             await new Promise(r => setTimeout(r, 10000));
             const mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : -1;
             return {frames, mem, spans: window.spans, ops: acc.opsDone, backlog: acc.backlog, up: [acc.upN, Math.round(acc.upMB)], big: acc.big};
         }, name.endsWith('split'));
         const mb = rss();
+        if (TRACE) {
+            const events = JSON.parse((await browser.stopTracing()).toString()).traceEvents ?? JSON.parse((await browser.stopTracing()).toString());
+            const pname = new Map(), tname = new Map();
+            for (const e of events) if (e.ph === 'M') { if (e.name === 'process_name') pname.set(e.pid, e.args.name); if (e.name === 'thread_name') tname.set(e.pid + ':' + e.tid, e.args.name); }
+            const flag = events.find(e => e.name === 'FLAG')?.ts ?? 0;
+            const win = events.filter(e => e.ph === 'X' && e.ts >= flag && e.ts < flag + 3e6 && e.dur > 5000);
+            const group = new Map();
+            for (const e of win) { const k = `${pname.get(e.pid)}/${tname.get(e.pid + ':' + e.tid)}`; const g = group.get(k) ?? {n: 0, sum: 0}; g.n++; g.sum += e.dur; group.set(k, g); }
+            for (const [k, g] of [...group].sort((a, b) => b[1].sum - a[1].sum).slice(0, 12)) console.log('ROW', id, 'TRACETHREAD', k, 'n', g.n, 'ms', (g.sum / 1000).toFixed(0));
+            for (const e of win.sort((a, b) => b.dur - a.dur).slice(0, 40)) console.log('ROW', id, 'TRACE', `+${((e.ts - flag) / 1000).toFixed(0)}ms`, (e.dur / 1000).toFixed(0) + 'ms', pname.get(e.pid), '/', tname.get(e.pid + ':' + e.tid), '|', e.cat, '|', e.name, JSON.stringify(e.args ?? {}).slice(0, 120));
+        }
         let gap = r.frames.length ? r.frames[0] : null, worst = 0, after = 0;
         for (let i = 1; i < r.frames.length; i++) { const d = r.frames[i] - r.frames[i - 1]; worst = Math.max(worst, d); if (i > 1 || true) after = Math.max(after, d); }
         console.log('ROW', id, name, 'round', round, 'load', load, 'first', r.frames.length ? r.frames[0].toFixed(0) : 'NONE', 'frames', r.frames.length,
