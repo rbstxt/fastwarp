@@ -4,6 +4,8 @@ FastWarp の速度計測の方法、結果、再現手順をまとめていま�
 
 ## 1. 実作品 128 本の再生（対 TurboWarp）
 
+![実作品 128 本のスクリプト処理速度の分布](replay.svg)
+
 - 計測: [GitHub Actions の実行記録](https://github.com/rbstxt/fastwarp/actions/runs/51597698877)（2026 年 12 月 24 日、コミット `9c863dc3`、PR [#124](https://github.com/rbstxt/fastwarp/pull/124) 入り Web 版）
 - 作品: TurboWarp 公式のベンチマーク `pianola`（人が実際に操作した入力録画付き）の 145 本
 - 相手: TurboWarp の公式コード（コンパイラ有効、固定コミットは [setup.sh](../../engine/tools/ref/setup.sh) に記載）
@@ -323,6 +325,8 @@ FastWarp の速度計測の方法、結果、再現手順をまとめていま�
 </details>
 
 ## 3. ほかの Scratch ランタイムとの比較（ScratchBench）
+
+![Applications 5 種目の処理速度の比較](compare.svg)
 
 - 計測: [GitHub Actions の実行記録](https://github.com/rbstxt/fastwarp/actions/runs/51602203656)（2026 年 12 月 24 日、`bench/launch` コミット `465ef753`）
 - 機械: GitHub Actions `ubuntu-24.04` 3 台（AMD EPYC 9V74 80-Core Processor / AMD EPYC 7763 64-Core Processor / AMD EPYC 9V45 96-Core Processor）
