@@ -2008,6 +2008,34 @@ class Renderer {
         return same;
     }
 
+    /**
+     * The pictures the first frame will show, as [costume, scaleX, scaleY]: what is visible now, at the size
+     * it would be drawn in a canvas of `width` by `height`. Nothing is opened or drawn.
+     */
+    frameWants (memory, targetPtrs, width = this.canvas.width, height = this.canvas.height) {
+        const v = this._memoryViews(memory), {i32} = v, costumes = this.costumes.costumes, out = [];
+        const fbScaleX = width / this.stageWidth, fbScaleY = height / this.stageHeight;
+        const state = {rawEffects: new Float64Array(7)};
+        for (const ptr of targetPtrs) {
+            const ii = ptr >>> 2;
+            if (!i32[ii + 25] && !i32[ii + 31]) continue;
+            this._targetState(v, ptr, state);
+            const costume = costumes[state.globalCostume];
+            if (!costume) continue;
+            // As _prepareCostumeState chooses the size.
+            let sx = state.size, sy = state.size;
+            if (state.rotationStyle === 1) sx = (state.direction < 0 ? -1 : 1) * state.size;
+            out.push([costume, sx * fbScaleX, sy * fbScaleY]);
+        }
+        return out;
+    }
+
+    /** Makes the picture of one `frameWants` entry ready on the GPU ahead of the frame that needs it. */
+    warmPicture ([costume, scaleX, scaleY]) {
+        if (this._lost || !costume.imageLoaded) return;
+        this.costumes.variantFor(costume, scaleX, scaleY);
+    }
+
     /** Null if everything this frame shows can be drawn, else a promise for when it can. */
     missingImages (memory, cmdPtr, targetPtrs) {
         const {costumes, unready} = this.costumes;

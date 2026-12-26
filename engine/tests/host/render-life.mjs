@@ -331,6 +331,39 @@ function loadingCostume (width = 100, height = 100) {
     console.log('stamp: held until its picture is open, then drawn');
 }
 
+// 5b. The pictures the first frame shows are known before it is drawn, and can be made ready ahead.
+{
+    const {renderer, fake} = rendererWithGL();
+    const {rt, e} = openRuntime();
+    renderer.bindRuntime(rt);
+    const shown = loadingCostume(), hiddenOne = loadingCostume();
+    renderer.costumes.costumes[0] = shown.costume;
+    renderer.costumes.costumes[1] = hiddenOne.costume;
+    renderer.costumes.unready.add(shown.costume);
+    renderer.costumes.unready.add(hiddenOne.costume);
+    const target = sprite(e), hidden = sprite(e);
+    const n = new Int32Array(e.memory.buffer);
+    n[(hidden >>> 2) + 25] = 0;
+    n[(hidden >>> 2) + 24] = 1;
+    const wants = renderer.frameWants(e.memory, [target, hidden], 960, 720);
+    assert.equal(wants.length, 1, 'a hidden sprite is not wanted');
+    assert.equal(wants[0][0], shown.costume);
+    assert.equal(wants[0][1], 200, 'wanted at the size of the canvas it is drawn in: 100 % of a 480 wide stage in 960 pixels');
+    renderer.warmPicture(wants[0]);
+    assert.equal(shown.costume.bitmapVariant, undefined, 'nothing is made while the picture is not open');
+    await renderer.costumes.open(shown.costume);
+    renderer.warmPicture(wants[0]);
+    const variant = shown.costume.bitmapVariant;
+    assert.ok(variant, 'the picture is on the GPU before the frame');
+    assert.equal(hiddenOne.costume.bitmapVariant, undefined, 'a hidden picture is left alone');
+    // The frame then uses it: no second one is made.
+    assert.equal(renderer.drawFrame(e.memory, e.rt_cmd(), [target]), true);
+    assert.equal(shown.costume.bitmapVariant, variant);
+    renderer.dispose();
+    assert.deepEqual(fake.alive(), []);
+    console.log('warm: visible pictures known and made ahead, hidden ones left');
+}
+
 // 6. The host keeps the pen commands when the renderer held them for a readback or a frame.
 {
     const {runtime, rt} = makeRuntime({scriptSpecs: [], behaviors: {}, targetCount: 1});

@@ -278,6 +278,27 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 perfSpan('blood-open-needed', start);
             }
         }
+        // The first frame draws what is visible now. Opening, drawing and handing over those pictures is
+        // most of what it costs, so it is done here, a little at a time, where nobody waits for it.
+        const warm = async () => {
+            if (next.disposed || session === next) return;
+            const {twin} = next, ratio = window.devicePixelRatio || 1;
+            // The page has told scratch-render how large the stage is shown; the canvas of ours is sized by it at the flag.
+            const [width, height] = size ?? [renderer.canvas.width / ratio, renderer.canvas.height / ratio];
+            const wants = renderer.frameWants(twin.memory, twin.targetPointersBackToFront(),
+                Math.round(width * ratio), Math.round(height * ratio));
+            await Promise.all(wants.map(([costume]) => costumes.open(costume)));
+            const step = deadline => {
+                if (next.disposed || session === next) return;
+                do {
+                    const job = wants.shift();
+                    if (!job) return void renderer.gl.flush();
+                    renderer.warmPicture(job);
+                } while (deadline?.timeRemaining?.() > 5);
+                idle(step);
+            };
+            idle(step);
+        };
         const more = async () => {
             if (next.disposed) return;
             if (!costumes.closed.size) return void idle(examine);
@@ -291,6 +312,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             do left = costumes.prepareNext(false); while (left && deadline?.timeRemaining?.() > 5);
             if (left) idle(examine);
         };
+        warm().catch(() => {});
         idle(more);
     }
 
