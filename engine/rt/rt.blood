@@ -7682,7 +7682,7 @@ priv fn record_equal(a: u64, b: u64, n: u64) -> bool needs { std.Unsafe, Heap } 
             if !is_str(x) || !is_str(y) { return false }
             let p = str_ptr(x)
             let q = str_ptr(y)
-            if !utf16_equal_exact(p + 16, str_len(p).to_u64(), q + 16, str_len(q).to_u64()) { return false }
+            if !utf16_equal_exact(str_data(p), str_len(p).to_u64(), str_data(q), str_len(q).to_u64()) { return false }
         }
     }
     true
@@ -7871,7 +7871,14 @@ pub fn rt_record_leave(table: u32, target: u32) -> u32 {
 priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u32) -> bool needs { std.Unsafe, Heap } {
     let value = rd64(rd32(row + 56).to_u64())
     let x = std.f64.from_bits(value)
-    if !is_num(value) || x != x {
+    let text = is_str(value)
+    if text {
+        let p = str_ptr(value)
+        if !string_cmp_nan(p) || is_whitespace_string_value(value) || eq_inner(value, 0x7ff8000000000000u64) != 0 || eq_inner(value, 0x7ff0000000000000u64) != 0 || eq_inner(value, 0xfff0000000000000u64) != 0 {
+            wr32(row + 60, 1)
+            return false
+        }
+    } else if !is_num(value) || x != x {
         wr32(row + 60, 1)
         return false
     }
@@ -7885,6 +7892,7 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
             wr64(src + rd32(indexes + j * 4).to_u64() * 8, value)
         }
         list_stir(l)
+        if text { wr32(l + 12, list_flags(l) & 0xffff_fffeu32) }
         wr32(rd32(row + 28).to_u64(), 0)
         return true
     }
@@ -7893,7 +7901,7 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
     let offset = (n * 4 + 7) & 0xffff_ffff_ffff_fff8u64
     if !output && action == 0 && rd32(h + 12) == 0 && rd32(row + 40).to_u64() == n && rd32(row + 36).to_u64() >= offset + 8 + n * 8 {
         let copy = rd32(row + 32).to_u64() + offset
-        if x > rdf64(copy) && same_bytes(src, copy + 8, n * 8) { return true }
+        if !text && x > rdf64(copy) && same_bytes(src, copy + 8, n * 8) { return true }
     }
     let bytes = if output { offset + 8 + n * 8 } else { n * 4 }
     if action == 1 && !record_space(d, h, bytes, false) { return false }
@@ -7901,6 +7909,9 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
     let count: u64 = 0
     let i: u64 = 0
     let needle = std.simd.f64x2.splat(x)
+    // 不一致の語だけをこの走査中に覚える。GCをまたがない。
+    let last = value
+    let prev = value
     while i < n {
         if i + 2 <= n {
             let z = std.ffi.Ptr.from_raw<simd<f64, 2>>(src + i * 8).read()
@@ -7910,13 +7921,21 @@ priv fn record_stamps(d: u64, row: u64, h: u64, l: u64, output: bool, action: u3
             }
         }
         let bits = rd64(src + i * 8)
-        if !is_num(bits) && !empty_text(bits) {
-            wr32(row + 60, 2)
-            return false
+        let equal = bits == value
+        if !equal && bits != last && bits != prev {
+            if eq_inner(bits, value) != 0 {
+                // 大文字小文字の違いや符号の違うゼロは、書き戻しが一意でない
+                if !text || !is_str(bits) { return false }
+                let a = str_ptr(bits)
+                let b = str_ptr(value)
+                if !utf16_equal_exact(str_data(a), str_len(a).to_u64(), str_data(b), str_len(b).to_u64()) { return false }
+                equal = true
+            } else {
+                prev = last
+                last = bits
+            }
         }
-        if std.f64.from_bits(bits) == x {
-            // 等しいがビットの違うゼロを上書きしたかは、比較だけでは分からない
-            if bits != value { return false }
+        if equal {
             if action == 1 { wr32(indexes + count * 4, i.to_u32()) }
             else if count >= rd32(h + 12).to_u64() || rd32(indexes + count * 4).to_u64() != i { return false }
             count += 1
