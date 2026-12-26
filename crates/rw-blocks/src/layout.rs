@@ -964,6 +964,8 @@ impl Layout {
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
         let mut row_cache = RowCache::default();
         let mut block_color_cache: FxHashMap<usize, [Color32; 3]> = FxHashMap::default();
+        let mut static_measure_cache: FxHashMap<String, Arc<Measure>> = FxHashMap::default();
+        let mut stroke_cache: FxHashMap<(usize, [u8; 4]), Arc<Measure>> = FxHashMap::default();
         let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
 
@@ -981,34 +983,48 @@ impl Layout {
                 if ready {
                     visiting.remove(id);
                     let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
-                    let mut measure = Measure::new(
-                        ctx,
-                        id,
-                        block,
-                        home,
-                        workspace,
-                        definitions,
-                        palette,
-                        settings.as_deref(),
-                        text_style,
-                        &measures,
-                        &mut width_cache,
-                        &mut row_cache,
-                        &mut block_color_cache,
-                        &choices,
-                        rtl,
-                        debugger_blocks,
-                        flatten,
-                    );
+                    let static_key = static_reporter_key(block, home, definitions);
+                    let cached = static_key
+                        .as_ref()
+                        .and_then(|key| static_measure_cache.get(key).cloned());
+                    let mut measure = match cached {
+                        Some(measure) => measure,
+                        None => {
+                            let measure = Arc::new(Measure::new(
+                                ctx,
+                                id,
+                                block,
+                                home,
+                                workspace,
+                                definitions,
+                                palette,
+                                settings.as_deref(),
+                                text_style,
+                                &measures,
+                                &mut width_cache,
+                                &mut row_cache,
+                                &mut block_color_cache,
+                                &choices,
+                                rtl,
+                                debugger_blocks,
+                                flatten,
+                            ));
+                            if let Some(key) = static_key {
+                                static_measure_cache.insert(key, measure.clone());
+                            }
+                            measure
+                        }
+                    };
                     if let Some((marker_id, width)) = marker
                         && id == marker_id
                     {
+                        let measure = Arc::make_mut(&mut measure);
                         measure.outline.size.x = measure.outline.size.x.max(width);
                         measure.stack_width = measure.stack_width.max(width);
                         measure.decorations.clear();
                         measure.empty.clear();
                     }
-                    measures.insert(id, Arc::new(measure));
+                    measures.insert(id, measure);
                     continue;
                 }
                 if !visiting.insert(id) {
@@ -1085,7 +1101,9 @@ impl Layout {
                     }
                 });
                 let mut visual = Arc::clone(measure);
+                let mut zebra_shaded = false;
                 if let Some(settings) = zebra.filter(|_| depth % 2 != 0) {
+                    zebra_shaded = true;
                     let visual = Arc::make_mut(&mut visual);
                     let shade = |color| settings.zebra_color(color, depth);
                     visual.colors = visual.colors.map(shade);
@@ -1126,7 +1144,17 @@ impl Layout {
                     visual.colors[2]
                 };
                 if visual.colors[2] != stroke {
-                    Arc::make_mut(&mut visual).colors[2] = stroke;
+                    if zebra_shaded {
+                        Arc::make_mut(&mut visual).colors[2] = stroke;
+                    } else {
+                        let key = (Arc::as_ptr(measure) as usize, stroke.to_array());
+                        if let Some(cached) = stroke_cache.get(&key) {
+                            visual = Arc::clone(cached);
+                        } else {
+                            Arc::make_mut(&mut visual).colors[2] = stroke;
+                            stroke_cache.insert(key, Arc::clone(&visual));
+                        }
+                    }
                 }
                 // `Block.getColourTertiary()` (scratch-blocks core/block.js:799-806). A shadow block's
                 // tertiary is overwritten with its parent's when it connects
@@ -2099,6 +2127,62 @@ fn resolved_message(raw: &str) -> Rc<str> {
         cache.2.insert(raw.to_owned(), resolved.clone());
         resolved
     })
+}
+
+/// Field kinds whose rendered text comes only from the block itself, never from the project
+/// (no variable, costume, sound or target lookups).
+fn static_field_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "field_input"
+            | "field_number"
+            | "field_angle"
+            | "field_note"
+            | "field_colour"
+            | "field_matrix"
+            | "field_label"
+            | "field_image"
+            | "field_vertical_separator"
+    )
+}
+
+/// Key under which an input-less, next-less reporter's [`Measure`] can be shared by every block
+/// with the same visible content. Such a block has no ports or children, so nothing in its
+/// `Measure` refers to its own id, and its fields are all static kinds.
+fn static_reporter_key(
+    block: &Block,
+    def: &Definition,
+    definitions: &Definitions,
+) -> Option<String> {
+    if !block.inputs.is_empty()
+        || block.next.is_some()
+        || !block.shape(definitions).reporter()
+        || !def
+            .rows
+            .iter()
+            .all(|(_, args, _)| args.iter().all(|arg| static_field_kind(&arg.kind)))
+    {
+        return None;
+    }
+    fn push_part(key: &mut String, part: &str) {
+        key.push_str(&part.len().to_string());
+        key.push(':');
+        key.push_str(part);
+    }
+    let mut key = String::with_capacity(32);
+    push_part(&mut key, &block.opcode);
+    key.push(if block.shadow { '1' } else { '0' });
+    for (name, field) in &block.fields {
+        push_part(&mut key, name);
+        push_part(&mut key, &field.text);
+        if let Some(id) = &field.id {
+            push_part(&mut key, id);
+        }
+        if let Some(kind) = &field.variable_type {
+            push_part(&mut key, kind);
+        }
+    }
+    Some(key)
 }
 
 fn rows(
@@ -4105,6 +4189,44 @@ mod tests {
             decoration,
             Visual::Text { text, .. } if text == "5"
         )));
+    }
+
+    #[test]
+    fn identical_reporters_share_measures_and_stroked_shadows() {
+        let xml = r#"<xml>
+            <variables><variable id="v">Global 0</variable></variables>
+            <block id="a" type="data_setvariableto" x="40" y="40">
+                <field name="VARIABLE" id="v">Global 0</field>
+                <value name="VALUE"><shadow id="s1" type="text"><field name="TEXT">5</field></shadow></value>
+            </block>
+            <block id="b" type="data_setvariableto" x="40" y="120">
+                <field name="VARIABLE" id="v">Global 0</field>
+                <value name="VALUE"><shadow id="s2" type="text"><field name="TEXT">5</field></shadow></value>
+            </block>
+            <block id="c" type="data_setvariableto" x="40" y="200">
+                <field name="VARIABLE" id="v">Global 0</field>
+                <value name="VALUE"><shadow id="s3" type="text"><field name="TEXT">6</field></shadow></value>
+            </block>
+        </xml>"#;
+        let layout = build_layout(xml, Mode::Light, BlockTheme::Three);
+        let placed = |id: &str| layout.block(id).expect("block laid out");
+        assert!(
+            Arc::ptr_eq(&placed("s1").measure, &placed("s2").measure),
+            "identical shadow reporters share their stroked measure"
+        );
+        assert!(
+            !Arc::ptr_eq(&placed("s1").measure, &placed("s3").measure),
+            "different text keeps a different measure"
+        );
+        assert!(
+            !Arc::ptr_eq(&placed("a").measure, &placed("b").measure),
+            "blocks with ports (their own ids) must not share a measure"
+        );
+        assert_eq!(
+            placed("s1").measure.colors[2],
+            placed("a").measure.colors[2],
+            "a shadow reporter is stroked with its parent's tertiary colour"
+        );
     }
 
     #[test]
