@@ -13,7 +13,8 @@
 use crate::order::Order;
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
-use wasmtime::{Config, Engine, Module, OptLevel};
+pub use wasmtime::Engine;
+use wasmtime::{Config, Module, OptLevel};
 
 /// The triple this binary was built for, as build.rs names the directory of the precompiled modules.
 pub const TARGET: &str = env!("FASTWARP_TARGET");
