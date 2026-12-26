@@ -4,7 +4,10 @@ permissions: { contents: read, actions: read }
 jobs:
   pen:
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { name: [turbowarp, ours vm, ours, old] }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -15,4 +18,4 @@ jobs:
           gh run download 51913361738 -R ${{ github.repository }} -n web-dist -D old
           until gh run download 51916154238 -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done
           PORT=8123 node serve.mjs old & PORT=8124 node serve.mjs new & sleep 3
-          perl -pi -e "s/, '--use-angle=metal'//" pen.mjs; node pen.mjs
+          node pen.mjs "${{ matrix.name }}"
