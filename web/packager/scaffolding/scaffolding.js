@@ -491,27 +491,31 @@ class Scaffolding extends EventTarget {
     const precompiled = globalThis.FASTWARP_PRECOMPILED_PROJECT;
     if (!precompiled || this._precompiledValuesRestored) return;
     this._precompiledValuesRestored = true;
+    let restored;
     try {
-      const restored = readPrecompiledValues(precompiled);
-      const targets = this.vm.runtime.targets.filter(target => target.isOriginal);
-      // scratch-vm replaces XML-unsafe characters in variable ids while loading.
-      const safeId = id => id.replace(/[<>&'"]/g, c => ({'<': 'lt', '>': 'gt', '&': 'amp', "'": 'apos', '"': 'quot'}[c]));
-      for (let i = 0; i < restored.length && i < targets.length; i++) {
-        const target = targets[i], values = restored[i];
-        for (const [id, value] of Object.entries(values.variables)) {
-          const variable = target.variables[id] || target.variables[safeId(id)];
-          if (variable) variable.value = value;
-        }
-        for (const [id, items] of Object.entries(values.lists)) {
-          const list = target.variables[id] || target.variables[safeId(id)];
-          if (list) {
-            list.value = items;
-            list._monitorUpToDate = false;
-          }
-        }
-      }
+      restored = readPrecompiledValues(precompiled);
     } catch (error) {
-      console.warn('[FastWarp] could not restore initial values from the compiled artifact', error);
+      throw new Error(`could not restore initial values from the compiled project: ${error?.message ?? error}`, {cause: error});
+    }
+    const targets = this.vm.runtime.targets.filter(target => target.isOriginal);
+    if (restored.length !== targets.length) {
+      throw new Error(`compiled project has ${restored.length} targets but the loaded project has ${targets.length}`);
+    }
+    // scratch-vm replaces XML-unsafe characters in variable ids while loading.
+    const safeId = id => id.replace(/[<>&'"]/g, c => ({'<': 'lt', '>': 'gt', '&': 'amp', "'": 'apos', '"': 'quot'}[c]));
+    for (let i = 0; i < restored.length; i++) {
+      const target = targets[i], values = restored[i];
+      for (const [id, value] of Object.entries(values.variables)) {
+        const variable = target.variables[id] || target.variables[safeId(id)];
+        if (!variable) throw new Error(`compiled project variable "${id}" is missing from the loaded project`);
+        variable.value = value;
+      }
+      for (const [id, items] of Object.entries(values.lists)) {
+        const list = target.variables[id] || target.variables[safeId(id)];
+        if (!list) throw new Error(`compiled project list "${id}" is missing from the loaded project`);
+        list.value = items;
+        list._monitorUpToDate = false;
+      }
     }
   }
 

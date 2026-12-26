@@ -110,12 +110,11 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
     const timing = {fetch: 0, compile: 0, instantiate: 0, assets: 0};
     const now = env && env.perfNow ? env.perfNow : () => performance.now();
     let t0 = now();
-    const rt = await instantiateWasm(rtBytes);
-    timing.instantiate += now() - t0;
-    initializeRt(rt, env);
-
-    let output, base;
+    let rt, output, base;
     if (precompiled) {
+        rt = await instantiateWasm(rtBytes);
+        timing.instantiate += now() - t0;
+        initializeRt(rt, env);
         t0 = now();
         const staticSize = precompiled.staticSize >>> 0;
         base = rt.rt_alloc(staticSize) >>> 0;
@@ -128,11 +127,12 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         };
         timing.compile = now() - t0;
     } else {
-        t0 = now();
-        const bwc = await instantiateWasm(bwcBytes);
+        const [runtimeModule, compilerModule] = await Promise.all([instantiateWasm(rtBytes), instantiateWasm(bwcBytes)]);
         timing.instantiate += now() - t0;
+        rt = runtimeModule;
+        initializeRt(rt, env);
         t0 = now();
-        const compiled = compileArtifactsWith(rt, bwc, projectBytes);
+        const compiled = compileArtifactsWith(rt, compilerModule, projectBytes);
         output = compiled.output;
         base = compiled.base;
         timing.compile = now() - t0;

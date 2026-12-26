@@ -13,6 +13,9 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {
+    EFFECTS, ROTATION_STYLES, copyRuntimeState, copyTargetState, findScratchVariable, projectSignature,
+} from './target-state.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -24,8 +27,6 @@ const HAT_OPCODES = {
     event_whenbackdropswitchesto: 'backdrop',
     event_whengreaterthan: 'greater',
 };
-const EFFECTS = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
-const ROTATION_STYLES = ['all around', 'left-right', "don't rotate"];
 // How often the sprite pane is told where sprites are, in ms.
 const PANE_INTERVAL = 100;
 // A shown list longer than this is compared less often than every frame.
@@ -44,6 +45,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     let engine = null; // a promise of the modules in ./engine, once somebody needs them
     let tools = null; // the modules themselves
+    let precompiledSignature = null; // the project the packaged artifact was compiled from
     let renderer = null; // BloodWarp's
     let session = null; // the project now running, or null while scratch-vm is in charge
     let prepared = null; // {state, promise} for the next green flag
@@ -206,6 +208,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         // Scripts that read pictures need every costume open before the start, so their drawings
         // are parsed while they are added (openAll still opens the images right after the compile).
         const needsPictures = looksAtPictures(projectBytes);
+        let precompiled = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
+        if (precompiled) {
+            const signature = projectSignature(runtime);
+            if (!precompiledSignature) precompiledSignature = signature;
+            else if (signature !== precompiledSignature) precompiled = null;
+        }
+        // A packaged export without the compiler can only run the project it was compiled from.
+        if (!precompiled && !bwcBytes) return refuse('compiler not available');
         if (!renderer) {
             renderer = createRenderer(canvas, {width: runtime.stageWidth, height: runtime.stageHeight, hq: false});
             renderer.lazy = true;
@@ -215,7 +225,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const audio = new HostAudio({headless: !audioEngine, now, output: audioEngine?.inputNode ?? null});
         audio.getLoudness = () => audioEngine?.getLoudness() ?? -1;
         const loadStart = perfMark('blood-load-data-start');
-        const precompiled = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
         const result = await loadProjectData({
             projectBytes, rtBytes, bwcBytes, renderer, audio, config: settings(), precompiled,
             assetBytes: async name => {
@@ -252,7 +261,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         // The sounds are decoded once everything needed for the first picture is done.
         idle(() => audio.begin());
         const next = {
-            state: wanted, revision: from, twin, info, audio, pairs,
+            state: wanted, revision: from, twin, info, audio, pairs, precompiled: Boolean(precompiled),
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false,
         };
@@ -509,25 +518,28 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const pairOf = target => session?.pairs.find(pair => pair.target === target);
 
-    function pushVariable(target, id) {
-        const pair = pairOf(target);
-        const mine = target?.variables[id];
-        if (!pair || !mine) return;
-        const {twin} = pair;
+    function pushVariableTo(target, twin, id) {
+        const mine = findScratchVariable(target, id);
+        if (!mine) return;
         const variable = twin.variableById(id);
         if (variable) return twin.writeVariable(variable, mine.value);
         const list = twin.listById(id);
         if (!list) return;
-        const {rt, values} = session.twin;
+        const {rt, values} = twin;
         rt.rt_list_clear(list.addr >>> 0);
-        for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
+        if (Array.isArray(mine.value)) for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
         values.refresh();
+    }
+
+    function pushVariable(target, id) {
+        const pair = pairOf(target);
+        if (pair) pushVariableTo(target, pair.twin, id);
     }
 
     // `keys`: which of the sprite's numbers were changed from outside.
     function pushLook(target, keys, twin = pairOf(target)?.twin) {
         if (!twin) return;
-        const {rt} = session.twin;
+        const {rt} = twin;
         // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
         if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
@@ -537,7 +549,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (keys.has('draggable')) twin.setDraggable(target.draggable);
         if (keys.has('currentCostume')) rt.rt_costume_index(twin.ptr, target.currentCostume);
         if (keys.has('effects')) EFFECTS.forEach((name, index) => rt.rt_effect_set(twin.ptr, index, target.effects[name]));
-        session.twin.pictureChanged = true;
+        twin.pictureChanged = true;
+    }
+
+    // A precompiled artifact starts with the state frozen at packaging time. Replace it with
+    // the state scratch-vm has now, before the engine takes over.
+    function syncPrecompiledState(next) {
+        for (const {target, twin} of next.pairs) copyTargetState(target, twin);
+        copyRuntimeState(runtime, next.twin, next.pairs);
     }
 
     // Scripts clicked while the project runs belong to scratch-vm, but work on the same numbers.
@@ -867,6 +886,17 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
             if (contextLost) return original.greenFlag();
+            if (next.precompiled) {
+                try {
+                    syncPrecompiledState(next);
+                } catch (error) {
+                    next.disposed = true;
+                    next.twin.dispose?.();
+                    next.audio.dispose();
+                    refuse(String(error?.message ?? error));
+                    return original.greenFlag();
+                }
+            }
             next.audio.begin();
             perfMark('blood-flag-audio');
             attach(next);
@@ -1150,7 +1180,13 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     };
     wrapRenderer(vm.renderer);
     runtime.on('PROJECT_CHANGED', () => { if (!quiet) revision++; });
-    runtime.on('PROJECT_LOADED', () => { revision++; });
+    runtime.on('PROJECT_LOADED', () => {
+        revision++;
+        if (!precompiledSignature) {
+            const candidate = typeof packagedPrecompiled === 'function' ? packagedPrecompiled() : packagedPrecompiled;
+            if (candidate) precompiledSignature = projectSignature(runtime);
+        }
+    });
     runtime.fontManager?.on('change', () => { if (!quiet) revision++; });
     runtime.on('ANSWER', answer => {
         if (!session) return;

@@ -269,6 +269,167 @@ test('precompiled exports strip initial values and their image restores them', {
     assert.deepEqual(restored[1].lists.path, ['up', 'left']);
 });
 
+test('readPrecompiledValues rejects missing or broken image data', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const {readPrecompiledValues} = await modules.import('scaffolding/packaged-values.js');
+    assert.throws(() => readPrecompiledValues({info: '{"targets":[]}', base: 0}), /image is missing/);
+    assert.throws(() => readPrecompiledValues({image: new Uint8Array(0), info: '{"targets":[]}', base: 0}), /image is missing/);
+    assert.throws(() => readPrecompiledValues({image: new Uint8Array(8), info: '{"targets":[]}', base: 0}), /targets/);
+    assert.throws(() => readPrecompiledValues({
+        image: new Uint8Array(16), info: JSON.stringify({targets: [{isStage: true, variables: [{id: 'x', addr: 100}], lists: []}]}), base: 1024,
+    }));
+});
+
+test('copying scratch-vm state matches a fresh compile for the same operations', {skip: !canRun}, async t => {
+    const modules = await makePackagerModuleCopy(t);
+    const loader = await import(pathToFileURL(path.join(modules.root, 'engine', 'web', 'host', 'loader.js')).href);
+    const {
+        EFFECTS, copyRuntimeState, copyTargetState, projectSignature,
+    } = await import(pathToFileURL(path.join(modules.root, 'web', 'blood', 'target-state.js')).href);
+    const costume = (name, id) => ({
+        name, bitmapResolution: 1, dataFormat: 'svg', assetId: id, md5ext: `${id}.svg`, rotationCenterX: 20, rotationCenterY: 20,
+    });
+    const project = () => ({
+        targets: [
+            {
+                isStage: true, name: 'Stage',
+                variables: {n: ['n', 7], s: ['s', 'hello'], b: ['b', false], e: ['e', ''], cloud: ['cloud', 5, true]},
+                lists: {items: ['items', ['alpha', 'beta']], empty: ['empty', []]},
+                broadcasts: {}, blocks: {
+                    flag: block('event_whenflagclicked', {next: 'vid', topLevel: true, x: 0, y: 0}),
+                    vid: block('videoSensing_videoToggle', {parent: 'flag', inputs: {VIDEO_STATE: [1, [10, 'off']]}}),
+                }, comments: {}, currentCostume: 0, costumes: [costume('white', WHITE)], sounds: [],
+                volume: 100, layerOrder: 0, tempo: 60, videoTransparency: 50, videoState: 'on',
+            },
+            {
+                isStage: false, name: 'A', variables: {hp: ['hp', 3]}, lists: {path: ['path', ['up']]},
+                broadcasts: {}, blocks: {}, comments: {}, currentCostume: 0,
+                costumes: [costume('red', RED), costume('green', '33333333333333333333333333333333')], sounds: [],
+                volume: 100, layerOrder: 1, visible: true, x: 0, y: 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around',
+            },
+            {
+                isStage: false, name: 'B', variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {},
+                currentCostume: 0, costumes: [costume('blue', '44444444444444444444444444444444')], sounds: [],
+                volume: 80, layerOrder: 2, visible: true, x: 50, y: -20, size: 80, direction: 180, draggable: true, rotationStyle: 'left-right',
+            },
+        ],
+        monitors: [], extensions: [], meta: {semver: '3.0.0', vm: '0.2.0', agent: 'packager state test'},
+    });
+    const modified = project();
+    const stage = modified.targets[0], a = modified.targets[1], b = modified.targets[2];
+    stage.variables.n[1] = 99.5;
+    stage.variables.s[1] = 'changed';
+    stage.variables.b[1] = true;
+    stage.variables.e[1] = 'no longer empty';
+    stage.variables.cloud[1] = 42;
+    stage.lists.items[1] = ['x'];
+    stage.lists.empty[1] = ['a', 'b', 'c'];
+    stage.tempo = 123;
+    stage.volume = 55;
+    stage.videoTransparency = 73;
+    stage.videoState = 'on-flipped';
+    a.variables.hp[1] = 'many';
+    a.lists.path[1] = ['down', 'left', 'right'];
+    a.x = 12.5; a.y = -34.25; a.direction = 45; a.size = 150; a.visible = false;
+    a.draggable = true; a.rotationStyle = 'left-right'; a.currentCostume = 1; a.volume = 35;
+    b.x = -80; b.y = 60; b.direction = -90; b.size = 50; b.visible = true;
+    b.draggable = false; b.rotationStyle = "don't rotate"; b.volume = 20;
+    // A moved in front of B: stage, B, A.
+    stage.layerOrder = 0; b.layerOrder = 1; a.layerOrder = 2;
+
+    const readBinary = name => fs.readFileSync(path.join(webRoot, '..', 'engine', 'dist', name));
+    const rtBytes = readBinary('rt.wasm'), bwcBytes = readBinary('bwc.wasm');
+    const videoProvider = {enableVideo() {}, disableVideo() {}, getFrame() { return null; }};
+    const env = {now: () => 0, random: () => 0.5, videoProvider};
+    const renderer = {
+        reset() {}, bindRuntime() {}, costumes: {},
+        addCostume: async () => ({width: 40, height: 40, centerX: 20, centerY: 20}),
+    };
+    const originalBytes = new TextEncoder().encode(JSON.stringify(project()));
+    const compiled = await loader.compileProjectArtifacts({projectBytes: originalBytes, rtBytes, bwcBytes, env, featureFlags: 0});
+    const load = options => loader.loadProjectData({
+        rtBytes, bwcBytes, renderer, audio: null, env, config: null,
+        assetBytes: async () => new Uint8Array(1), ...options,
+    });
+    const fresh = await load({projectBytes: new TextEncoder().encode(JSON.stringify(modified))});
+    const packaged = await load({
+        projectBytes: originalBytes,
+        precompiled: {
+            wasm: compiled.output.wasm, image: compiled.output.image, info: compiled.output.info,
+            base: compiled.base, staticSize: compiled.staticSize,
+        },
+    });
+    const variable = (id, name, type, value, isCloud = false) => ({id, name, type, value, isCloud});
+    const fakeTarget = (name, isStage, fields) => ({
+        isStage, name, isOriginal: true, getName: () => name,
+        getCostumes: () => fields.costumes || [], getSounds: () => fields.sounds || [],
+        blocks: {_blocks: fields.blocks || {}}, variables: fields.variables,
+        x: fields.x, y: fields.y, direction: fields.direction, size: fields.size, volume: fields.volume,
+        visible: fields.visible, draggable: fields.draggable, rotationStyle: fields.rotationStyle,
+        currentCostume: fields.currentCostume, tempo: fields.tempo, videoTransparency: fields.videoTransparency,
+        videoState: fields.videoState, effects: Object.fromEntries(EFFECTS.map(effect => [effect, 0])),
+    });
+    const fakeStage = fakeTarget('Stage', true, {
+        costumes: [costume('white', WHITE)], variables: {
+            n: variable('n', 'n', '', 99.5), s: variable('s', 's', '', 'changed'), b: variable('b', 'b', '', true),
+            e: variable('e', 'e', '', 'no longer empty'), cloud: variable('cloud', 'cloud', '', 42, true),
+            items: variable('items', 'items', 'list', ['x']), empty: variable('empty', 'empty', 'list', ['a', 'b', 'c']),
+        },
+        blocks: project().targets[0].blocks, x: 0, y: 0, direction: 90, size: 100, volume: 55,
+        visible: true, draggable: false, rotationStyle: 'all around', currentCostume: 0, tempo: 123,
+        videoTransparency: 73, videoState: 'on-flipped',
+    });
+    const fakeA = fakeTarget('A', false, {
+        costumes: [costume('red', RED), costume('green', '33333333333333333333333333333333')], variables: {
+            hp: variable('hp', 'hp', '', 'many'), path: variable('path', 'path', 'list', ['down', 'left', 'right']),
+        }, x: 12.5, y: -34.25, direction: 45, size: 150, volume: 35, visible: false, draggable: true,
+        rotationStyle: 'left-right', currentCostume: 1,
+    });
+    fakeA.effects.ghost = 25;
+    const fakeB = fakeTarget('B', false, {
+        costumes: [costume('blue', '44444444444444444444444444444444')], variables: {},
+        x: -80, y: 60, direction: -90, size: 50, volume: 20, visible: true, draggable: false,
+        rotationStyle: "don't rotate", currentCostume: 0,
+    });
+    const fakeRuntime = {
+        targets: [fakeStage, fakeA, fakeB], executableTargets: [fakeStage, fakeB, fakeA],
+        getTargetForStage: () => fakeStage,
+    };
+    const pairs = [{target: fakeStage, twin: packaged.runtime.targets[0]}, {target: fakeA, twin: packaged.runtime.targets[1]}, {target: fakeB, twin: packaged.runtime.targets[2]}];
+    for (const pair of pairs) copyTargetState(pair.target, pair.twin);
+    copyRuntimeState(fakeRuntime, packaged.runtime, pairs);
+    assert.equal(packaged.runtime.targets[1].f64(40 + 6 * 8), 25, 'effects copied before the green flag');
+    fresh.runtime.greenFlag();
+    packaged.runtime.greenFlag();
+    const read = runtime => ({
+        order: runtime.executableTargets.map(target => target.name),
+        targets: runtime.targets.map(target => ({
+            name: target.name,
+            variables: (target.info.variables || []).map(entry => [entry.id, target.readVariable(entry)]),
+            lists: (target.info.lists || []).map(entry => [entry.id, target.readListItems(entry, 0, target.listLength(entry))]),
+            x: target.x, y: target.y, direction: target.direction, size: target.size, volume: target.volume,
+            visible: target.visible, draggable: target.draggable, rotationStyle: target.rotationStyle,
+            costume: target.costumeIndex, effects: EFFECTS.map((_, index) => target.f64(40 + index * 8)),
+        })),
+        tempo: runtime.extensions.tempo,
+        stageTempo: runtime.info.targets[0].tempo,
+        videoTransparency: runtime.info.targets[0].videoTransparency,
+        videoState: runtime.info.targets[0].videoState,
+        video: runtime.videoSensing && {
+            transparency: runtime.videoSensing.transparency,
+            state: runtime.videoSensing.videoState,
+            mirror: runtime.videoSensing.mirror,
+        },
+    });
+    assert.deepEqual(read(packaged.runtime), read(fresh.runtime));
+    // The project fingerprint ignores values and looks, but notices structural changes.
+    const signature = projectSignature(fakeRuntime);
+    fakeA.variables.hp.value = 'another value';
+    assert.equal(projectSignature(fakeRuntime), signature);
+    fakeA.blocks._blocks = {...fakeA.blocks._blocks, extra: {opcode: 'motion_movesteps'}};
+    assert.notEqual(projectSignature(fakeRuntime), signature);
+});
+
 test('the generated precompiled artifact script inflates back to the exact compiled bytes', {skip: !canRun}, async t => {
     const modules = await makePackagerModuleCopy(t);
     const {decodeBase85ForEmbeddedAsset, generatePrecompiledScript} = await modules.import('packager/packager.js');

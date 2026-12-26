@@ -22,8 +22,12 @@ const bitsToNumber = bits => {
 };
 
 export const readPrecompiledValues = precompiled => {
-    const image = precompiled.image;
+    const image = precompiled && precompiled.image;
+    if (!image || typeof image.byteLength !== 'number' || !image.byteLength) {
+        throw new Error('compiled project image is missing or empty');
+    }
     const info = typeof precompiled.info === 'string' ? JSON.parse(precompiled.info) : precompiled.info;
+    if (!info || !Array.isArray(info.targets) || !info.targets.length) throw new Error('compiled project info has no targets');
     const base = precompiled.base >>> 0;
     const view = new DataView(image.buffer, image.byteOffset, image.byteLength);
 
