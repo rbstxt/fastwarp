@@ -71,6 +71,47 @@ const open = async url => {
     return page;
 };
 
+
+const probeReadbackFloor = async () => {
+    const page = await open('about:blank');
+    const result = await page.evaluate(async () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 960;
+        canvas.height = 720;
+        document.body.appendChild(canvas);
+        const gl = canvas.getContext('webgl2');
+        const px = new Uint8Array(4);
+        const measure = draw => new Promise(resolve => {
+            const rows = [];
+            const frame = () => {
+                if (draw) {
+                    gl.clearColor(0, 0, 0, 1);
+                    gl.clear(gl.COLOR_BUFFER_BIT);
+                }
+                const start = performance.now();
+                gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+                rows.push(performance.now() - start);
+                if (rows.length < 150) requestAnimationFrame(frame);
+                else resolve(rows.slice(30));
+            };
+            requestAnimationFrame(frame);
+        });
+        const summarize = rows => {
+            const sorted = [...rows].sort((a, b) => a - b);
+            return {
+                median: +sorted[sorted.length >> 1].toFixed(4),
+                mean: +(rows.reduce((a, b) => a + b, 0) / rows.length).toFixed(4),
+                p95: +sorted[Math.floor(sorted.length * .95)].toFixed(4)
+            };
+        };
+        const idle = await measure(false);
+        const clear = await measure(true);
+        return {idle: summarize(idle), clear: summarize(clear)};
+    });
+    await page.close();
+    return result;
+};
+
 const fastEngine = port => async () => {
         const page = await open(`http://localhost:${port}/${id}?fps=60`);
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
@@ -267,6 +308,7 @@ const aggregate = frames => {
 for (const name of ORDER) {
     try {
         browser = await chromium.launch({channel: 'chrome', args: ['--ignore-gpu-blocklist', '--use-angle=metal']});
+        console.log('FLOOR', JSON.stringify({id, name, ...(await probeReadbackFloor())}));
         const began = performance.now();
         const page = await engines[name]();
         const load = Math.round(performance.now() - began - 2500);
