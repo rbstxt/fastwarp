@@ -5,6 +5,8 @@
 name: Open Needed Speed
 
 on:
+  push:
+    branches: [bench/open-needed]
   workflow_dispatch:
     inputs:
       base:
