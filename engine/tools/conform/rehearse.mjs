@@ -191,7 +191,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
         await page.waitForFunction(() => window.measure.flagAt && window.measure.frames.some(frame => frame.start >= window.measure.flagAt), null, {timeout: 10000});
         await page.evaluate(() => window.ref.player.stopLoop());
 
-        const stepped = await page.evaluate(async frameCount => {
+        const steppedPromise = page.evaluate(async frameCount => {
             const player = window.ref.player;
             const runtime = player.runtime;
             const measure = window.measure;
@@ -222,12 +222,14 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             };
         }, frameCount);
 
+        let memoryAfter = null;
         if (memory) {
-            const endOfWarmup = stepped.warmupOutcomes.length ? stepped.warmupOutcomes.at(-1).time : stepped.flagAt;
-            const wait = Math.max(0, endOfWarmup + 5000 - await page.evaluate(() => performance.now()));
-            if (wait) await page.waitForTimeout(wait);
+            // The worker is never allowed to outlive the flag. Sampling five seconds after the click,
+            // while the controlled frames continue, is therefore five seconds after its last possible end.
+            await page.waitForTimeout(5000);
+            memoryAfter = await sampleMemory(page, browser);
         }
-        const memoryAfter = memory ? await sampleMemory(page, browser) : null;
+        const stepped = await steppedPromise;
         const refErrors = await page.evaluate(() => window.ref.errors || []).catch(() => []);
         errors.push(...refErrors.map(error => String(error).slice(0, 500)));
 
