@@ -398,12 +398,10 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
             "https://turbowarp.org/credits.html",
         )],
         vec![
-            // FastWarp のブランド（upstream は `TurboWarp Desktop`）。リリース後は
-            // `/releases/latest` へ向ける。
+            // upstream の `TurboWarp Desktop` の位置。名前は訳さない。
             (
-                "FastWarp Desktop".to_owned(),
-                // TODO(release v0.1.0): switch to https://github.com/rbstxt/fastwarp/releases/latest
-                "https://github.com/rbstxt/fastwarp",
+                "FastWarp Native Player".to_owned(),
+                "https://github.com/rbstxt/fastwarp/releases/latest",
             ),
             // 名前は訳さない（`{/* Do not translate */}`、render-interface.jsx:135-140）。
             (

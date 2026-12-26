@@ -52,7 +52,7 @@ not try to catch up. While the window cannot be seen the scripts go on (as sound
 
 ## Options
 
-The button with the two sliders (or Cmd/Ctrl+`,`) opens them: frame rate, volume, high quality pen, turbo mode, and Scratch's
+The button with the two sliders (or Cmd/Ctrl+`,`) opens them: frame rate (up to 250, or one typed in), volume, high quality pen, turbo mode, and Scratch's
 limits on clones, the edges of the stage, sizes and lists. `prefs.rs` holds them. They go before what the project asks for in
 TurboWarp's settings comment, take effect at once and are kept in `options.json` in the user's folder for settings. All are off
 at first, so a project runs as in Scratch.
@@ -66,3 +66,8 @@ time without a window and writes the picture the GPU made; the checks use it. `-
 ## Checks
 
 `.github/workflows/native-player.yml` builds and tests on macOS, Windows and Linux and keeps the finished apps as artifacts.
+
+## Release
+
+Raise `version` in `player/Cargo.toml` (and `Cargo.lock`), merge, then start the workflow by hand on `main`. It publishes the
+apps with the text of `player/RELEASE.md` as <https://github.com/rbstxt/fastwarp/releases/latest>, where the site's front page links to.

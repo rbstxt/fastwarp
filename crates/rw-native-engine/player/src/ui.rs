@@ -4,7 +4,7 @@
 //! `Overlay` is only rebuilt when something visible changes, keeping idle frames completely free.
 
 use crate::overlay::{Align, Color, Draw, Icon, IconKind, Overlay, Rect, Text};
-use crate::prefs::{Prefs, RATES, SWITCHES, Switch, VOLUMES};
+use crate::prefs::{Prefs, RATES, SWITCHES, Switch, VOLUMES, typed_rate};
 use crate::session::{AskPrompt, MonitorMode, MonitorSnapshot, TwConfig};
 
 /// Default Scratch stage dimensions in stage units.
@@ -124,6 +124,7 @@ pub struct Strings {
     pub paused_badge: &'static str,
     pub turbo_badge: &'static str,
     pub own_rate: &'static str,
+    pub custom_rate: &'static str,
     pub volume: &'static str,
     /// In the order of `SWITCHES`.
     pub switches: [&'static str; SWITCHES.len()],
@@ -150,6 +151,7 @@ static JA: Strings = Strings {
     paused_badge: "一時停止",
     turbo_badge: "ターボ",
     own_rate: "作品の設定",
+    custom_rate: "カスタムFPS（1〜250）",
     volume: "音量",
     switches: [
         "高画質ペン（拡大しても線がきれい）",
@@ -182,6 +184,7 @@ static EN: Strings = Strings {
     paused_badge: "Paused",
     turbo_badge: "Turbo",
     own_rate: "Project",
+    custom_rate: "Custom FPS (1 to 250)",
     volume: "Volume",
     switches: [
         "High quality pen (sharp when enlarged)",
@@ -479,6 +482,8 @@ pub enum Hit {
     /// The options themselves, between the things to click.
     OptionsPanel,
     PickRate(Option<f64>),
+    /// The field for a frame rate of one's own.
+    RateField,
     PickVolume(f64),
     Flip(Switch),
     OpenButton,
@@ -556,6 +561,8 @@ pub struct Ui {
     /// The settings of the project itself.
     pub own: TwConfig,
     pub options_open: bool,
+    /// What has been typed into the field for the frame rate while it takes keys.
+    pub rate_field: Option<AskField>,
     pub fullscreen: bool,
     pub bar_revealed: bool,
     pub file_hovered: bool,
@@ -585,6 +592,7 @@ impl Ui {
             prefs: Prefs::default(),
             own: TwConfig::default(),
             options_open: false,
+            rate_field: None,
             fullscreen: false,
             bar_revealed: false,
             file_hovered: false,
@@ -788,8 +796,32 @@ impl Ui {
     pub fn open_options(&mut self, open: bool) {
         if self.options_open != open {
             self.options_open = open;
+            self.rate_field = None;
             self.dirty = true;
         }
+    }
+
+    /// The frame rate picked is none of those offered.
+    fn custom_rate(&self) -> Option<f64> {
+        self.prefs.fps.filter(|_| !RATES.contains(&self.prefs.fps))
+    }
+
+    pub fn edit_rate(&mut self) {
+        if self.rate_field.is_none() {
+            let mut field = AskField::default();
+            if let Some(rate) = self.custom_rate() {
+                field.insert(&rate.to_string());
+            }
+            self.rate_field = Some(field);
+            self.dirty = true;
+        }
+    }
+
+    /// Ends the typing and returns the frame rate typed, if it is one.
+    pub fn take_rate(&mut self) -> Option<f64> {
+        let field = self.rate_field.take()?;
+        self.dirty = true;
+        typed_rate(&field.text)
     }
 
     pub fn hit_test(&self, x: f32, y: f32) -> Hit {
@@ -1043,7 +1075,7 @@ impl Ui {
         let s = self.lang.strings();
         let x = (self.layout.win_w - WIDTH - 6.0).max(0.0);
         let mut y = BAR_HEIGHT + 4.0;
-        let height = ROW * (SWITCHES.len() as f32 + 2.0) + EDGE * 2.0 + 18.0;
+        let height = ROW * (SWITCHES.len() as f32 + 3.0) + EDGE * 2.0 + 18.0;
         self.overlay.items.push(Draw::Rect(Rect {
             x,
             y,
@@ -1066,6 +1098,8 @@ impl Ui {
             (label, Hit::PickRate(rate), self.prefs.fps == rate)
         });
         self.push_choices(x + EDGE, y, ROW, "FPS", &rates);
+        y += ROW;
+        self.push_rate_field(x + EDGE, y, WIDTH - EDGE * 2.0, ROW);
         y += ROW;
         let volumes = VOLUMES.map(|volume| {
             let label = format!("{:.0}%", volume * 100.0);
@@ -1145,15 +1179,19 @@ impl Ui {
         label: &str,
         choices: &[(String, Hit, bool)],
     ) {
-        const SIZE: f32 = 60.0;
+        const FIRST: f32 = 60.0;
+        const ALL: f32 = 244.0;
         self.push_label(x, y, 48.0, h, label, 12.5, TEXT_LIGHT, Align::Left);
+        // The first may be a word, the others are numbers.
+        let rest = (ALL - FIRST) / (choices.len() as f32 - 1.0) - 1.0;
+        let mut left = x + 48.0;
         for (i, (name, hit, picked)) in choices.iter().enumerate() {
-            let left = x + 48.0 + i as f32 * (SIZE + 1.0);
+            let size = if i == 0 { FIRST } else { rest };
             let hovered = self.hovered.as_ref() == Some(hit);
             self.overlay.items.push(Draw::Rect(Rect {
                 x: left,
                 y: y + 2.0,
-                w: SIZE,
+                w: size,
                 h: h - 4.0,
                 radius: 5.0,
                 fill: if *picked {
@@ -1165,15 +1203,68 @@ impl Ui {
                 },
                 stroke: None,
             }));
-            self.push_label(left, y, SIZE, h, name, 11.5, TEXT_LIGHT, Align::Center);
+            self.push_label(left, y, size, h, name, 11.5, TEXT_LIGHT, Align::Center);
             self.hits.push(HitRegion {
                 x: left,
                 y,
-                w: SIZE,
+                w: size,
                 h,
                 hit: hit.clone(),
             });
+            left += size + 1.0;
         }
+    }
+
+    /// "Custom FPS" and the field to type it into.
+    fn push_rate_field(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        const FIELD: f32 = 72.0;
+        let left = x + w - FIELD;
+        let custom = self.custom_rate();
+        let text = match &self.rate_field {
+            Some(field) => {
+                let mut text = field.text.clone();
+                text.insert(field.cursor.min(text.len()), '|');
+                text
+            }
+            None => custom.map_or(String::new(), |rate| rate.to_string()),
+        };
+        let editing = self.rate_field.is_some();
+        let hovered = self.hovered.as_ref() == Some(&Hit::RateField);
+        self.push_label(
+            x,
+            y,
+            w - FIELD,
+            h,
+            self.lang.strings().custom_rate,
+            12.5,
+            TEXT_LIGHT,
+            Align::Left,
+        );
+        self.overlay.items.push(Draw::Rect(Rect {
+            x: left,
+            y: y + 2.0,
+            w: FIELD,
+            h: h - 4.0,
+            radius: 5.0,
+            fill: if editing {
+                BG_COLOR
+            } else if custom.is_some() {
+                ACCENT_BLUE
+            } else if hovered {
+                BTN_ACTIVE
+            } else {
+                BG_COLOR
+            },
+            stroke: Some((if editing { ACCENT_BLUE } else { TEXT_MUTED }, 1.0)),
+        }));
+        self.push_label(left, y, FIELD, h, &text, 11.5, TEXT_LIGHT, Align::Center);
+        self.hits.push(HitRegion {
+            x,
+            y,
+            w,
+            h,
+            hit: Hit::RateField,
+        });
     }
 
     fn push_label(
@@ -1979,6 +2070,8 @@ mod tests {
         };
         for hit in [
             Hit::PickRate(Some(60.0)),
+            Hit::PickRate(Some(250.0)),
+            Hit::RateField,
             Hit::PickRate(None),
             Hit::PickVolume(0.5),
             Hit::Flip(Switch::SharpPen),
@@ -1986,6 +2079,22 @@ mod tests {
         ] {
             assert!(found(&ui, &hit), "{hit:?}");
         }
+        let shows = |ui: &Ui, wanted: &str| {
+            let is = |item: &Draw| matches!(item, Draw::Text(text) if text.text == wanted);
+            ui.overlay.items.iter().any(is)
+        };
+        ui.edit_rate();
+        ui.rate_field.as_mut().unwrap().insert("144");
+        ui.rebuild_if_dirty();
+        assert!(shows(&ui, "144|"));
+        assert_eq!(ui.take_rate(), Some(144.0));
+        assert_eq!(ui.take_rate(), None);
+        ui.set_prefs(Prefs {
+            fps: Some(144.0),
+            ..Prefs::default()
+        });
+        ui.rebuild_if_dirty();
+        assert!(shows(&ui, "144"));
         // The edge of the panel is not the stage.
         assert_eq!(ui.hit_test(944.0, BAR_HEIGHT + 8.0), Hit::OptionsPanel);
         ui.open_options(false);
