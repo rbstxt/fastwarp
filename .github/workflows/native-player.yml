@@ -39,7 +39,7 @@ jobs:
         with: { workspaces: crates/rw-native-engine, shared-key: player-check, cache-on-failure: true }
       - uses: actions/download-artifact@v4
         with: { name: engine-wasm, path: engine/dist }
-      - run: cargo test --locked --profile fast -p fastwarp-native-player --manifest-path "$MANIFEST" -- --nocapture
+      - run: cargo test --locked --profile fast -p fastwarp-native-player --manifest-path "$MANIFEST" -- --nocapture ${{ runner.os == 'Windows' && '--test-threads=1' || '' }}
 
   app:
     needs: engine
@@ -68,5 +68,22 @@ jobs:
             Linux) strip "$built" && cp "$built" out/ ;;
           esac
           ls -l out
+      # Starts the real window, without and with a project, and looks whether it stays up.
+      - name: Open the window
+        run: |
+          mkdir screens; built="$PWD/crates/rw-native-engine/target/release/fastwarp-native-player"
+          (cd web/default-project && 7z a -tzip ../../default.sb3 . > /dev/null)
+          "$built" --shoot screens/shoot.png --frames 30 default.sb3
+          [ "$RUNNER_OS" = Linux ] && { sudo apt-get install -y --no-install-recommends xvfb imagemagick > /dev/null; Xvfb :9 -screen 0 1280x900x24 & export DISPLAY=:9; sleep 2; }
+          look() {
+            name=$1; shift; "$built" --timing "$@" & app=$!; sleep 8
+            case "$RUNNER_OS" in macOS) screencapture -x "screens/$name.png" ;; Linux) import -window root "screens/$name.png" ;; esac
+            kill -0 $app || { echo "the player ended by itself"; exit 1; }
+            ps -o rss=,time= -p $app || true; kill $app; wait $app || true
+          }
+          look welcome; look project default.sb3; look pen tools/pixeldiff/fixtures/costume-latency.sb3
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "screens-${{ runner.os }}", path: screens, if-no-files-found: ignore, retention-days: 7 }
       - uses: actions/upload-artifact@v4
         with: { name: "FastWarp-Native-Player-${{ runner.os }}-${{ runner.arch }}", path: out/*, if-no-files-found: error, retention-days: 14 }

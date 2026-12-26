@@ -218,6 +218,7 @@ fn pen_lines_and_interleaved_stamps_match_cpu() {
     // Window resize must preserve existing pen ink via GPU copy.
     painter.set_high_quality_pen(true);
     painter.resize(960, 720);
+    pic.costumes = None; // installed by now
     pic.pen.clear();
     painter.paint(&pic, &Overlay::default()).unwrap();
     let (_, _, resized_rgba) = painter.read_pixels().unwrap();
