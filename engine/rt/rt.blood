@@ -9228,7 +9228,10 @@ priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
         wr32(bank + 240, turns + 1)
         if turns > 1 { wr32(bank + 236, 0) }
         record_probe(clock + 32, bank, rd32(rd32(base + 32).to_u64() + 4))
-    } else { record_off(bank, 0.0) }
+    } else {
+        record_off(bank, 0.0, clock + 80)
+        record_free(base)
+    }
 }
 
 @overflow(wrap)
@@ -9238,9 +9241,43 @@ priv fn record_probe(probe: u64, bank: u64, frame: u32) needs { std.Unsafe, Heap
     wr32(probe, 1)
 }
 
+/// 記録用のバッファを1つ返す
+@overflow(wrap)
+priv fn record_drop(d: u64, h: u64, values: bool) needs { std.Unsafe, Heap } {
+    let p = rd32(h)
+    if p == 0 { return }
+    let budget = rd32(d + 32).to_u64()
+    wr32(budget, rd32(budget) - rd32(h + 4))
+    if values { root_remove_inner(p) }
+    fixed_free_inner(p)
+    wr64(h, 0)
+}
+
+/// 使わない間は記録を持たない。どの場所の記録も空に戻す。
+@overflow(wrap)
+priv fn record_free(base: u64) needs { std.Unsafe, Heap } {
+    let bank = rd32(base + 56).to_u64()
+    for pos in 0..16u64 {
+        let d = if pos == 0 { base } else { rd32(bank + pos * 4).to_u64() }
+        if d == 0 { continue }
+        wr32(d + 12, 0)
+        for i in 0..rd32(d).to_u64() {
+            let row = d + 768 + 64 * i
+            let f = rd32(row + 4)
+            record_drop(d, row + 8, (f & 16) == 0)
+            // 読み取り専用リストの+32は、バッファでなく先頭の位置の番地
+            if f == 5 {
+                wr32(row + 36, 0)
+                wr32(row + 40, 0)
+            } else { record_drop(d, row + 32, (f & 16) == 0) }
+        }
+        for k in 0..3u64 { record_drop(d, d + 656 + k * 16, false) }
+    }
+}
+
 /// 当分は使わない。続けて外れるほど長く、また試すのに使った時間が普通の実行の2%に収まるまで休む
 @overflow(wrap)
-priv fn record_off(bank: u64, spent: f64) needs { std.Unsafe, Heap } {
+priv fn record_off(bank: u64, spent: f64, gate: u64) needs { std.Unsafe, Heap } {
     let tries = rd32(bank + 236)
     wr32(bank + 208, 2)
     wr32(bank + 240, 0)
@@ -9251,7 +9288,9 @@ priv fn record_off(bank: u64, spent: f64) needs { std.Unsafe, Heap } {
         if paid > 1000000.0 { paid = 1000000.0 }
         if paid > rest.to_f64() { rest = paid.to_u32() }
     }
-    wr32(bank + 212, rest)
+    wr32(bank + 212, 1)
+    // 生成されたコードがここを数え終えるまで、呼ばれない
+    wr32(gate, rest)
     wr32(bank + 236, tries + 1)
 }
 
@@ -9434,7 +9473,8 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
                     wr32(probe, 0)
                     // 普通に実行せずに済んだ時間の7割を超えるなら、割に合わない
                     if spent > rdf64(bank + 216) / rd32(bank + 232).to_f64() * hits.to_f64() * 0.7 {
-                        record_off(bank, spent)
+                        record_off(bank, spent, probe + 48)
+                        record_free(base)
                         return 0
                     }
                 }
