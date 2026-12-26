@@ -1095,6 +1095,25 @@ async function measureFixture(browser, {side, pair, origin, fixture, outputDir, 
             throw new Error(`selecting Heavy Sprite did not deliver a workspace update: ${JSON.stringify(now)}`);
         }
         await waitFrames(page, 2);
+        // Deferred layout catch-up paints a few more frames after the workspace update; wait
+        // until the editor has been quiet for a while so those frames are part of the scene.
+        await page.evaluate(async () => {
+            const S = window.__uiSpeed;
+            const paintedCount = () => S.frames.filter(frame => frame.painted === true).length;
+            let last = paintedCount();
+            let changedAt = performance.now();
+            const deadline = performance.now() + 6000;
+            while (performance.now() < deadline) {
+                await S.waitFrames(1);
+                const now = paintedCount();
+                if (now !== last) {
+                    last = now;
+                    changedAt = performance.now();
+                } else if (performance.now() - changedAt >= 300) {
+                    break;
+                }
+            }
+        });
         const selectScene = await endScene(page, 'selectHeavy');
         const selectProfile = await profileEnd('selectHeavy');
         const selectWallMs = await page.evaluate(() => performance.now() - window.__uiSpeed.wallStart);
