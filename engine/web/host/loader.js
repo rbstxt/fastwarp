@@ -186,6 +186,10 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
     for (let targetIndex = 0; targetIndex < targetInfos.length; targetIndex++) {
         const targetInfo = targetInfos[targetIndex];
         const opensForScript = pictureOpenMask(pictures, targetIndex) !== 0;
+        // At the first hand-over the engine canvas has no earlier picture to keep while a missing
+        // costume opens. Open the costume each already visible target wears, so the first frame is
+        // not blank; a target hidden at first can still be held later with the last frame in place.
+        const opensAtStart = Boolean(pictures.asked && runtime.targets[targetIndex]?.visible);
         // The variable block contains both scalar values and list headers. Root the
         // block and each backing list before compiled code can allocate or collect.
         if (targetInfo.vars && targetInfo.varsSize) rt.rt_root_add(targetInfo.vars >>> 0, targetInfo.varsSize >>> 0);
@@ -215,7 +219,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
                     cy: costume.cy,
                     res: costume.res,
                     worn: i === targetInfo.currentCostume,
-                    script: opensForScript
+                    script: opensForScript || (opensAtStart && i === targetInfo.currentCostume)
                 });
                 if (metricsPtr) {
                     runtime.values.writeF64(metricsPtr + globalId * 32, +measured.width || 0);
@@ -264,8 +268,8 @@ export const PICTURE_OUTLINE = 2;
 export const PICTURE_COLORS = 4;
 const PICTURE_OPEN = PICTURE_OUTLINE | PICTURE_COLORS;
 
-const noPictureAccess = () => ({looks: false, targets: null, unknown: false});
-const unknownPictureAccess = () => ({looks: true, targets: null, unknown: true});
+const noPictureAccess = () => ({looks: false, targets: null, unknown: false, asked: false});
+const unknownPictureAccess = () => ({looks: true, targets: null, unknown: true, asked: true});
 
 // A menu input is constant when it is the literal Scratch writes for a closed dropdown, or the
 // shadow menu block itself. A dropped-in round reporter is a block reference (or a variable/list
@@ -295,7 +299,8 @@ const constantInput = (input, blocks) => {
 /**
  * Which targets' pictures compiled scripts can read. `targets` parallels project.targets and holds
  * a bit mask per target; null means the analysis could not prove anything and every costume must
- * be opened. Disconnected blocks are counted as live: that is conservative, and keeps a block that
+ * be opened. `asked` is the project-wide signal the old eager path used. Disconnected blocks are
+ * counted as live: that is conservative, and keeps a block that
  * the editor reconnects while the project is being prepared from falling outside the set.
  */
 export const pictureAccess = (bytes, knownLooks = null) => {
@@ -375,7 +380,7 @@ export const pictureAccess = (bytes, knownLooks = null) => {
             }
         }
     }
-    return {looks: found, targets: masks, unknown: false};
+    return {looks: found, targets: masks, unknown: false, asked: true};
 };
 
 // The mask of one target, conservative when the project analysis had to give up.

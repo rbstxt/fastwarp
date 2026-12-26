@@ -106,9 +106,9 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
 {
     const json = project => new TextEncoder().encode(JSON.stringify(project));
     const costume = name => ({name, dataFormat: 'svg', assetId: name, md5ext: `${name}.svg`, rotationCenterX: 0, rotationCenterY: 0, bitmapResolution: 1});
-    const target = (name, blocks = {}, isStage = name === 'Stage') => ({
+    const target = (name, blocks = {}, isStage = name === 'Stage', visible = isStage) => ({
         isStage, name, variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0,
-        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible: true
+        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible
     });
     const analyze = (ownerBlocks, extraTargets = []) => pictureAccess(json({
         targets: [target('Stage'), target('One', ownerBlocks), target('Two'), target('Three'), ...extraTargets]
@@ -168,9 +168,9 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
 // 1d. The loader follows project target order when it marks costumes, not names or layer order.
 {
     const costume = name => ({name, dataFormat: 'svg', assetId: name, md5ext: `${name}.svg`, rotationCenterX: 0, rotationCenterY: 0, bitmapResolution: 1});
-    const target = (name, blocks = {}) => ({
-        isStage: name === 'Stage', name, variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0,
-        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible: true
+    const target = (name, blocks = {}, isStage = name === 'Stage', visible = isStage) => ({
+        isStage, name, variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0,
+        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible
     });
     const project = {
         targets: [
@@ -180,7 +180,8 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
                 a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'm']}, fields: {}, topLevel: true}
             }),
             target('Two'),
-            target('Three')
+            target('Three'),
+            target('Four', {}, false, true)
         ],
         monitors: [], extensions: [], meta: {semver: '3.0.0'}
     };
@@ -192,9 +193,34 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
         projectBytes: new TextEncoder().encode(JSON.stringify(project)), assetBytes: async () => null,
         rtBytes: wasm('rt'), bwcBytes: wasm('bwc'), renderer, audio: new HostAudio({headless: true}), env: {}
     });
-    assert.deepEqual(specs, [false, true, true, false], 'each costume carries whether its sprite can be read');
-    assert.deepEqual(result.pictureAccess.targets, [PICTURE_SIZE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE]);
+    assert.deepEqual(specs, [true, true, true, false, true], 'script costumes and the first visible costumes open, a hidden unread costume does not');
+    assert.deepEqual(result.pictureAccess.targets, [PICTURE_SIZE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE, PICTURE_SIZE]);
     result.runtime.dispose();
+
+    // Visibility opening is only for projects the project-wide check already treats as picture
+    // readers. Even when the one constant touching question can never read a picture, the first
+    // visible costume follows the old path; a project without those blocks stays fully lazy.
+    const loadSpecs = async project => {
+        const renderer = createFallbackRenderer(null), specs = [];
+        const addCostume = renderer.addCostume.bind(renderer);
+        renderer.addCostume = async (id, spec) => (specs[id] = spec.script, addCostume(id, spec));
+        const result = await loadProjectData({
+            projectBytes: new TextEncoder().encode(JSON.stringify(project)), assetBytes: async () => null,
+            rtBytes: wasm('rt'), bwcBytes: wasm('bwc'), renderer, audio: new HostAudio({headless: true}), env: {}
+        });
+        result.runtime.dispose();
+        return {specs, result};
+    };
+    const plainProject = {targets: [target('Stage'), target('One', {}, false, true)], monitors: [], extensions: [], meta: {semver: '3.0.0'}};
+    const plain = await loadSpecs(plainProject);
+    assert.deepEqual(plain.specs, [false, false], 'a project with no picture-reading block opens no costume ahead');
+    const missingProject = {
+        targets: [target('Stage'), target('One', {a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [1, [10, 'missing']]}, fields: {}}}, false, true)],
+        monitors: [], extensions: [], meta: {semver: '3.0.0'}
+    };
+    const missing = await loadSpecs(missingProject);
+    assert.equal(missing.result.pictureAccess.looks, false, 'the constant missing object itself reads no picture');
+    assert.deepEqual(missing.specs, [true, true], 'the first visible pictures still open where the project-wide path used to open everything');
     console.log('needs: the loader marks costumes by project target order');
 }
 
