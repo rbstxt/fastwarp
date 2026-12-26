@@ -19,6 +19,10 @@ const SHARED_MAX_AREA = 262144;
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
+// How many warming pictures open at most at once. The browser parses pictures on shared
+// threads, so even the openings that only wait keep the lanes busy that a needed picture
+// would use; the ones a frame or the start waits for never stand in line at all.
+const OPEN_ROOM = 4;
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
@@ -210,6 +214,10 @@ export class CostumeStore {
         this.eagerSvg = false;
         this.closed = new Set();
         this.unready = new Set();
+        // The warming nobody asked for opens few at a time, so the browser's picture pipeline is
+        // free when a frame or the start asks for a picture of its own; those never wait here.
+        this.queued = [];
+        this.inflight = 0;
         // Counts the changes to what a costume's outline is read from.
         this.outlines = 0;
         this.canvas = document.createElement('canvas');
@@ -387,12 +395,64 @@ export class CostumeStore {
 
     /** Makes the picture of a costume ready to draw. The promise never fails. */
     open (costume) {
+        return this._open(costume, 0);
+    }
+
+    // Lane 0 is what a frame or a question is waiting for, lane 1 what the start needs,
+    // lane 2 the warming nobody asked for. A shorter line is never overtaken by a longer one.
+    _open (costume, lane) {
         this.closed.delete(costume);
-        return costume.opening ||= costume.open().catch(error => console.warn(`costume ${costume.id}: ${error.message}`)).then(() => {
-            costume.imageLoaded = true;
-            this._outlineChanged();
-            this.unready.delete(costume);
-        });
+        if (costume.opening) {
+            const entry = costume._entry;
+            if (entry && lane < entry.lane) {
+                entry.lane = lane;
+                // A warming picture a frame now waits for leaves the line it was standing in.
+                if (this.queued.includes(entry)) this._pump();
+            }
+            return costume.opening;
+        }
+        const entry = {costume, lane, done: null};
+        costume._entry = entry;
+        costume.opening = new Promise(resolve => { entry.done = resolve; });
+        this.queued.push(entry);
+        this._pump();
+        return costume.opening;
+    }
+
+    // Starts what there is room for, the most needed first, the rest in the order it came.
+    // The opening itself starts at once: a caller waiting synchronously, as a frame or a
+    // context restore does, finds the picture already on its way. What a frame or the start
+    // waits for never stands in line: the browser parses far faster in parallel than one
+    // line of four would ever drain, so the room limit is only for the warming nobody asked
+    // for, which must leave the browser's picture pipeline free for the next demand.
+    _pump () {
+        for (let i = 0; i < this.queued.length; i++) {
+            if (this.queued[i].lane < 2) {
+                this._startOpening(this.queued.splice(i, 1)[0]);
+                i--;
+            }
+        }
+        while (this.inflight < OPEN_ROOM && this.queued.length) {
+            const entry = this.queued.shift();
+            this.inflight++;
+            entry.capped = true;
+            this._startOpening(entry);
+        }
+    }
+
+    _startOpening (entry) {
+        const costume = entry.costume;
+        costume.open()
+            .catch(error => console.warn(`costume ${costume.id}: ${error.message}`))
+            .then(() => {
+                if (entry.capped) this.inflight--;
+                costume._entry = null;
+                costume.imageLoaded = true;
+                this._outlineChanged();
+                this.unready.delete(costume);
+                entry.done();
+                this._pump();
+            });
     }
 
     /** Opens the next costumes nobody has asked for yet. Null when all are open. */
@@ -400,16 +460,19 @@ export class CostumeStore {
         const work = [];
         for (const costume of this.closed) {
             if (work.length === count) break;
-            work.push(this.open(costume));
+            work.push(this._open(costume, 2));
         }
         return work.length ? Promise.all(work) : null;
     }
 
-    /** Opens the costumes the project's scripts can read. */
-    openScript () { return Promise.all([...this.unready].filter(costume => costume.script).map(costume => this.open(costume))); }
+    /** Opens the costumes the project's scripts can read, the ones being worn first. */
+    openScript () {
+        const script = [...this.unready].filter(costume => costume.script).sort((a, b) => (b.worn ? 1 : 0) - (a.worn ? 1 : 0));
+        return Promise.all(script.map(costume => this._open(costume, 1)));
+    }
 
     /** Opens every costume there is. */
-    openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
+    openAll () { return Promise.all([...this.unready].map(costume => this._open(costume, 1))); }
 
     async _addBitmap (bytes, cx, cy, res) {
         const known = imageHeader(bytes);
@@ -534,14 +597,10 @@ export class CostumeStore {
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    let url = null, decoding = null;
+                    let url = null;
                     costume.source.onload = () => {
-                        const loaded = () => {
-                            if (url) URL.revokeObjectURL(url);
-                            resolve();
-                        };
-                        if (decoding) decoding.then(loaded, loaded);
-                        else loaded();
+                        if (url) URL.revokeObjectURL(url);
+                        resolve();
                     };
                     costume.source.onerror = () => {
                         if (url) URL.revokeObjectURL(url);
@@ -558,10 +617,10 @@ export class CostumeStore {
                     } else {
                         costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
                     }
-                    // `load` means the bytes have arrived, not that the picture has been
-                    // decoded. Ask for decoding while that load is still in flight; waiting for
-                    // the load event first can make the request a no-op for a vector drawing.
-                    if (costume.source.decode) decoding = costume.source.decode().catch(() => {});
+                    // The picture is not decoded here, on purpose: every decode stands in the
+                    // browser's one queue, and a project opens hundreds of drawings before its
+                    // start. Drawing the picture rasterizes it there and then, which is what
+                    // scratch-render does for every drawing but the one being shown.
                 });
             }
         };

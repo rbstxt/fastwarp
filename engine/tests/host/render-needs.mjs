@@ -281,12 +281,8 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     const store = new CostumeStore(fake.gl);
     store.lazy = true;
     const opened = [];
-    store.open = costume => {
-        store.closed.delete(costume);
-        costume.imageLoaded = true;
-        store.unready.delete(costume);
-        opened.push(costume.id);
-        return Promise.resolve();
+    const fakeOpen = costume => {
+        costume.open = async () => { opened.push(costume.id); };
     };
     let normalized = 0;
     const normalize = store._normalizeSvg.bind(store);
@@ -295,6 +291,8 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     const spec = script => ({bytes, dataFormat: 'svg', cx: 5, cy: 5, res: 1, worn: false, script});
     await store.addCostume(0, spec(false));
     await store.addCostume(1, spec(true));
+    fakeOpen(store.costumes[0]);
+    fakeOpen(store.costumes[1]);
     assert.equal(store.costumes[0].script, false);
     assert.equal(store.costumes[1].script, true);
     assert.equal(store.closed.has(store.costumes[0]), true, 'an unread costume is left closed');
