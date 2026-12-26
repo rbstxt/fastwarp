@@ -11,6 +11,8 @@ const roundTo4Places = function (num) {
     return Math.round(num * 1e4) / 1e4;
 };
 
+const IDENTITY_TRANSFORM = Matrix.toString(Matrix.identity());
+
 // Adapted from paper.js's Path.applyTransform
 const _parseTransform = function (domElement) {
     let matrix = Matrix.identity();
@@ -138,7 +140,7 @@ const _calculateTransformedEllipse = function (radiusX, radiusY, theta, transfor
 
 // Adapted from paper.js's PathItem.setPathData
 const _transformPath = function (pathString, transform) {
-    if (!transform || Matrix.toString(transform) === Matrix.toString(Matrix.identity())) return pathString;
+    if (!transform || Matrix.toString(transform) === IDENTITY_TRANSFORM) return pathString;
     // First split the path data into parts of command-coordinates pairs
     // Commands are any of these characters: mzlhvcsqta
     const parts = pathString && pathString.match(/[mlhvcsqtaz][^mlhvcsqtaz]*/ig);
@@ -562,6 +564,19 @@ const getPathBBox = (element, windowRef) => {
  */
 const transformStrokeWidths = function (svgTag, windowRef, bboxForTesting) {
     const inherited = Matrix.identity();
+    const parsedTransforms = new Map();
+    const parseTransform = element => {
+        const string = element.attributes && element.attributes.transform && element.attributes.transform.value;
+        if (!string) return Matrix.identity();
+        let matrix = parsedTransforms.get(string);
+        if (!matrix) {
+            matrix = _parseTransform(element);
+            parsedTransforms.set(string, matrix);
+        }
+        return matrix;
+    };
+    const withTransform = (matrix, element) =>
+        element.attributes && element.attributes.transform ? Matrix.compose(matrix, parseTransform(element)) : matrix;
 
     const applyTransforms = (element, matrix, strokeWidth, fill, stroke) => {
         if (_isContainerElement(element)) {
@@ -576,10 +591,11 @@ const transformStrokeWidths = function (svgTag, windowRef, bboxForTesting) {
 
             // If any child nodes don't take attributes, leave the attributes
             // at the parent level.
+            const childMatrix = withTransform(matrix, element);
             for (let i = 0; i < element.childNodes.length; i++) {
                 applyTransforms(
                     element.childNodes[i],
-                    Matrix.compose(matrix, _parseTransform(element)),
+                    childMatrix,
                     strokeWidth,
                     fill,
                     stroke
@@ -595,8 +611,8 @@ const transformStrokeWidths = function (svgTag, windowRef, bboxForTesting) {
             }
             if (element.attributes.fill) fill = element.attributes.fill.value;
             if (element.attributes.stroke) stroke = element.attributes.stroke.value;
-            matrix = Matrix.compose(matrix, _parseTransform(element));
-            if (Matrix.toString(matrix) === Matrix.toString(Matrix.identity())) {
+            matrix = withTransform(matrix, element);
+            if (Matrix.toString(matrix) === IDENTITY_TRANSFORM) {
                 element.removeAttribute('transform');
                 element.setAttribute('stroke-width', strokeWidth);
                 if (fill) element.setAttribute('fill', fill);
@@ -645,8 +661,8 @@ const transformStrokeWidths = function (svgTag, windowRef, bboxForTesting) {
             }
 
             // Push transform down to leaves
-            matrix = Matrix.compose(matrix, _parseTransform(element));
-            if (Matrix.toString(matrix) === Matrix.toString(Matrix.identity())) {
+            matrix = withTransform(matrix, element);
+            if (Matrix.toString(matrix) === IDENTITY_TRANSFORM) {
                 element.removeAttribute('transform');
             } else {
                 element.setAttribute('transform', Matrix.toString(matrix));
