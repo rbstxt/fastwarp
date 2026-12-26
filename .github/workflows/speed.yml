@@ -96,7 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 1
-      matrix: { part: [1, 2, 3] }
+      matrix: { part: [1] }
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -144,7 +144,7 @@ jobs:
           node --check oldweb/host/loader.js
           node --check oldweb/host/player.js
       - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}", DELAYS: "${{ inputs.delays }}", PART: "${{ matrix.part }}/3" }
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}", DELAYS: "${{ inputs.delays }}", PART: "${{ matrix.part }}/1" }
         run: |
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
