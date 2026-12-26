@@ -105,8 +105,7 @@ jobs:
         run: |
           base=$(git merge-base origin/main HEAD)
           rm -rf oldweb
-          mkdir oldweb
-          cp -R web/ oldweb/
+          cp -R web oldweb
           git show "$base:engine/web/host/loader.js" > oldweb/host/loader.js
           git show "$base:engine/web/host/player.js" > oldweb/host/player.js
           rm -f oldweb/host/warmup.js oldweb/host/warmup-worker.js
