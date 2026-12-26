@@ -823,7 +823,7 @@ pub fn is_text(c: C, i: u64, k: str) -> bool { c.ns[i].op == Op.Str && eqs(c, c.
 /// 名前の決まっているクローン元。0: 実行時に探す
 fn clone_target(mut c: C, r: R) -> u64 {
     for k in 1..c.ts.len() {
-        if eqr(c, text(mut c, c.r(c.get(c.ts[k].j, "name"))), r) { return k }
+        if eqr(c, text_node(mut c, c.get(c.ts[k].j, "name")), r) { return k }
     }
     0
 }
