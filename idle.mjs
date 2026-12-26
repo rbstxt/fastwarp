@@ -76,8 +76,8 @@ const probeReadbackFloor = async () => {
     const page = await open('about:blank');
     const result = await page.evaluate(async () => {
         const canvas = document.createElement('canvas');
-        canvas.width = 960;
-        canvas.height = 720;
+        canvas.width = 480;
+        canvas.height = 360;
         document.body.appendChild(canvas);
         const gl = canvas.getContext('webgl2');
         const px = new Uint8Array(4);
