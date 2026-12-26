@@ -143,11 +143,18 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             const measure = window.measure;
             const postFlag = () => measure.frames.filter(frame => frame.start >= measure.flagAt);
             const start = performance.now();
+            const fps = +runtime.config.framerate === 0 ? 60 : +runtime.config.framerate;
+            const period = 1000 / fps;
             let steps = 0;
-            while (postFlag().length < frameCount && performance.now() - start < 30000) {
+            while (postFlag().length < frameCount && performance.now() - start < 45000) {
+                const at = performance.now();
                 runtime.step();
                 steps++;
-                if ((steps & 15) === 0) await new Promise(resolve => setTimeout(resolve, 0));
+                // Keep the player's own cadence: tier-up compilation has the same idle time it
+                // would have after a real green flag, instead of the artificial rush of a tight loop.
+                const rest = period - (performance.now() - at);
+                if (rest > 0) await new Promise(resolve => setTimeout(resolve, rest));
+                else if ((steps & 15) === 0) await new Promise(resolve => setTimeout(resolve, 0));
             }
             return {
                 frames: measure.frames,
