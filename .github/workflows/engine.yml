@@ -32,6 +32,7 @@ jobs:
       - run: node tests/host/video-motion.mjs
       - run: node tests/host/video-sensing.mjs
       - run: node tests/host/render-life.mjs && node tests/host/render-context.mjs
+      - run: node --expose-gc tests/host/costume-memory.mjs && node tests/host/render-needs.mjs && node tests/host/memory-growth.mjs
       - uses: actions/upload-artifact@v4
         with: { name: wasm, path: engine/dist, if-no-files-found: error }
 
@@ -68,6 +69,26 @@ jobs:
       - run: node compiler/test/loopends.mjs
       - run: node ../tools/native-bench/fuzz-calls.mjs 1 1500 --browser
       - run: node ../tools/native-bench/fuzz-runs.mjs 1 1000 --browser
+
+  # Wide random projects through the real scheduler: clones, broadcasts, pausing custom blocks and lists.
+  # 3000 projects in six pieces; each piece is far below a minute even on the GitHub machines.
+  fuzz-wide:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: actions/download-artifact@v4
+        with: { name: wasm, path: engine/dist }
+      - run: sh tools/ref/setup.sh && node tools/ref/build-node.mjs
+      - run: node compiler/test/fuzz.mjs 101 500 1 wide
+      - run: node compiler/test/fuzz.mjs 1001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 2001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 3001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 4001 500 1 wide
+      - run: node compiler/test/fuzz.mjs 5001 500 1 wide
 
   # Small projects in a browser, against results saved from TurboWarp.
   browser:

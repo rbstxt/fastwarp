@@ -513,35 +513,59 @@ priv fn fixed_string_constant(text: str) -> u32 needs { std.Unsafe, Heap } {
 // spaces (1 or 2) a page belongs to, 0 for anything that is not a moving string.
 // Inside a frame the space simply grows, so nothing can run out mid-frame.
 @overflow(wrap)
-priv fn free_chunk(need: u64, normal: u64) -> u64 needs { std.Unsafe, Heap } {
+priv fn free_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
+    // The smallest chunk with room for `need`: the rest of a larger one is kept for another text.
     let prev: u64 = 0u64
     let c: u64 = rd32(ctrl(C_FREE_CHUNKS)).to_u64()
+    let best: u64 = 0u64
+    let before: u64 = 0u64
+    let least: u64 = 0xffff_ffff_ffff_ffffu64
     while c != 0u64 {
         let size: u64 = rd32(c + 4u64).to_u64()
-        if size >= need && (size == normal || size / 2u64 <= need) { break }
+        if size >= need && size < least {
+            best = c
+            before = prev
+            least = size
+            if size == need { break }
+        }
         prev = c
         c = rd32(c).to_u64()
     }
-    if c != 0u64 {
-        if prev == 0u64 { wr32(ctrl(C_FREE_CHUNKS), rd32(c)) } else { wr32(prev, rd32(c)) }
+    if best != 0u64 {
+        if before == 0u64 { wr32(ctrl(C_FREE_CHUNKS), rd32(best)) } else { wr32(before, rd32(best)) }
     }
-    c
+    best
 }
 
 @overflow(wrap)
 priv fn take_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
     let normal: u64 = rd32(ctrl(C_CHUNK_SIZE)).to_u64()
-    let c: u64 = free_chunk(need, normal)
+    let c: u64 = free_chunk(need)
     if c == 0u64 && rd32(ctrl(C_ASK)) != 0u32 {
         // The host may put chunks that hold only garbage on the free list.
         let _ = Heap.ask()
-        c = free_chunk(need, normal)
+        c = free_chunk(need)
     }
     if c == 0u64 {
-        let size: u64 = if need > normal { (need + 65535u64) & 0xffff_ffff_ffff_0000u64 } else { normal }
+        // A text of a megabyte or more gets room of its own size; a whole chunk only when one is
+        // asked for or the text is bigger than that.
+        let size: u64 = if need == normal { normal } else { (need + 65535u64) & 0xffff_ffff_ffff_0000u64 }
         c = grab(size, 65536u32)
         if c == 0u64 { return 0u64 }
         wr32(c + 4u64, size.to_u32())
+    } else {
+        // A chunk with much more room than this text needs keeps the rest as a chunk of its own:
+        // strings of changing sizes then share a few chunks instead of keeping one each.
+        let size: u64 = rd32(c + 4u64).to_u64()
+        let used: u64 = (need + 65535u64) & 0xffff_ffff_ffff_0000u64
+        let least: u64 = if normal / 4u64 > 65536u64 { normal / 4u64 } else { 65536u64 }
+        if used + least <= size {
+            wr32(c + 4u64, used.to_u32())
+            let rest: u64 = c + used
+            wr32(rest, rd32(ctrl(C_FREE_CHUNKS)))
+            wr32(rest + 4u64, (size - used).to_u32())
+            wr32(ctrl(C_FREE_CHUNKS), rest.to_u32())
+        }
     }
     let mark: u8 = rd32(ctrl(C_STR_SPACE)).to_u8() + 1u8
     let page: u64 = rd32(ctrl(C_PAGES)).to_u64() + (c >> 16u64)
@@ -3183,6 +3207,15 @@ priv fn list_set_start(l: u64, data: u64, cap: u32, gap: u32) needs { std.Unsafe
 @overflow(wrap)
 priv fn list_reset(l: u64) needs { std.Unsafe, Heap } {
     let flags: u32 = list_flags(l)
+    if (flags & STATIC) == 0u32 && list_data(l) != 0u64 {
+        // An emptied list gives its room back; a list of the static image keeps it.
+        fixed_free_inner((list_data(l) - list_gap(l).to_u64() * 8u64).to_u32())
+        wr32(l, 0u32)
+        wr32(l + 4u64, 0u32)
+        wr32(l + 8u64, 0u32)
+        wr32(l + 12u64, (flags & 3u32) | ALLNUM)
+        return
+    }
     let gap: u32 = list_gap(l)
     let data: u64 = list_data(l)
     let cap: u32 = list_cap(l)

@@ -181,6 +181,7 @@ function bitmapCostume (width, height, color = [64, 160, 220, 255], open = null)
     const {renderer, fake, canvas} = rendererWithGL();
     const {rt, e} = openRuntime();
     renderer.bindRuntime(rt);
+    renderer.setNeeds({effects: true, pen: true});
     const small = bitmapCostume(40, 30); // fits an atlas page
     const large = bitmapCostume(600, 500, [220, 90, 40, 255]); // a texture of its own
     renderer.costumes.costumes[0] = small;
