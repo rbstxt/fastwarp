@@ -986,7 +986,10 @@ export function createHost(editorCanvas) {
         if (willPrecompile) {
             precompileTimer = setTimeout(() => {
                 precompileTimer = null;
-                if (loads.isCurrent(load) && !startingGreenFlag && vm.runtime.threads.length === 0) {
+                // "When timer >" hats run by themselves, before the green flag and again and again.
+                const busy = vm.runtime.threads.some(thread =>
+                    thread.target?.blocks.getBlock(thread.topBlock)?.opcode !== 'event_whengreaterthan');
+                if (loads.isCurrent(load) && !startingGreenFlag && !busy) {
                     if (!blood.willRun && afterCompilePrehydrate === load) afterBloodCompile();
                     try {
                         vm.runtime.precompile();

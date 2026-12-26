@@ -31,6 +31,8 @@ const PANE_INTERVAL = 100;
 // A shown list longer than this is compared less often than every frame.
 const LONG_LIST = 2000;
 const GUEST_LIST_ITEMS = 20000;
+// With more list items than this, compiling again is quicker than writing them all.
+const CAUGHT_UP_ITEMS = 1000000;
 // How long (in ms with the page visible) a lost WebGL context may take to come back before the
 // stage goes back to scratch-vm. Phones restore a context only when the page is shown again.
 const RESTORE_WAIT = 5000;
@@ -46,7 +48,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let tools = null; // the modules themselves
     let renderer = null; // BloodWarp's
     let session = null; // the project now running, or null while scratch-vm is in charge
-    let prepared = null; // {state, promise} for the next green flag
+    let prepared = null; // {revision, promise} for the next green flag
     let queue = Promise.resolve();
     let revision = 0; // counts changes to the project
     let drift = 0; // counts frames in which scratch-vm's scripts may have changed its numbers
@@ -77,8 +79,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         try { return action(); } finally { quiet--; }
     };
     const now = () => (pausedAt || Date.now()) - pausedFor;
-
-    const state = () => `${revision}/${drift}`;
 
     const load = () => (engine ||= retryImport(() => import(/* webpackChunkName: "blood" */ './engine.js')).then(modules => (tools = modules)).catch(error => {
         engine = null;
@@ -186,19 +186,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         return assets;
     }
 
-    async function compile(wanted) {
+    async function compile(wanted) { // a revision
         const compileStart = perfMark('blood-compile-start');
         const {createRenderer, loadProjectData, looksAtPictures, HostAudio, engineModules} = await load();
         perfMark('blood-modules-end');
-        if (wanted !== state() || session) return null;
+        if (wanted !== revision || session) return null;
         if (usesAddonBlocks()) return refuse('addon blocks');
         const [rtBytes, bwcBytes] = await engineModules();
         perfMark('blood-engine-modules-end');
-        if (wanted !== state() || session) return null;
-        const from = revision;
+        if (wanted !== revision || session) return null;
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
         const jsonStart = perfMark('blood-tojson-start');
+        const start = startOf();
         const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
         perfSpan('blood-tojson', jsonStart);
         perfMark('blood-tojson-end');
@@ -246,14 +246,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (reason) {
             twin.dispose?.();
             audio.dispose();
-            return from === revision ? refuse(reason) : null;
+            return wanted === revision ? refuse(reason) : null;
         }
         pairs.forEach((pair, index) => { pair.twin = twin.targets[index]; });
         if (renderer.setHQ) renderer.setHQ(Boolean(twin.config.hq));
         // The sounds are decoded once everything needed for the first picture is done.
         idle(() => audio.begin());
         const next = {
-            state: wanted, revision: from, twin, info, audio, pairs,
+            revision: wanted, start, twin, info, audio, pairs,
             interpolator: null, stepTime: 0, tops: null, shown: new Map(), cloud: new Map(), errors: 0, frame: 0,
             settings: null, disposed: false,
         };
@@ -312,15 +312,15 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     // One at a time: they share the renderer, and only the newest is of use.
     function prepare() {
-        const wanted = state();
-        if (prepared?.state === wanted) return prepared.promise;
+        const wanted = revision;
+        if (prepared?.revision === wanted) return prepared.promise;
         forget();
-        const promise = queue.then(() => (wanted === state() && !session ? compile(wanted) : null)).catch(error => {
+        const promise = queue.then(() => (wanted === revision && !session ? compile(wanted) : null)).catch(error => {
             console.warn('[FastWarp] BloodWarp could not take this project', error);
-            return wanted === state() ? refuse(String(error?.message ?? error)) : null;
+            return wanted === revision ? refuse(String(error?.message ?? error)) : null;
         }).finally(notifySettled);
         queue = promise;
-        prepared = {state: wanted, promise};
+        prepared = {revision: wanted, promise};
         return promise;
     }
 
@@ -341,6 +341,31 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     }
 
     // ---- Handing over
+
+    // What scratch-vm's scripts may have changed since: a "when timer >" hat runs before the first green flag.
+    const startOf = () => ({
+        drift,
+        looks: runtime.targets.filter(target => target.isOriginal).map(target => LOOKS.map(key => target[key])),
+        rest: restOf(),
+    });
+    const restOf = () => [runtime.getTargetForStage()?.tempo, ...runtime.executableTargets.filter(target => target.isOriginal).flatMap(target => [target.id, target.volume])].join();
+
+    /** Gives an engine that was made before such scripts ran the numbers they have changed. False if it takes more than that. */
+    function catchUp(next) {
+        const {pairs, start} = next;
+        if (start.rest !== restOf()) return false;
+        let items = 0;
+        for (const {target} of pairs) for (const {value} of Object.values(target.variables)) if (Array.isArray(value)) items += value.length;
+        if (items > CAUGHT_UP_ITEMS) return false;
+        pairs.forEach((pair, index) => {
+            const {target, twin} = pair, before = start.looks[index];
+            for (const id of Object.keys(target.variables)) pushVariable(target, id, pair, next);
+            const changed = LOOKS.filter((key, at) => !Object.is(target[key], before[at]));
+            if (changed.length) pushLook(target, new Set(changed), twin, next);
+        });
+        start.drift = drift;
+        return true;
+    }
 
     function attach(next) {
         perfMark('blood-attach-start');
@@ -518,8 +543,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     const pairOf = target => session?.pairs.find(pair => pair.target === target);
 
-    function pushVariable(target, id) {
-        const pair = pairOf(target);
+    function pushVariable(target, id, pair = pairOf(target), owner = session) {
         const mine = target?.variables[id];
         if (!pair || !mine) return;
         const {twin} = pair;
@@ -527,16 +551,16 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (variable) return twin.writeVariable(variable, mine.value);
         const list = twin.listById(id);
         if (!list) return;
-        const {rt, values} = session.twin;
+        const {rt, values} = owner.twin;
         rt.rt_list_clear(list.addr >>> 0);
         for (const item of mine.value) rt.rt_list_push(list.addr >>> 0, values.jsToBits(item));
         values.refresh();
     }
 
     // `keys`: which of the sprite's numbers were changed from outside.
-    function pushLook(target, keys, twin = pairOf(target)?.twin) {
+    function pushLook(target, keys, twin = pairOf(target)?.twin, owner = session) {
         if (!twin) return;
-        const {rt} = session.twin;
+        const {rt} = owner.twin;
         // Forced as in scratch-vm: this is also how a dragged sprite follows the pointer.
         if (keys.has('x') || keys.has('y')) rt.rt_goto_forced(twin.ptr, target.x, target.y);
         if (keys.has('direction')) rt.rt_dir(twin.ptr, target.direction);
@@ -546,7 +570,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         if (keys.has('draggable')) twin.setDraggable(target.draggable);
         if (keys.has('currentCostume')) rt.rt_costume_index(twin.ptr, target.currentCostume);
         if (keys.has('effects')) EFFECTS.forEach((name, index) => rt.rt_effect_set(twin.ptr, index, target.effects[name]));
-        session.twin.pictureChanged = true;
+        owner.twin.pictureChanged = true;
     }
 
     // Scripts clicked while the project runs belong to scratch-vm, but work on the same numbers.
@@ -873,7 +897,11 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             await next.ready;
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
-            if (next.disposed || next.state !== state()) return greenFlag();
+            if (next.disposed || next.revision !== revision) return greenFlag();
+            if (next.start.drift !== drift && !catchUp(next)) {
+                forget();
+                return greenFlag();
+            }
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
             if (contextLost) return original.greenFlag();

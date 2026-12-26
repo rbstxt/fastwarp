@@ -418,6 +418,28 @@ try {
         }
         await until('count rises', () => Number(window.vm.runtime._monitorState.get('count').value) > 5);
         assert.equal((await state()).status, 'bloodwarp');
+        // An engine made before the hat ran takes over what the hat has changed; nothing is compiled again.
+        json.targets[1].blocks.fired.next = 'grow';
+        json.targets[1].blocks.grow = block('looks_changesizeby', {parent: 'fired', next: 'keep', inputs: {CHANGE: number(1)}});
+        json.targets[1].blocks.keep = block('data_addtolist', {parent: 'grow', inputs: {ITEM: text('y')}, fields: {LIST: ['seen', 'seen']}});
+        json.targets[0].lists.seen = ['seen', []];
+        await openJson(json);
+        await until('the hat fires often', () => Number(window.vm.runtime.targets[0].variables.last.value) > 60);
+        const [before, after, made] = await vm(async () => {
+            const {instantiate} = WebAssembly, numbers = () => {
+                const [stage, sprite] = JSON.parse(window.vm.toJSON()).targets;
+                return [Number(stage.variables.last[1]), stage.lists.seen[1].length, sprite.size];
+            };
+            let made = 0;
+            WebAssembly.instantiate = (...args) => { made++; return instantiate.apply(WebAssembly, args); };
+            const before = numbers();
+            window.vm.greenFlag();
+            while (!window.vm.blood.running) await new Promise(resolve => setTimeout(resolve, 0));
+            WebAssembly.instantiate = instantiate;
+            return [before, numbers(), made];
+        });
+        assert.equal(made, 0, 'compiled again');
+        before.forEach((value, at) => assert.ok(after[at] >= value && after[at] < value + 10, `${before} became ${after}`));
         // A stop while the engine gets ready lets scratch-vm go on.
         await openJson(json);
         await vm(() => { window.vm.greenFlag(); window.vm.stopAll(); });
