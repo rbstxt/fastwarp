@@ -120,8 +120,10 @@ class TextureAtlas {
         }
         if (!page) {
             // Progressive atlas page sizing: start at 512 (1 MB) so lightweight projects skip 16 MB
-            // zero-fill GPU stalls on frame 0, then grow 1024 -> 2048 for texture-heavy projects.
-            const want = this.pages.length === 0 ? 512 : this.pages.length === 1 ? 1024 : this.pageSize;
+            // zero-fill GPU stalls on frame 0, keep to 1024 (4 MB) pages while a few hold everything,
+            // and only then use 2048 pages. A 2048 page that is mostly empty wastes up to 12 MB more
+            // than the pictures in it.
+            const want = this.pages.length === 0 ? 512 : this.pages.length <= 3 ? 1024 : this.pageSize;
             const need = Math.max(want, cellW, cellH);
             const size = Math.min(this.pageSize, need <= 512 ? 512 : need <= 1024 ? 1024 : this.pageSize);
             if (onSpare) onSpare();
@@ -314,8 +316,20 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
+        if (source === this.canvas && this._largeCanvas()) this._releaseCanvas();
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
+    }
+
+    // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
+    // pixels it was given until the next one; the next call sizes it anyway. Small ones keep their
+    // room, which the next drawing of that size reuses without a new allocation.
+    _largeCanvas () {
+        return this.canvas.width * this.canvas.height > 1000000;
+    }
+
+    _releaseCanvas () {
+        this.canvas.width = this.canvas.height = 0;
     }
 
     _evict () {
@@ -397,7 +411,11 @@ export class CostumeStore {
     openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
 
     async _addBitmap (bytes, cx, cy, res) {
-        const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
+        const known = imageHeader(bytes);
+        let image = known ? null : await decodeImage(bytes);
+        // The encoded file is only needed until the picture is decoded; a picture that fails to open
+        // keeps it for the next try.
+        let pending = image ? null : bytes;
         const enlarged = res === 1 ? 2 : 1, effectiveRes = enlarged === 2 ? 2 : res || 2;
         const [pixelWidth, pixelHeight] = (known || imageSize(image)).map(size => size * enlarged);
         const costume = {
@@ -414,9 +432,23 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
-                const decoded = image || await decodeImage(bytes);
-                costume.source = enlarged === 2 ? resizeNearest(decoded, pixelWidth, pixelHeight) : decoded;
-                costume.silhouette.update(costume.source);
+                // A second call has nothing left to decode: the picture is already there, or its
+                // file was let go once it was decoded.
+                if (sourceReady(costume)) return;
+                if (!image && !pending) throw new Error('the picture was let go and its file is gone');
+                const decoded = image || await decodeImage(pending);
+                let source;
+                if (enlarged === 2) {
+                    source = resizeNearest(decoded, pixelWidth, pixelHeight);
+                    // The enlarged canvas holds the picture now.
+                    if (typeof decoded.close === 'function') decoded.close();
+                } else {
+                    source = decoded;
+                }
+                costume.source = source;
+                costume.silhouette.update(source);
+                image = null;
+                pending = null;
             }
         };
         if (!this.lazy || !known) await this.open(costume);
@@ -806,6 +838,7 @@ export class CostumeStore {
             silhouette.update(canvas);
         }
         silhouette.unlazy();
+        if (canvas === this.canvas && this._largeCanvas()) this._releaseCanvas();
         return silhouette;
     }
 

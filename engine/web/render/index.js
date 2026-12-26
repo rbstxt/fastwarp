@@ -408,6 +408,10 @@ class Renderer {
         // gone): nothing is built then, and the first restore builds everything.
         this._lost = !!(gl.isContextLost && gl.isContextLost());
         this._disposed = false;
+        // What the project being drawn needs: set by setNeeds while it loads.
+        this.effectsUsed = false;
+        this.penUsed = false;
+        this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
         // Without preventDefault the browser never restores the context.
         this._onContextLost = event => {
             if (event && typeof event.preventDefault === 'function') event.preventDefault();
@@ -502,28 +506,8 @@ class Renderer {
             gl.vertexAttribDivisor(2 + i, 1);
         }
 
-        // Pen line geometry and attributes.
-        this.lineProgram = createProgram(gl, LINE_VERT, LINE_FRAG);
-        this.lineUniforms = uniformLocations(gl, this.lineProgram, ['u_stageSize', 'u_penQuality']);
-        this.lineVAO = gl.createVertexArray();
-        gl.bindVertexArray(this.lineVAO);
-        this.linePositionBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.linePositionBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([1, 0, 0, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);
-        gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
-        this.lineDataBuffer = gl.createBuffer();
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, LINE_CAP_FLOATS * 4, gl.STREAM_DRAW);
-        gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
-        gl.vertexAttribDivisor(2, 1);
-        gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, 16);
-        gl.vertexAttribDivisor(3, 1);
-        gl.enableVertexAttribArray(4);
-        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
-        gl.vertexAttribDivisor(4, 1);
+        // Pen line geometry and attributes, only for projects that draw with the pen.
+        if (this.penUsed) this._initLine();
 
         this._emptyVAO = gl.createVertexArray();
 
@@ -545,10 +529,85 @@ class Renderer {
         this._activeTexture(SPARE_B);
         this.parallelCompile = gl.getExtension('KHR_parallel_shader_compile');
         this.instancePrograms = new Array(SINGLE * 2).fill(null);
-        const first = [0, SINGLE, ALL_FEATURES].map(features => [features, this._startProgram(features)]);
+        const first = [0, SINGLE];
+        if (this.effectsUsed) first.push(ALL_FEATURES);
+        const started = first.map(features => [features, this._startProgram(features)]);
         this.texelBits = this._askTexelBits().bits;
         this._askTexelBits = null;
-        for (const [features, program] of first) this._finishProgram(features, program);
+        for (const [features, program] of started) this._finishProgram(features, program);
+    }
+
+    // The pen's line program and buffers. Made while a project with the pen loads, or when a line
+    // is drawn without having been told.
+    _initLine () {
+        const gl = this.gl;
+        if (!this.lineProgram) {
+            this.lineProgram = createProgram(gl, LINE_VERT, LINE_FRAG);
+            this.lineUniforms = uniformLocations(gl, this.lineProgram, ['u_stageSize', 'u_penQuality']);
+        }
+        if (this.lineVAO) return;
+        this.lineVAO = gl.createVertexArray();
+        this._bindVertexArray(this.lineVAO);
+        this.linePositionBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.linePositionBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([1, 0, 0, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+        this.lineDataBuffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, LINE_CAP_FLOATS * 4, gl.STREAM_DRAW);
+        gl.enableVertexAttribArray(2);
+        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
+        gl.vertexAttribDivisor(2, 1);
+        gl.enableVertexAttribArray(3);
+        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, 16);
+        gl.vertexAttribDivisor(3, 1);
+        gl.enableVertexAttribArray(4);
+        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
+        gl.vertexAttribDivisor(4, 1);
+    }
+
+    _dropLine () {
+        const gl = this.gl;
+        if (this.lineProgram) { gl.deleteProgram(this.lineProgram); this.lineProgram = null; this.lineUniforms = null; }
+        if (this.lineVAO) { gl.deleteVertexArray(this.lineVAO); this.lineVAO = null; }
+        if (this.linePositionBuffer) { gl.deleteBuffer(this.linePositionBuffer); this.linePositionBuffer = null; }
+        if (this.lineDataBuffer) { gl.deleteBuffer(this.lineDataBuffer); this.lineDataBuffer = null; }
+    }
+
+    // What the project's blocks need, told while it loads: without graphic effects it never uses the
+    // program with all of them, without the pen it never draws a pen line. Made before the start, so
+    // the first frame waits no longer than before. A mix of effects that turns up anyway still
+    // compiles the fallback program in _programFor, and a line still makes the line program.
+    setNeeds ({effects = false, pen = false} = {}) {
+        if (this._disposed) return;
+        if (effects && !this.effectsUsed) {
+            this.effectsUsed = true;
+            if (!this._lost) {
+                const entry = this.instancePrograms[ALL_FEATURES];
+                if (!entry || !entry.ready) this._finishProgram(ALL_FEATURES, this._startProgram(ALL_FEATURES));
+            }
+        }
+        if (pen && !this.penUsed) {
+            this.penUsed = true;
+            if (!this._lost) this._initLine();
+        }
+    }
+
+    // A replaced project starts over: shaders only it needed are dropped (setNeeds makes them again).
+    _dropProjectPrograms () {
+        const entry = this.instancePrograms && this.instancePrograms[ALL_FEATURES];
+        if (entry && entry.program && !this._lost) this.gl.deleteProgram(entry.program);
+        if (this.instancePrograms) this.instancePrograms[ALL_FEATURES] = null;
+        if (this.lineProgram || this.lineVAO) {
+            if (this._lost) {
+                this.lineProgram = this.lineUniforms = this.lineVAO = this.linePositionBuffer = this.lineDataBuffer = null;
+            } else {
+                this._dropLine();
+            }
+        }
+        this.effectsUsed = false;
+        this.penUsed = false;
     }
 
     _unbindTexture (tex) {
@@ -957,6 +1016,7 @@ class Renderer {
         this.costumes.onOutline = () => this.forgetLook();
         this.costumes.lost = this._lost;
         this._releaseRuntime();
+        this._dropProjectPrograms();
         this._resetUnits();
         this.bubbles = new BubbleStore(this.gl);
         this._queryStates.clear();
@@ -1254,6 +1314,7 @@ class Renderer {
 
     _uploadLines (v, linesPtr, lineCount) {
         if (!lineCount) return;
+        if (!this.lineDataBuffer) this._initLine();
         const gl = this.gl;
         const floats = lineCount * FLOATS_PER_LINE;
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
@@ -1262,6 +1323,7 @@ class Renderer {
 
     _drawLines (count) {
         const gl = this.gl;
+        if (!this.lineProgram) this._initLine();
         this._useProgram(this.lineProgram);
         gl.uniform2f(this.lineUniforms.u_stageSize, this.penWidth, this.penHeight);
         gl.uniform1f(this.lineUniforms.u_penQuality, this.penQuality);
