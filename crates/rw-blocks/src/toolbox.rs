@@ -1376,7 +1376,7 @@ fn add_procedures(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: 
                 let child = Block {
                     opcode: "text".into(),
                     shadow: true,
-                    fields: BTreeMap::from([(
+                    fields: crate::model::StringMap::from([(
                         "TEXT".into(),
                         Field {
                             text,

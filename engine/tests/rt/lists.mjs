@@ -390,6 +390,29 @@ assert.equal(rt.e.rt_alloc(16) % 16, 0, 'allocation alignment');
   }
 }
 
+// The calls that do several operations at once give the same list as the operations in turn, wherever the place comes from.
+{
+  const rt = new RT();
+  const places = [1, 2, 3.7, 7, 8, 9, 0, -1, NaN, Infinity, '1', '3', ' 4 ', '5.9', '0x2', '1e0', '8', '9', '10', '0', '-2', '', 'Infinity', 'last', 'all', 'x', true, false].map(v => [v, rt.enc(v)]);
+  const make = n => { const l = newList(rt); for (let i = 0; i < n; i++) rt.e.rt_list_push(l, f64bits(100 + i)); return l; };
+  let n = 0;
+  const same = (len, what, once, turns) => {
+    const a = make(len), b = make(len);
+    once(a); turns(b);
+    assert.deepEqual(readList(rt, a), readList(rt, b), `${what}, ${len} items`);
+    n++;
+  };
+  const v = f64bits(7.5), {rt_list_delete: del, rt_list_insert: ins} = rt.e;
+  for (const len of [0, 1, 2, 8, 40]) for (const [p, i] of places) {
+    for (const k of [0, 1, 2, 7, 50]) same(len, `delete ${k} times at ${JSON.stringify(p)}`, l => rt.e.rt_list_delete_run(l, i, BigInt(k)), l => { for (let j = 0; j < k; j++) del(l, i); });
+    for (const [q, o] of places) {
+      same(len, `insert at ${JSON.stringify(p)}, delete ${JSON.stringify(q)}`, l => rt.e.rt_list_insert_delete(l, i, v, o), l => { ins(l, i, v); del(l, o); });
+      same(len, `delete ${JSON.stringify(q)}, insert at ${JSON.stringify(p)}`, l => rt.e.rt_list_delete_insert(l, o, i, v), l => { del(l, o); ins(l, i, v); });
+    }
+  }
+  console.log(`several operations at once: ${n} checks`);
+}
+
 console.log('list checks: PASS');
 
 if (process.argv.includes('--no-bench')) process.exit(0);

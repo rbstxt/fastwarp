@@ -1827,7 +1827,7 @@ impl Editor {
                 model::Block {
                     opcode: input.shadow_type.clone(),
                     shadow: true,
-                    fields: BTreeMap::from([(
+                    fields: model::StringMap::from([(
                         input.field().to_owned(),
                         model::Field {
                             text,

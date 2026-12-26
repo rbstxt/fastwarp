@@ -3679,10 +3679,10 @@ pub fn rt_list_delete_run(l: u32, idx: u64, n: i64) {
     if l == 0u32 || n <= 0 { return }
     provide { std.Unsafe, Heap, ListMem } {
         let a: u64 = l.to_u64()
-        if is_num(idx) {
-            let len: u64 = list_len(a).to_u64()
-            let at: i64 = list_position(idx, len)
-            if at < 0 { return }
+        let len: u64 = list_len(a).to_u64()
+        let at: i64 = list_position(idx, len)
+        if at < 0 && is_num(idx) { return }
+        if at >= 0 {
             let iu: u64 = at.to_u64()
             let count: u64 = if n.to_u64() < len - iu { n.to_u64() } else { len - iu }
             let rest: u64 = len - iu - count
@@ -3712,9 +3712,9 @@ pub fn rt_list_delete_run(l: u32, idx: u64, n: i64) {
 // A numeric 1-based index as a position in a list of `length` items, or -1 for anything else.
 @overflow(wrap)
 @inline(always)
-priv fn list_position(idx: u64, length: u64) -> i64 {
-    if !is_num(idx) { return -1 }
-    let n: f64 = std.f64.from_bits(idx).floor()
+priv fn list_position(idx: u64, length: u64) -> i64 needs { std.Unsafe, Heap } {
+    // A text with a number is that place too. "last" and "random" read as 0, no place.
+    let n: f64 = value_num(idx).floor()
     if !(n >= 1.0 && n <= length.to_f64()) { return -1 }
     (n - 1.0).to_i64()
 }
