@@ -547,7 +547,7 @@ class Renderer {
         }
         if (this.lineVAO) return;
         this.lineVAO = gl.createVertexArray();
-        gl.bindVertexArray(this.lineVAO);
+        this._bindVertexArray(this.lineVAO);
         this.linePositionBuffer = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, this.linePositionBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([1, 0, 0, 0, 1, 1, 0, 1]), gl.STATIC_DRAW);

@@ -513,8 +513,9 @@ priv fn fixed_string_constant(text: str) -> u32 needs { std.Unsafe, Heap } {
 // spaces (1 or 2) a page belongs to, 0 for anything that is not a moving string.
 // Inside a frame the space simply grows, so nothing can run out mid-frame.
 @overflow(wrap)
-priv fn free_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
-    // The smallest chunk with room for `need`: the rest of a larger one is kept for another text.
+priv fn free_chunk(need: u64, normal: u64, shared: bool) -> u64 needs { std.Unsafe, Heap } {
+    // The smallest chunk with room for `need`. A host that collects by itself (`shared` is false) keeps
+    // its own books of chunks: it gets them back as long as they were, so none much too long is taken.
     let prev: u64 = 0u64
     let c: u64 = rd32(ctrl(C_FREE_CHUNKS)).to_u64()
     let best: u64 = 0u64
@@ -522,11 +523,11 @@ priv fn free_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
     let least: u64 = 0xffff_ffff_ffff_ffffu64
     while c != 0u64 {
         let size: u64 = rd32(c + 4u64).to_u64()
-        if size >= need && size < least {
+        if size >= need && size < least && (shared || size == normal || size / 2u64 <= need) {
             best = c
             before = prev
             least = size
-            if size == need { break }
+            if size == need || !shared { break }
         }
         prev = c
         c = rd32(c).to_u64()
@@ -537,34 +538,57 @@ priv fn free_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
     best
 }
 
+// Puts a chunk on the free list, which is in order of address, as one with the free chunks it touches.
+// Texts that grow from frame to frame then find room in what the shorter ones before them left.
+@overflow(wrap)
+priv fn give_chunk(c: u64) needs { std.Unsafe, Heap } {
+    let prev: u64 = 0u64
+    let next: u64 = rd32(ctrl(C_FREE_CHUNKS)).to_u64()
+    while next != 0u64 && next < c {
+        prev = next
+        next = rd32(next).to_u64()
+    }
+    let size: u64 = rd32(c + 4u64).to_u64()
+    if next != 0u64 && c + size == next {
+        size += rd32(next + 4u64).to_u64()
+        next = rd32(next).to_u64()
+    }
+    if prev != 0u64 && prev + rd32(prev + 4u64).to_u64() == c {
+        wr32(prev + 4u64, (rd32(prev + 4u64).to_u64() + size).to_u32())
+        wr32(prev, next.to_u32())
+        return
+    }
+    wr32(c, next.to_u32())
+    wr32(c + 4u64, size.to_u32())
+    if prev == 0u64 { wr32(ctrl(C_FREE_CHUNKS), c.to_u32()) } else { wr32(prev, c.to_u32()) }
+}
+
 @overflow(wrap)
 priv fn take_chunk(need: u64) -> u64 needs { std.Unsafe, Heap } {
     let normal: u64 = rd32(ctrl(C_CHUNK_SIZE)).to_u64()
-    let c: u64 = free_chunk(need)
-    if c == 0u64 && rd32(ctrl(C_ASK)) != 0u32 {
+    let shared: bool = rd32(ctrl(C_ASK)) == 0u32
+    let c: u64 = free_chunk(need, normal, shared)
+    if c == 0u64 && !shared {
         // The host may put chunks that hold only garbage on the free list.
         let _ = Heap.ask()
-        c = free_chunk(need)
+        c = free_chunk(need, normal, shared)
     }
     if c == 0u64 {
-        // A text of a megabyte or more gets room of its own size; a whole chunk only when one is
-        // asked for or the text is bigger than that.
-        let size: u64 = if need == normal { normal } else { (need + 65535u64) & 0xffff_ffff_ffff_0000u64 }
+        // Whole multiples of a chunk, as the allocator leaves a gap before each: only what is cut from
+        // the same one can be joined again.
+        let size: u64 = if need <= normal { normal } else if shared { (need + normal - 1u64) / normal * normal } else { (need + 65535u64) & 0xffff_ffff_ffff_0000u64 }
         c = grab(size, 65536u32)
         if c == 0u64 { return 0u64 }
         wr32(c + 4u64, size.to_u32())
-    } else {
-        // A chunk with much more room than this text needs keeps the rest as a chunk of its own:
-        // strings of changing sizes then share a few chunks instead of keeping one each.
+    }
+    if shared {
+        // What a text does not need of a longer chunk stays free.
         let size: u64 = rd32(c + 4u64).to_u64()
         let used: u64 = (need + 65535u64) & 0xffff_ffff_ffff_0000u64
-        let least: u64 = if normal / 4u64 > 65536u64 { normal / 4u64 } else { 65536u64 }
-        if used + least <= size {
+        if used < size {
             wr32(c + 4u64, used.to_u32())
-            let rest: u64 = c + used
-            wr32(rest, rd32(ctrl(C_FREE_CHUNKS)))
-            wr32(rest + 4u64, (size - used).to_u32())
-            wr32(ctrl(C_FREE_CHUNKS), rest.to_u32())
+            wr32(c + used + 4u64, (size - used).to_u32())
+            give_chunk(c + used)
         }
     }
     let mark: u8 = rd32(ctrl(C_STR_SPACE)).to_u8() + 1u8
@@ -6450,8 +6474,7 @@ priv fn gc_collect() needs { std.Unsafe, Heap } {
     let c: u64 = old.to_u64()
     while c != 0u64 {
         let next: u32 = rd32(c)
-        wr32(c, rd32(ctrl(C_FREE_CHUNKS)))
-        wr32(ctrl(C_FREE_CHUNKS), c.to_u32())
+        give_chunk(c)
         c = next.to_u64()
     }
     // Next collection after twice the live amount, so its cost stays proportional.
