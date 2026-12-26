@@ -3,6 +3,7 @@
 // is a copy of engine/web with the base revision's host files; projects come from engine/corpus and
 // are never written anywhere else.
 import { appendFileSync, existsSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { serve } from '../ref/server.mjs';
 import { allIds, launch, median, quantile, round, writeJson, parseArgs } from './common.mjs';
 
@@ -34,17 +35,45 @@ function pageUrl(server, variant) {
     return `http://127.0.0.1:${server.address().port}/${dir}/index.html`;
 }
 
-async function sampleMemory(page) {
-    return await page.evaluate(async () => {
+async function sampleMemory(page, browser) {
+    const pageMemory = await page.evaluate(async () => {
         const out = {jsHeap: performance.memory ? performance.memory.usedJSHeapSize : null, measureMemory: null};
-        if (performance.measureMemory) {
+        const measure = performance.measureUserAgentSpecificMemory || performance.measureMemory;
+        if (measure) {
             try {
-                const measured = await performance.measureMemory();
+                const measured = await measure.call(performance);
                 out.measureMemory = measured.bytes || null;
             } catch (_) { /* not available in every headless configuration */ }
         }
         return out;
     }).catch(() => ({jsHeap: null, measureMemory: null}));
+    pageMemory.processRss = null;
+    try {
+        const rootPid = browser.process()?.pid;
+        if (rootPid) {
+            const rows = execFileSync('ps', ['-axo', 'pid=,ppid=,rss='], {encoding: 'utf8'});
+            const children = new Map(), rss = new Map();
+            for (const line of rows.split('\n')) {
+                const parts = line.trim().split(/\s+/).map(Number);
+                if (parts.length < 3 || parts.some(x => !Number.isFinite(x))) continue;
+                const [pid, ppid, memory] = parts;
+                rss.set(pid, memory * 1024);
+                if (!children.has(ppid)) children.set(ppid, []);
+                children.get(ppid).push(pid);
+            }
+            let total = 0;
+            const queue = [rootPid], seen = new Set();
+            while (queue.length) {
+                const pid = queue.shift();
+                if (seen.has(pid)) continue;
+                seen.add(pid);
+                total += rss.get(pid) || 0;
+                queue.push(...(children.get(pid) || []));
+            }
+            pageMemory.processRss = total;
+        }
+    } catch (_) { /* ps is a diagnostic fallback, never the measurement itself */ }
+    return pageMemory;
 }
 
 async function measure(server, variant, id, delay, {memory = false} = {}) {
@@ -120,7 +149,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             return {framerate: runtime.config.framerate, threads: runtime.threads.length};
         });
 
-        const memoryBefore = memory ? await sampleMemory(page) : null;
+        const memoryBefore = memory ? await sampleMemory(page, browser) : null;
         if (delay) await page.waitForTimeout(delay);
         const beforeFlag = await page.evaluate(() => ({
             warmupStarts: window.measure.warmupStarts,
@@ -128,7 +157,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             warmupActive: Boolean(window.ref.player.warmup),
             frames: window.measure.frames.length
         }));
-        const memoryDuring = memory ? await sampleMemory(page) : null;
+        const memoryDuring = memory ? await sampleMemory(page, browser) : null;
 
         await page.evaluate(() => {
             window.measure.clickedAt = performance.now();
@@ -173,7 +202,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             const wait = Math.max(0, endOfWarmup + 5000 - await page.evaluate(() => performance.now()));
             if (wait) await page.waitForTimeout(wait);
         }
-        const memoryAfter = memory ? await sampleMemory(page) : null;
+        const memoryAfter = memory ? await sampleMemory(page, browser) : null;
         const refErrors = await page.evaluate(() => window.ref.errors || []).catch(() => []);
         errors.push(...refErrors.map(error => String(error).slice(0, 500)));
 
@@ -195,6 +224,7 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
             frames121_240: segment(frames, 121, 240),
             late: cpuStats(frames.slice(120)),
             stepped: frames.length,
+            samples: frames.map(frame => round(frame.cpu, 3)),
             errors,
             memory: memory ? {before: memoryBefore, during: memoryDuring, after5s: memoryAfter} : null,
             wallMs: Date.now() - started
@@ -232,6 +262,16 @@ function markdownReport(output) {
     }
     const ratioText = ratio => ratio == null ? '-' : `${fmt(ratio, 2)}x`;
     const lineFor = row => `| ${row.id} | ${row.delay} | ${fmt(row.first.before)} → ${fmt(row.first.after)} | ${ratioText(row.first.ratio)} | ${fmt(row.early.before)} → ${fmt(row.early.after)} | ${ratioText(row.early.ratio)} | ${fmt(row.middle.before)} → ${fmt(row.middle.after)} | ${ratioText(row.middle.ratio)} | ${fmt(row.late.before)} → ${fmt(row.late.after)} | ${ratioText(row.late.ratio)} | ${fmt(row.load.before)} → ${fmt(row.load.after)} |`;
+    const memoryLines = [];
+    for (const [id, byDelay] of Object.entries(output.projects)) {
+        for (const [delay, pair] of Object.entries(byDelay)) {
+            const mem = variant => {
+                const memory = pair[variant]?.memory;
+                return memory && memory.samples ? `${fmt(memory.duringDeltaMB)} / ${fmt(memory.after5sDeltaMB)}` : '-';
+            };
+            memoryLines.push(`| ${id} | ${delay} | ${mem('old')} | ${mem('new')} |`);
+        }
+    }
     const lines = [
         '### Rehearsal before/after',
         '',
@@ -242,6 +282,12 @@ function markdownReport(output) {
         ...rows.map(lineFor),
         '',
         `**Geometric-mean ratios:** flag→first ${ratioText(geomean(ratios.flagToFirstMs))}; frames 1–20 ${ratioText(geomean(ratios.frames1_20Ms))}; frames 21–120 ${ratioText(geomean(ratios.frames21_120Ms))}; late ${ratioText(geomean(ratios.lateMs))}.`,
+        '',
+        'Tab memory is the median increase in measured bytes from just after loading, in MiB: while rehearsal may be running / five seconds after it ended.',
+        '',
+        '| id | delay ms | old during / after 5 s | new during / after 5 s |',
+        '| --- | ---: | ---: | ---: |',
+        ...memoryLines,
         ''
     ];
     return lines.join('\n');
@@ -250,9 +296,9 @@ function markdownReport(output) {
 const server = await serve();
 try {
     const runs = [];
-    for (const id of ids) {
+    for (const [projectIndex, id] of ids.entries()) {
         for (let rep = 0; rep < reps; rep++) {
-            const order = rep % 2 ? [...variants].reverse() : variants;
+            const order = (rep + projectIndex) % 2 ? [...variants].reverse() : variants;
             for (const variant of order) {
                 for (const delay of delays) {
                     const memory = rep === 0 && delay === Math.max(...delays);
@@ -282,6 +328,15 @@ try {
                     const values = pick(key);
                     return values.length ? {median: round(median(values)), min: round(Math.min(...values)), max: round(Math.max(...values)), n: values.length} : null;
                 };
+                const memValue = sample => sample ? (sample.processRss ?? sample.measureMemory ?? sample.jsHeap) : null;
+                const memoryRuns = good.filter(run => run.memory);
+                const memoryDelta = key => {
+                    const values = memoryRuns.map(run => {
+                        const before = memValue(run.memory.before), at = memValue(run.memory[key]);
+                        return Number.isFinite(before) && Number.isFinite(at) ? (at - before) / 1048576 : null;
+                    }).filter(Number.isFinite);
+                    return values.length ? round(median(values), 3) : null;
+                };
                 projects[id][delay][variant] = {
                     ok: good.length,
                     flagToFirstMs: stats('flagToFirstMs'),
@@ -289,7 +344,12 @@ try {
                     frames1_20Ms: stats('frames1_20'),
                     frames21_120Ms: stats('frames21_120'),
                     lateMs: stats('late'),
-                    loadMs: stats('loadMs')
+                    loadMs: stats('loadMs'),
+                    memory: {
+                        samples: memoryRuns.length,
+                        duringDeltaMB: memoryDelta('during'),
+                        after5sDeltaMB: memoryDelta('after5s')
+                    }
                 };
             }
         }

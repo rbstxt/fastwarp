@@ -103,6 +103,7 @@ jobs:
       - run: cd tools/ref && npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --only-shell chromium
       - name: Make the pre-rehearsal player
         run: |
+          git fetch --no-tags origin main:refs/remotes/origin/main
           base=$(git merge-base origin/main HEAD)
           rm -rf oldweb
           cp -R web oldweb
@@ -122,6 +123,8 @@ jobs:
             console.log(ids.join(" "));')
           node tools/corpus/fetch.mjs $ids
           node tools/conform/rehearse.mjs --reps "$REPS" --frames 240 --delays 0,2000 --out out/rehearse/all.json $ids
+          first=$(printf '%s' "$ids" | awk '{print $1}')
+          node tools/conform/rehearse-tier.mjs "$first" --out out/rehearse/tier.json
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: rehearse-numbers, path: engine/out/rehearse/*.json, if-no-files-found: ignore }
