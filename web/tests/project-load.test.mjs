@@ -444,16 +444,22 @@ describe('single-pass project inspection', () => {
         assert.equal(invalidPrepared.json.targets[0].lists.numbers[1].length, items.length, 'invalid input was reparsed in full');
     });
 
-    test('visible zipped lists are fully parsed instead of deferred', async () => {
+    test('visible zipped lists are fully parsed while hidden ones stay deferred', async () => {
         const items = scanSizedItems();
+        const hiddenItems = scanSizedItems();
         const withList = JSON.parse(projectText);
-        withList.targets[0].lists = {numbers: ['numbers', items]};
+        withList.targets[0].lists = {
+            numbers: ['numbers', items],
+            hidden: ['hidden', hiddenItems],
+        };
         withList.monitors = [{opcode: 'data_listcontents', id: 'numbers', visible: true}];
         const prepared = await inspectProjectInput(makeDeflatedZip([
             {name: 'project.json', data: Buffer.from(JSON.stringify(withList))},
         ]));
-        assert.equal(prepared.strippedLists, null);
+        assert.equal(prepared.strippedLists?.length, 1);
+        assert.equal(prepared.strippedLists[0].id, 'hidden');
         assert.equal(prepared.json.targets[0].lists.numbers[1].length, items.length);
+        assert.equal(prepared.json.targets[0].lists.hidden[1].length, 0);
     });
 
     test('visible lists are not deferred, and asynchronous hydration reads original bytes once needed', async () => {

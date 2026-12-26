@@ -539,6 +539,22 @@ function findProjectEntry(entries) {
 // Parse project.json without materializing very large list contents. The scanner validates the
 // complete JSON byte stream first; only a visible list monitor forces the ordinary full parse,
 // because those values are part of the initial scratch-vm state.
+function copyBytesWithoutRanges(bytes, ranges) {
+    const sorted = [...ranges].sort((a, b) => a.start - b.start);
+    let outLength = bytes.length;
+    for (const item of sorted) outLength -= item.end - item.start;
+    const out = new Uint8Array(outLength);
+    let from = 0;
+    let to = 0;
+    for (const item of sorted) {
+        out.set(bytes.subarray(from, item.start), to);
+        to += item.start - from;
+        from = item.end;
+    }
+    out.set(bytes.subarray(from), to);
+    return out;
+}
+
 function parseProjectJsonSkippingLargeLists(projectBytes) {
     const full = () => ({json: parseProjectJsonBytes(projectBytes), strippedLists: null});
     // Below a few MiB the extra whole-file scan can cost more time than the list values cost
@@ -552,7 +568,14 @@ function parseProjectJsonSkippingLargeLists(projectBytes) {
     for (const monitor of json?.monitors || []) {
         if (monitor?.opcode === 'data_listcontents' && monitor.visible) visible.add(monitor.id);
     }
-    if (scanned.stripped.some(item => visible.has(item.id))) return full();
+    const hidden = scanned.stripped.filter(item => !visible.has(item.id));
+    if (hidden.length === 0) return full();
+    if (hidden.length !== scanned.stripped.length) {
+        // A visible monitor needs its initial rows, but visibility must not force every hidden
+        // multimillion-row list in the same project back into scratch-vm's initial object.
+        const partialBytes = copyBytesWithoutRanges(projectBytes, hidden);
+        return {json: parseProjectJsonBytes(partialBytes), strippedLists: hidden};
+    }
     return {json, strippedLists: scanned.stripped};
 }
 
