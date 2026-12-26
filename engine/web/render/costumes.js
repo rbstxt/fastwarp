@@ -216,13 +216,6 @@ export class CostumeStore {
         this.atlasCanvas = null;
         this.atlasCtx = null;
         this.normalizedSvgs = new Map();
-        this.outlineWorker = null;
-        this.outlineWorkerBad = false;
-        this.outlineCallbacks = new Map();
-        this.outlineMessage = 0;
-        this.outlineJobs = new Set();
-        this.outlineTail = null;
-        this.outlineGeneration = 0;
         this.onSpare = null;
         this.onDeleteTexture = null;
         this.disposed = false;
@@ -610,104 +603,6 @@ export class CostumeStore {
         return [left, top, width, height, Math.ceil(box[2] * width) - left, Math.ceil(box[3] * height) - top];
     }
 
-    _outlineWorkerAvailable () {
-        return typeof Worker === 'function' && typeof OffscreenCanvas === 'function' &&
-            typeof createImageBitmap === 'function' && !this.outlineWorkerBad;
-    }
-
-    _getOutlineWorker () {
-        if (!this._outlineWorkerAvailable()) return null;
-        if (this.outlineWorker) return this.outlineWorker;
-        try {
-            const worker = new Worker(new URL('./outline-worker.js', import.meta.url));
-            worker.addEventListener('message', event => {
-                const {id, ok, pixels, error} = event.data;
-                const callback = this.outlineCallbacks.get(id);
-                if (!callback) return;
-                this.outlineCallbacks.delete(id);
-                if (ok) callback.resolve(new Uint8ClampedArray(pixels));
-                else callback.reject(new Error(error));
-            });
-            worker.addEventListener('error', () => {
-                this.outlineWorkerBad = true;
-                for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the outline worker stopped'));
-                this.outlineCallbacks.clear();
-            });
-            this.outlineWorker = worker;
-            return worker;
-        } catch (error) {
-            this.outlineWorkerBad = true;
-            return null;
-        }
-    }
-
-    _copyOutlineInWorker (bitmap, width, height, nearest) {
-        const worker = this._getOutlineWorker();
-        if (!worker) return Promise.reject(new Error('no outline worker'));
-        return new Promise((resolve, reject) => {
-            const id = ++this.outlineMessage;
-            this.outlineCallbacks.set(id, {resolve, reject});
-            try {
-                worker.postMessage({id, bitmap, width, height, nearest}, [bitmap]);
-            } catch (error) {
-                this.outlineCallbacks.delete(id);
-                reject(error);
-            }
-        });
-    }
-
-    // Rasterizes on the main thread exactly as the synchronous path does, then lets a worker do
-    // the copy whose pixels are read back. The expensive GPU wait leaves the main thread. Each
-    // picture still waits for the picture before it, as it did when the whole loop was synchronous:
-    // embedded raster images decode while that work is in flight, and the order of canvas draws
-    // cannot change their pixels.
-    _prepareOutlineInWorker (costume, scale) {
-        const generation = this.outlineGeneration, nearest = !costume.photo, previous = this.outlineTail;
-        const done = (async () => {
-            try {
-                if (previous) await previous;
-                if (generation !== this.outlineGeneration) return;
-                const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
-                const canvas = this._rasterizeSvgMIP(costume, scale);
-                if (!canvas) return;
-                const bitmap = await createImageBitmap(canvas);
-                if (generation !== this.outlineGeneration) {
-                    bitmap.close();
-                    return;
-                }
-                const pixels = await this._copyOutlineInWorker(bitmap, width, height, nearest);
-                if (generation !== this.outlineGeneration || costume.silhouetteScale || costume.early) return;
-                const silhouette = new Silhouette();
-                silhouette.updatePixels(width, height, pixels);
-                costume.early = {scale, silhouette};
-            } catch (error) {
-                // No worker, as in a page opened from a file: read it here, still before a sprite asks.
-                if (generation === this.outlineGeneration && !costume.silhouetteScale && !costume.early) {
-                    try {
-                        costume.early = {scale, silhouette: this._outline(costume, scale)};
-                    } catch (_) { /* read when a sprite asks, as before */ }
-                }
-            }
-        })();
-        this.outlineJobs.add(done);
-        this.outlineTail = done;
-        done.then(() => this.outlineJobs.delete(done));
-    }
-
-    finishOutlines () {
-        return Promise.all([...this.outlineJobs]);
-    }
-
-    _stopOutlineWorker () {
-        this.outlineGeneration++;
-        for (const callback of this.outlineCallbacks.values()) callback.reject(new Error('the costume store was reset'));
-        this.outlineCallbacks.clear();
-        if (this.outlineWorker) this.outlineWorker.terminate();
-        this.outlineWorker = null;
-        this.outlineWorkerBad = false;
-        this.outlineTail = null;
-    }
-
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
     // Makes one more in full size, the size most questions ask for. False when none is left.
     prepareOutline () {
@@ -717,8 +612,7 @@ export class CostumeStore {
             if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
                 costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
             this.outlineRoom -= size;
-            if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);
-            else costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
+            costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
             return true;
         }
         return false;
@@ -899,7 +793,6 @@ export class CostumeStore {
     dispose () {
         if (this.disposed) return;
         this.disposed = true;
-        this._stopOutlineWorker();
         this.dropQueries();
         for (const holder of this.holders) {
             if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
