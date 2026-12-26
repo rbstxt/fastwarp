@@ -100,22 +100,31 @@ const DRAG_DISTANCE=3,DRAG_HOLD_MS=400
     pointer(0, 0);
   };
 
-import {analyze,start,stop} from './profile.mjs'
+import {names,analyze} from './profile.mjs'
 analyze(project)
-for(const mode of ['off']){
+for(const mode of ['checkReuse','off','reuse']){
 let seed=1
 const env={log(){},random:()=> (seed=seed*16807%2147483647)/2147483647,[mode]:true}
-const {runtime,timing}=await loadProjectData({projectBytes:Buffer.from(JSON.stringify(project)),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
+const {runtime,timing,info}=await loadProjectData({projectBytes:read(dir+'/project.json'),assetBytes:async a=>fs.existsSync(dir+'/assets/'+a)?read(dir+'/assets/'+a):null,rtBytes:read('dist/rt.wasm'),bwcBytes:read('dist/bwc.wasm'),renderer:fallback(null),audio:new Audio({headless:true}),monitors:null,env})
 const ctx={runtime,interval:1000/(recording?.framerate||30)}
-let next=0,ms=0
+let next=0,ms=0,frames=0
 if(recording){setupBWInput(ctx,recording);runtime.scheduler.timer={start(){},time:()=>0,timeElapsed:()=>0}}
 else runtime.greenFlag()
 for(let f=0;f<240;f++){
  if(recording){ctx.frame=f;runtime.scheduler.passLimit=recording.passes[f]??1
- while(recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
- if(f===60)await start();const t=performance.now();runtime.step();if(f>=60)ms+=performance.now()-t
+ while(f<2&&recording.inputs[next]?.frame<=f)ctx.apply(recording.inputs[next++]);ctx.mouseHold()}
+ const before=runtime.projectExports.reuse_hits?.value
+ const start=performance.now();runtime.step();if(f>=60){ms+=performance.now()-start;if(runtime.projectExports.reuse_hits?.value!==before)frames++}
  await new Promise(r=>setImmediate(r))
 }
-await stop(id,ms/180)
+console.log('RESULT',id,frames,['off','reuse','checkReuse'].indexOf(mode),240,+!!recording,(ms/180).toFixed(5),timing.compile.toFixed(3),Number(runtime.projectExports.reuse_hits?.value??0),+!!runtime.projectExports.reuse_hits)
+if(info.records){
+ const mem=new DataView(runtime.memory.buffer),get=a=>mem.getUint32(a,true),addr={}
+ for(const z of runtime.targets)for(const e of [...z.info.variables,...z.info.lists])addr[z.variableAddress(e)]=names.get(e.id)||0
+ for(let d=info.records+16;d<info.records+info.recordBytes;d+=get(d+36)){
+ const a=[];for(let i=0;i<get(d);i++){const h=d+768+i*64;a.push([addr[get(h)]||0,get(h+4),get(h+52)].join('.'))}
+ console.log('UNIT',id,get(d+28),get(d+40),get(d+24),get(d+12),get(d+20),get(d+8),get(d+748),get(d+752),...a)
+ }
+}
 }
 process.exit()

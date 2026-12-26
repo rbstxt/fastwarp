@@ -58,3 +58,4 @@ export async function stop(id,ms){
  for(const u of units.sort((a,b)=>b.amt-a.amt).slice(0,5))console.log('PROC',id,u.n,(100*u.amt/total).toFixed(2),(100*u.self/total).toFixed(2),u.loops||0,...u.row)
  S.disconnect()
 }
+export {names}
