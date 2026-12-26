@@ -378,6 +378,56 @@ const micro = async page => {
         // An empty frame's sync, for scale.
         time('idle-sync', () => {});
         time('idle-sync2', () => {});
+        // Instanced drawing, the shape of a pen-line heavy frame: 75k instances of a small quad
+        // through a trivial shader into a 480x360 offscreen target.
+        {
+            const fb = gl.createFramebuffer(), rb = gl.createRenderbuffer();
+            gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA8, 480, 360);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, rb);
+            const vs = gl.createShader(gl.VERTEX_SHADER);
+            gl.shaderSource(vs, '#version 300 es\nlayout(location=0) in vec2 p; layout(location=1) in vec4 xy; void main(){vec2 o=xy.xy*0.001; gl_Position=vec4(p*0.01+o-1.0,0.0,1.0);}');
+            gl.compileShader(vs);
+            const fs = gl.createShader(gl.FRAGMENT_SHADER);
+            gl.shaderSource(fs, '#version 300 es\nprecision mediump float; out vec4 c; void main(){c=vec4(1.0,0.0,0.0,0.5);}');
+            gl.compileShader(fs);
+            const pr = gl.createProgram();
+            gl.attachShader(pr, vs); gl.attachShader(pr, fs); gl.linkProgram(pr); gl.useProgram(pr);
+            const quad = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, quad);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0,0, 1,0, 0,1, 1,1]), gl.STATIC_DRAW);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+            const inst = gl.createBuffer();
+            gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+            gl.bufferData(gl.ARRAY_BUFFER, 75600 * 16, gl.STREAM_DRAW);
+            gl.bufferSubData(gl.ARRAY_BUFFER, 0, new Uint8Array(75600 * 16));
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, 0);
+            gl.vertexAttribDivisor(1, 1);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+            time('draw75k-first', () => gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 75600));
+            time('draw75k-again', () => gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 75600));
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        }
+        // A fence and a wait on it, which FastWarp does every frame and the rival never does.
+        time('fence-wait', () => {
+            const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+            gl.clientWaitSync(fence, 0, 1000000000);
+            gl.deleteSync(fence);
+        });
+        // An occlusion query cycle with its result read, the shape of the pen settling and
+        // full-solid tests.
+        {
+            const q = gl.createQuery();
+            gl.beginQuery(gl.ANY_SAMPLES_PASS, q);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.endQuery(gl.ANY_SAMPLES_PASS);
+            time('query-result', () => { gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE); gl.getQueryParameter(q, gl.QUERY_RESULT); });
+            gl.deleteQuery(q);
+        }
         return out;
     });
 };
