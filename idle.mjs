@@ -4,7 +4,7 @@ import {chromium} from 'playwright';
 import {execFileSync} from 'node:child_process';
 
 const id = process.argv[2];
-const ORDER = +process.argv[3] % 2 ? ['rival', 'fast'] : ['fast', 'rival'];
+const ORDER = +process.argv[3] % 2 ? ['branch', 'main'] : ['main', 'branch'];
 const WARM_MS = 2000;
 const MEASURE_MS = 6000;
 const WANT_FRAMES = 300;
@@ -70,9 +70,8 @@ const open = async url => {
     return page;
 };
 
-const engines = {
-    fast: async () => {
-        const page = await open(`http://localhost:8124/${id}?fps=60`);
+const fastEngine = port => async () => {
+        const page = await open(`http://localhost:${port}/${id}?fps=60`);
         await page.waitForFunction(() => document.body.innerText.includes('Project loaded'), null, {timeout: 60000, polling: 200});
         await page.waitForTimeout(2500);
         await page.evaluate(() => {
@@ -160,61 +159,11 @@ const engines = {
             };
         });
         return page;
-    },
-    rival: async () => {
-        const page = await open(`http://localhost:8137/web/?fps=60#${id}`);
-        await page.waitForFunction(() => !document.getElementById('start').hidden, null, {timeout: 60000, polling: 200});
-        await page.waitForTimeout(2500);
-        await page.evaluate(() => {
-            const {player, canvas} = __cur();
-            const px = new Uint8Array(4);
-            const step = player.step.bind(player);
-            const draw = player.draw.bind(player);
-            canvas.width = player.width;
-            canvas.height = player.height;
-            window.t0 = performance.now();
-            player.renderer.invalidate();
-            player.draw();
-            const gl = player.renderer.gl;
-            let started = 0;
-            let scriptDone = 0;
-            player.step = () => {
-                started = performance.now();
-                step();
-                scriptDone = performance.now();
-            };
-            player.draw = () => {
-                window.__beginOps();
-                const result = draw();
-                const drawEnd = performance.now();
-                gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
-                const readback = performance.now() - drawEnd;
-                window.__recordOp('readback', readback);
-                const ops = window.__finishOps();
-                if (window.frameRows) frameRows.push({
-                    at: +(started - t0).toFixed(1),
-                    script: +(scriptDone - started).toFixed(4),
-                    total: +(performance.now() - started).toFixed(4),
-                    readback: +readback.toFixed(4),
-                    drawCpu: +(drawEnd - scriptDone).toFixed(4),
-                    ops
-                });
-                window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
-                return result;
-            };
-            window.go = () => {
-                window.frameRows = [];
-                window.t0 = performance.now();
-                document.getElementById('start').hidden = true;
-                return player.greenFlag();
-            };
-            window.reset = () => {
-                window.frameRows = [];
-                window.t0 = performance.now();
-            };
-        });
-        return page;
-    }
+};
+
+const engines = {
+    main: fastEngine(8124),
+    branch: fastEngine(8125)
 };
 
 const aggregate = frames => {
