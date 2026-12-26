@@ -427,7 +427,9 @@
         return r;
       };
     } else {
-      runtime.drawFrame = () => {};
+      // The host throws the pen commands of a frame away once they are drawn. Without that the buffer grows
+      // through the whole replay, and copying it would count as script time.
+      runtime.drawFrame = () => { runtime.rt.rt_cmd_reset?.(); };
     }
     ctx.drawTarget = () => { if (withDrawing) runtime.drawFrame(); };
     ctx.finishGpu = () => {
