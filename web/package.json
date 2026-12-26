@@ -14,6 +14,7 @@
     "@turbowarp/sbdl": "7.0.0",
     "@turbowarp/scratch-storage": "^2.2.0",
     "@turbowarp/scratch-svg-renderer": "^1.1.0",
+    "pako": "1.0.11",
     "papaparse": "5.3.0",
     "scratch-audio": "https://codeload.github.com/TurboWarp/scratch-audio/tar.gz/dc47bf3bc177289531ed8a4fb616fed895dc303a",
     "scratch-render": "https://codeload.github.com/TurboWarp/scratch-render/tar.gz/655edeb5a7b107aa26fb02a3beb0bbcfb8c350ff",

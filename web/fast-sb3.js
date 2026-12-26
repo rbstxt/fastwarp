@@ -4,14 +4,115 @@
 // validation, and true MD5 asset caching.
 // Falls back to vm.loadProject(data) for SB1/SB2/JSON/Zip64/non-standard inputs.
 
+import pako from 'pako';
 import validate from 'scratch-parser/lib/validate.js';
+import sb3Validators from 'scratch-parser/lib/generated/sb3_validators.js';
 import {
     guardProjectInput,
     guardSpriteJson,
     isSpriteJsonName,
 } from './project-guard.js';
-import {parseProjectJsonBytes, parseProjectJsonText} from './sb3-json.js';
+import {parseProjectJsonBytes, parseProjectJsonText, hasBackspaceControlEscapes} from './sb3-json.js';
+import {hasUnsafeVariableIds, installLazyBlocks, installLazyLists, takeLazyBlocks, takeLazyLists} from './lazy-vm-blocks.js';
 import {perfMark, perfSpan} from './perf-marks.js';
+
+
+// scratch-parser's validate() first tries the SB3 schema, then may repair the input in place
+// through sb3fix and validate it again. Repaired projects must compile the repaired object, not
+// the bytes in their container. Record each object's first schema result by wrapping the pinned
+// generated validator once; validate() reads validators.project at call time.
+const firstSb3SchemaResults = new WeakMap();
+if (typeof sb3Validators.project === 'function' && !sb3Validators.project._rwRecordsFirstResult) {
+    const inner = sb3Validators.project;
+    const wrapped = function projectValidatorWithFirstResult(data, ...args) {
+        const valid = inner.call(this, data, ...args);
+        wrapped.errors = inner.errors;
+        if (data && typeof data === 'object' && !firstSb3SchemaResults.has(data)) {
+            firstSb3SchemaResults.set(data, Boolean(valid));
+        }
+        return valid;
+    };
+    wrapped._rwRecordsFirstResult = true;
+    sb3Validators.project = wrapped;
+}
+
+// scratch-parser/lib/validate.js hasDuplicate/deepEqual, duplicated here because validate()
+// treats duplicates as invalid but does not expose whether that was why sb3fix ran.
+const validationDeepEqual = (a, b) => {
+    if (a === b) return true;
+    const isArrayA = Array.isArray(a);
+    if (isArrayA !== Array.isArray(b)) return false;
+    if (isArrayA) return a.length === b.length && a.every((item, i) => validationDeepEqual(item, b[i]));
+    if (a instanceof Object && b instanceof Object) {
+        const keys = Object.keys(a);
+        return keys.length === Object.keys(b).length && keys.every(key => (
+            Object.prototype.hasOwnProperty.call(b, key) && validationDeepEqual(a[key], b[key])
+        ));
+    }
+    return false;
+};
+
+const hasDuplicateAssetItems = items => {
+    const groups = Object.create(null);
+    for (const item of items || []) {
+        const key = `${item.assetId}/${item.name}`;
+        const group = groups[key];
+        if (!group) {
+            groups[key] = [item];
+        } else if (group.some(other => validationDeepEqual(item, other))) {
+            return true;
+        } else {
+            group.push(item);
+        }
+    }
+    return false;
+};
+
+const hasDuplicateAssets = input => (input?.targets || []).some(target => (
+    hasDuplicateAssetItems(target?.costumes) || hasDuplicateAssetItems(target?.sounds)
+));
+
+
+// scratch-vm changes some otherwise-valid project data while it hydrates it. Original container
+// bytes may be compiled only when none of those changes can affect what the engine sees. Edge
+// projects keep the slower serialize path instead of approximating them.
+function canCompileOriginalBytes(json) {
+    if (hasUnsafeVariableIds(json)) return false;
+    const spriteNames = new Set();
+    for (const target of json?.targets || []) {
+        if (!target || typeof target !== 'object') return false;
+        if (!target.isStage) {
+            if (spriteNames.has(target.name)) return false;
+            spriteNames.add(target.name);
+        }
+        // installTargets() reduces layer orders before serialization. Raw values are equivalent
+        // only when every target has one, because their relative order is then already explicit.
+        if (typeof target.layerOrder !== 'number' || !Number.isFinite(target.layerOrder)) return false;
+        // parseScratchObject wrap-clamps direction into [-179, 180]. Values inside the interval
+        // are already exact; outside ones would change.
+        if (typeof target.direction === 'number' && (target.direction < -179 || target.direction > 180)) return false;
+        // The engine clamps currentCostume the same way in its target record, but target info
+        // also uses the serialized value to choose the first costume to open.
+        if (
+            typeof target.currentCostume === 'number' &&
+            (target.currentCostume < 0 || target.currentCostume >= (target.costumes || []).length)
+        ) return false;
+        for (const costume of target.costumes || []) {
+            // loadCostume() derives missing rotation centers from the rendered asset. Bitmap
+            // resolution is normalized to 2 as well, so only the standard already-normalized
+            // form is byte-equivalent.
+            if (typeof costume.rotationCenterX !== 'number' || typeof costume.rotationCenterY !== 'number') return false;
+            if (costume.dataFormat !== 'svg' && costume.bitmapResolution !== 2) return false;
+        }
+        for (const sound of target.sounds || []) {
+            // Deferred audio decoding uses the serialized rate/count verbatim. Missing or empty
+            // metadata is replaced by a one-sample placeholder in scratch-vm.
+            if (!Number.isInteger(sound.rate) || sound.rate <= 0) return false;
+            if (!Number.isInteger(sound.sampleCount) || sound.sampleCount <= 0) return false;
+        }
+    }
+    return true;
+}
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -128,6 +229,37 @@ async function inflateRawNative(compressed, expectedSize) {
         offset += chunk.byteLength;
     }
     return out;
+}
+
+function compressedEntryCopy(bytes, entry) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const off = entry.localOffset;
+    if (off + 30 > bytes.byteLength || view.getUint32(off, true) !== LOCAL_SIG) return null;
+    const nameLen = view.getUint16(off + 26, true);
+    const extraLen = view.getUint16(off + 28, true);
+    const dataStart = off + 30 + nameLen + extraLen;
+    const dataEnd = dataStart + entry.compSize;
+    if (dataEnd > bytes.byteLength) return null;
+    return {
+        method: entry.method,
+        uncompressedSize: entry.uncompSize,
+        // Compressed project JSON is tiny beside the archive and beside its inflated text. Keep
+        // only this slice so deferred work can read the original bytes without pinning assets.
+        data: bytes.slice(dataStart, dataEnd),
+    };
+}
+
+async function readCompressedEntryCopy(copy) {
+    if (!copy) return null;
+    if (copy.method === 0) return copy.data;
+    return inflateRawNative(copy.data, copy.uncompressedSize);
+}
+
+function readCompressedEntryCopySync(copy) {
+    if (!copy) return null;
+    if (copy.method === 0) return copy.data;
+    const inflated = pako.inflateRaw(copy.data);
+    return inflated.byteLength === copy.uncompressedSize ? inflated : null;
 }
 
 function createFastZip(bytes, entries) {
@@ -368,9 +500,16 @@ export async function inspectProjectInput(data, preloadedJson = null) {
         const fastZip = createFastZip(bytes, entries);
         const parseStart = perfMark('sb3-parse-start');
         try {
-            const text = await fastZip.file(projectEntry.name).async('string');
-            prepared.json = parseProjectJsonText(text);
+            const projectBytes = await fastZip.file(projectEntry.name).async('uint8array');
+            prepared.jsonBytes = projectBytes;
+            prepared.json = parseProjectJsonBytes(projectBytes);
             prepared.fastZip = fastZip;
+            const compressedProject = compressedEntryCopy(bytes, projectEntry);
+            prepared.readOriginalBytes = compressedProject ? async () => readCompressedEntryCopy(compressedProject) : null;
+            prepared.readOriginalBytesSync = compressedProject ? () => readCompressedEntryCopySync(compressedProject) : null;
+            // The first compile can reuse the bytes already inflated for parsing; the long-lived
+            // lazy reader above cannot, because it must not pin the uncompressed project text.
+            prepared.readCompileBytes = async () => projectBytes;
         } catch {
             return prepared;
         }
@@ -381,6 +520,15 @@ export async function inspectProjectInput(data, preloadedJson = null) {
         // start with their own signature and stay on vm.loadProject.
         if (preloadedJson && typeof preloadedJson === 'object' && !Array.isArray(preloadedJson)) {
             prepared.json = preloadedJson;
+            const exactBytes = data instanceof ArrayBuffer
+                ? new Uint8Array(data)
+                : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+            prepared.jsonBytes = exactBytes.byteOffset === 0 && exactBytes.byteLength === exactBytes.buffer.byteLength
+                ? exactBytes : exactBytes.slice();
+            const originalBytes = prepared.jsonBytes;
+            prepared.readOriginalBytes = async () => originalBytes;
+            prepared.readOriginalBytesSync = () => originalBytes;
+            prepared.readCompileBytes = async () => originalBytes;
             perfMark('sb3-parse-end');
         } else {
             const bytes = data instanceof ArrayBuffer
@@ -392,7 +540,13 @@ export async function inspectProjectInput(data, preloadedJson = null) {
             if (bytes[i] !== 0x7b) return prepared;
             const parseStart = perfMark('sb3-parse-start');
             try {
-                prepared.json = parseProjectJsonBytes(bytes);
+                prepared.jsonBytes = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+                    ? bytes : bytes.slice();
+                const originalBytes = prepared.jsonBytes;
+                prepared.readOriginalBytes = async () => originalBytes;
+                prepared.readOriginalBytesSync = () => originalBytes;
+                prepared.readCompileBytes = async () => originalBytes;
+                prepared.json = parseProjectJsonBytes(prepared.jsonBytes);
             } catch {
                 return prepared;
             }
@@ -403,6 +557,10 @@ export async function inspectProjectInput(data, preloadedJson = null) {
     if (!prepared.json || typeof prepared.json !== 'object' || Array.isArray(prepared.json)) {
         prepared.json = null;
         prepared.fastZip = null;
+        prepared.jsonBytes = null;
+        prepared.readOriginalBytes = null;
+        prepared.readOriginalBytesSync = null;
+        prepared.readCompileBytes = null;
     }
     return prepared;
 }
@@ -413,8 +571,12 @@ export async function inspectProjectInput(data, preloadedJson = null) {
  * Returns `'loaded'` if loaded via the fast path, `'aborted'` if cancelled by `precheck`, and
  * `'fallback'` if the caller should fall back to `vm.loadProject(data)`.
  */
-export async function tryFastLoadProject(vm, prepared, precheck = null) {
+export async function tryFastLoadProject(vm, prepared, precheck = null, {lazyBlocks = false} = {}) {
     if (!prepared?.json || !Array.isArray(prepared.json.targets)) return 'fallback';
+
+    // Duplicates make validate() run the in-place repairer even when the schema itself passes.
+    // Remember them before repair so original bytes are compiled only for truly untouched input.
+    const duplicatesBeforeValidation = hasDuplicateAssets(prepared.json);
 
     // Validate (and automatically repair via @turbowarp/sb3fix when possible).
     let validated;
@@ -464,9 +626,33 @@ export async function tryFastLoadProject(vm, prepared, precheck = null) {
         };
     }
 
+    // When the first schema pass accepted the parsed object and no duplicate-asset repair
+    // could have run, validation's only mutation is the ignored top-level projectVersion.
+    // The bytes read from the container then exactly describe the installed project. The
+    // engine can compile those bytes later instead of serializing scratch-vm's hydrated
+    // blocks back to JSON. Backspace escapes are not equivalent: scratch-parser strips
+    // those control characters before JSON.parse, so such projects keep the serialize path.
+    const originalBytesExact = validated === prepared.json &&
+        prepared.jsonBytes &&
+        typeof prepared.readOriginalBytes === 'function' &&
+        firstSb3SchemaResults.get(prepared.json) === true &&
+        !duplicatesBeforeValidation &&
+        !hasBackspaceControlEscapes(prepared.jsonBytes);
+    if (originalBytesExact && canCompileOriginalBytes(validated)) {
+        prepared.compileOriginalBytes = true;
+    }
+
+    const lazyBlockData = lazyBlocks ? takeLazyBlocks(validated) : null;
+    // Deferred list contents are read back from the container bytes. Unlike lazy blocks, whose
+    // serialized objects are still held for synchronous reconstruction, this path therefore
+    // requires exact original bytes.
+    const lazyListData = lazyBlocks && originalBytesExact ? takeLazyLists(validated) : null;
+
     try {
         const deserializeStart = perfMark('sb3-deserialize-start');
         await vm.deserializeProject(validated, prepared.fastZip);
+        if (lazyBlockData) installLazyBlocks(vm, lazyBlockData, validated.extensionURLs);
+        if (lazyListData) installLazyLists(vm, lazyListData, prepared.readOriginalBytes, prepared.readOriginalBytesSync);
         perfSpan('sb3-deserialize', deserializeStart);
         vm.runtime.handleProjectLoaded();
         perfMark('sb3-deserialize-end');

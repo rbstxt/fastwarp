@@ -14,6 +14,7 @@ import {blockEventInvalidationScope, connectEvents} from './events.js';
 import {inspectProjectInput, tryFastLoadProject} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
+import {hydrateLazyVmBlocks, hydrateLazyVmLists} from './lazy-vm-blocks.js';
 import {perfMark, perfSpan} from './perf-marks.js';
 import {localizeDefaultProject} from './default-project/names.js';
 import {
@@ -732,10 +733,13 @@ export function createHost(editorCanvas) {
      * (web/project-guard.js documents #700594743); "See inside" and a direct editor URL are the
      * only paths that do it. `invalidateWorkspaceCache` drops any frame cached for another mode.
      */
-    function emitWorkspaceForEditor() {
+    async function emitWorkspaceForEditor() {
         if (!loads.canUseVm()) return;
         invalidateWorkspaceCache();
         try {
+            await hydrateLazyVmBlocks(vm);
+            await hydrateLazyVmLists(vm);
+            if (!loads.canUseVm()) return;
             vm.emitWorkspaceUpdate();
         } catch (error) {
             if (error instanceof ProjectRejected) {
@@ -940,7 +944,7 @@ export function createHost(editorCanvas) {
 
         const fastStatus = inspected
             ? await tryFastLoadProject(vm, inspected, json =>
-                loads.isCurrent(load) && security.precheckProjectJson(json))
+                loads.isCurrent(load) && security.precheckProjectJson(json), {lazyBlocks: !inEditor})
             : 'fallback';
         if (!loads.isCurrent(load) || fastStatus === 'aborted') return;
         if (fastStatus !== 'loaded') {
@@ -950,6 +954,7 @@ export function createHost(editorCanvas) {
             if (!loads.isCurrent(load)) return;
         }
         perfMark('install-deserialize-end');
+        blood.setProjectBytes?.(fastStatus === 'loaded' && inspected?.compileOriginalBytes ? inspected.readCompileBytes ?? inspected.readOriginalBytes : null);
         const wasEditor = inEditor;
         renderer.draw();
         perfMark('install-draw-end');

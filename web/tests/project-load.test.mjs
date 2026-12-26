@@ -16,6 +16,7 @@ import {parseProjectJsonBytes, parseProjectJsonText, stripBackspaceControlChars}
 import {ProjectRejected, scanZipEntries} from '../project-guard.js';
 import {connectEvents} from '../events.js';
 import {inspectProjectInput, tryFastLoadProject} from '../fast-sb3.js';
+import {hydrateLazyVmLists, hydrateLazyVmListsNow} from '../lazy-vm-blocks.js';
 import {fastViewBox} from '../../engine/web/render/svg/fast-viewbox.js';
 
 const project = {
@@ -28,7 +29,14 @@ const project = {
         blocks: {},
         comments: {},
         currentCostume: 0,
-        costumes: [],
+        costumes: [{
+            name: 'backdrop1',
+            dataFormat: 'svg',
+            assetId: 'cd21514d0531fdffb22204e0ec5ed84a',
+            md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg',
+            rotationCenterX: 240,
+            rotationCenterY: 180,
+        }],
         sounds: [],
         volume: 100,
         layerOrder: 0,
@@ -334,6 +342,75 @@ describe('single-pass project inspection', () => {
         assert.equal(prepared.json.foo, 1);
         const vm = {runtime: {storage: {}}, async deserializeProject() { assert.fail('no deserialize'); }};
         assert.equal(await tryFastLoadProject(vm, prepared), 'fallback');
+    });
+
+    test('exact deflated project bytes can compile and rehydrate deferred hidden lists', async () => {
+        const items = Array.from({length: 1200}, (_, index) => index);
+        const withList = JSON.parse(projectText);
+        withList.targets[0].lists = {numbers: ['numbers', items]};
+        const text = JSON.stringify(withList);
+        const zip = makeDeflatedZip([{name: 'project.json', data: Buffer.from(text)}]);
+        const prepared = await inspectProjectInput(zip);
+        assert.equal(await prepared.readOriginalBytes().then(bytes => new TextDecoder().decode(bytes)), text);
+        assert.equal(new TextDecoder().decode(prepared.readOriginalBytesSync()), text);
+
+        const target = {isOriginal: true, variables: {}};
+        const vm = {
+            runtime: {
+                storage: {},
+                targets: [],
+                handleProjectLoaded() {},
+            },
+            async deserializeProject(json) {
+                assert.equal(json.targets[0].lists.numbers[1].length, 0, 'the hidden list is empty before deserialize');
+                target.variables.numbers = {value: json.targets[0].lists.numbers[1]};
+                this.runtime.targets.push(target);
+            },
+        };
+        const status = await tryFastLoadProject(vm, prepared, null, {lazyBlocks: true});
+        assert.equal(status, 'loaded');
+        assert.equal(prepared.compileOriginalBytes, true);
+        assert.equal(target.variables.numbers.value.length, 0);
+        assert.ok(vm._rwLazyLists, 'the original values are still deferred');
+
+        hydrateLazyVmListsNow(vm);
+        assert.deepEqual(target.variables.numbers.value, items);
+        assert.equal(vm._rwLazyLists, undefined);
+    });
+
+    test('visible lists are not deferred, and asynchronous hydration reads original bytes once needed', async () => {
+        const items = Array.from({length: 1100}, (_, index) => `item${index}`);
+        const withList = JSON.parse(projectText);
+        withList.targets[0].lists = {numbers: ['numbers', items]};
+        withList.monitors = [{opcode: 'data_listcontents', id: 'numbers', visible: true}];
+        const prepared = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(withList)));
+        const target = {isOriginal: true, variables: {}};
+        const vm = {
+            runtime: {storage: {}, targets: [], handleProjectLoaded() {}},
+            async deserializeProject(json) {
+                assert.equal(json.targets[0].lists.numbers[1].length, items.length, 'visible lists stay installed');
+                target.variables.numbers = {value: json.targets[0].lists.numbers[1]};
+                this.runtime.targets.push(target);
+            },
+        };
+        assert.equal(await tryFastLoadProject(vm, prepared, null, {lazyBlocks: true}), 'loaded');
+        assert.equal(vm._rwLazyLists, undefined);
+
+        // A hidden list in the same bare input is restored through the async byte reader.
+        withList.monitors[0].visible = false;
+        const prepared2 = await inspectProjectInput(new TextEncoder().encode(JSON.stringify(withList)));
+        const target2 = {isOriginal: true, variables: {}};
+        const vm2 = {
+            runtime: {storage: {}, targets: [], handleProjectLoaded() {}},
+            async deserializeProject(json) {
+                target2.variables.numbers = {value: json.targets[0].lists.numbers[1]};
+                this.runtime.targets.push(target2);
+            },
+        };
+        assert.equal(await tryFastLoadProject(vm2, prepared2, null, {lazyBlocks: true}), 'loaded');
+        assert.equal(target2.variables.numbers.value.length, 0);
+        await hydrateLazyVmLists(vm2, {useEngine: false});
+        assert.deepEqual(target2.variables.numbers.value, items);
     });
 
     test('duplicated archive entries are rejected before any project.json parse', async () => {

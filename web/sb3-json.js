@@ -20,6 +20,33 @@ export function stripBackspaceControlChars(input) {
     });
 }
 
+
+/**
+ * Whether these bytes contain a JSON backspace escape that scratch-parser strips before
+ * parsing. UTF-8 continuation bytes never equal ASCII quote or backslash bytes, so scanning
+ * bytes directly sees the same escape runs as the decoded text. Only an odd backslash run
+ * escapes the control character; even runs leave a literal slash sequence behind.
+ */
+export function hasBackspaceControlEscapes(bytes) {
+    for (let at = 0; at < bytes.length; at++) {
+        if (bytes[at] !== 0x5c) continue;
+        let end = at;
+        while (end < bytes.length && bytes[end] === 0x5c) end++;
+        if ((end - at) % 2 === 1) {
+            if (bytes[end] === 0x62) return true; // b
+            if (
+                bytes[end] === 0x75 && // u0008
+                bytes[end + 1] === 0x30 &&
+                bytes[end + 2] === 0x30 &&
+                bytes[end + 3] === 0x30 &&
+                bytes[end + 4] === 0x38
+            ) return true;
+        }
+        at = end;
+    }
+    return false;
+}
+
 /** Parse `project.json` from its decoded UTF-8 text. Throws on malformed JSON. */
 export function parseProjectJsonText(text) {
     return JSON.parse(stripBackspaceControlChars(text));

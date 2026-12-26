@@ -13,6 +13,14 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {
+    eachProjectBlock,
+    hydrateLazyVmBlocks,
+    hydrateLazyVmBlocksNow,
+    hydrateLazyVmLists,
+    hydrateLazyVmListsNow,
+    markLazyListsMaterialized,
+} from '../lazy-vm-blocks.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -71,6 +79,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     let lastPane = 0;
     let glowing = [];
     const refused = {revision: -1, reason: null};
+    let projectBytesSource = null;
 
     const quietly = action => {
         quiet++;
@@ -135,23 +144,19 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     function usesAddonBlocks() {
         const codes = runtime.addonBlocks;
         if (!codes || Object.keys(codes).length === 0) return false;
-        for (const target of runtime.targets) {
-            if (!target.isOriginal) continue;
-            for (const block of Object.values(target.blocks._blocks)) {
-                if (block.opcode === 'procedures_call' && Object.hasOwn(codes, block.mutation?.proccode)) return true;
-            }
-        }
-        return false;
+        let found = false;
+        eachProjectBlock(vm, block => {
+            if (block.opcode === 'procedures_call' && Object.hasOwn(codes, block.mutation?.proccode)) found = true;
+        });
+        return found;
     }
 
     function usesVideoSensing() {
-        for (const target of runtime.targets) {
-            if (!target.isOriginal) continue;
-            for (const block of Object.values(target.blocks._blocks)) {
-                if (String(block.opcode).startsWith('videoSensing_')) return true;
-            }
-        }
-        return false;
+        let found = false;
+        eachProjectBlock(vm, block => {
+            if (String(block.opcode).startsWith('videoSensing_')) found = true;
+        });
+        return found;
     }
 
     // ---- Compiling
@@ -199,7 +204,21 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
         const pairs = runtime.targets.filter(target => target.isOriginal).map(target => ({target, twin: null}));
         const jsonStart = perfMark('blood-tojson-start');
-        const projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+        let projectBytes;
+        if (projectBytesSource?.revision === revision) {
+            // Player loads install a project without editing it. Compiling the bytes that
+            // were read from its container skips scratch-vm's hydration-sensitive serialize
+            // round trip. The compressed source is released after this first compile either way.
+            projectBytes = await projectBytesSource.read();
+            projectBytesSource = null;
+            if (wanted !== state() || session || !projectBytes) return null;
+        } else {
+            // compile() captured scratch-vm's original serializer, so restore deferred player
+            // blocks explicitly before asking it for the edited or repaired project.
+            hydrateLazyVmBlocksNow(vm);
+            await hydrateLazyVmLists(vm, {useEngine: false});
+            projectBytes = new TextEncoder().encode(original.toJSON(undefined, {allowOptimization: false}));
+        }
         perfSpan('blood-tojson', jsonStart);
         perfMark('blood-tojson-end');
         const assetsStart = perfMark('blood-assets-map-start');
@@ -459,6 +478,42 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
     // ---- Keeping both in step
 
+    function copyListValues(current) {
+        const {values} = current.twin;
+        values.refresh();
+        for (const {target, twin} of current.pairs) {
+            for (const list of twin.info.lists ?? []) {
+                const mine = target.variables[list.id];
+                if (!mine) continue;
+                mine.value = twin.readListItems(list, 0, twin.listLength(list));
+                mine._monitorUpToDate = false;
+            }
+        }
+        markLazyListsMaterialized(vm);
+    }
+
+    /**
+     * Copy current list contents out of an active or merely compiled engine project. Entering
+     * the editor uses this instead of the untouched container bytes once scripts may have run.
+     */
+    async function populateLists() {
+        const pending = vm._rwLazyLists;
+        if (session) {
+            pull(true);
+            return true;
+        }
+        let nextPromise = null;
+        if (prepared?.state === state()) nextPromise = prepared.promise;
+        else if (!whyNot() && refused.revision !== revision) nextPromise = prepare();
+        if (!nextPromise) return false;
+        const next = await nextPromise;
+        // A project switch or a concurrent hydration must not let this old compile clear the
+        // new project's deferred-value record.
+        if (!next || next.disposed || vm._rwLazyLists !== pending) return false;
+        copyListValues(next);
+        return true;
+    }
+
     /** Writes what the scripts did into scratch-vm. In full: with every variable and list. */
     function pull(full = false) {
         if (!session) return;
@@ -490,12 +545,6 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 const mine = target.variables[variable.id];
                 if (mine) mine.value = twin.readVariable(variable);
             }
-            for (const list of twin.info.lists ?? []) {
-                const mine = target.variables[list.id];
-                if (!mine) continue;
-                mine.value = twin.readListItems(list, 0, twin.listLength(list));
-                mine._monitorUpToDate = false;
-            }
         }
         const video = session.twin.videoSensing;
         if (video) {
@@ -510,6 +559,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
                 }
             }
         }
+        if (full) copyListValues(session);
         if (moved) runtime._refreshTargets = true;
     }
 
@@ -748,6 +798,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         toggleScript: runtime.toggleScript.bind(runtime),
         precompile: runtime.precompile?.bind(runtime),
         toJSON: vm.toJSON.bind(vm),
+        saveProjectSb3: vm.saveProjectSb3.bind(vm),
         postIOData: vm.postIOData.bind(vm),
         postSpriteInfo: vm.postSpriteInfo.bind(vm),
         setVariableValue: vm.setVariableValue.bind(vm),
@@ -756,6 +807,20 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         quit: vm.quit.bind(vm),
         attachRenderer: vm.attachRenderer.bind(vm),
     };
+
+    // scratch-vm cannot execute or precompile a player load until its deferred blocks (and the
+    // extensions those blocks use) have been put back. The engine path never waits for this.
+    async function greenFlagOnVm() {
+        await hydrateLazyVmBlocks(vm);
+        await hydrateLazyVmLists(vm);
+        original.greenFlag();
+    }
+
+    async function precompileOnVm() {
+        await hydrateLazyVmBlocks(vm);
+        await hydrateLazyVmLists(vm);
+        original.precompile?.();
+    }
 
     function step() {
         const paused = Boolean(runtime.ioDevices.clock._paused);
@@ -857,7 +922,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             session.twin.stopAll();
             detach();
         } else original.stopAll();
-        if (reason || refused.revision === revision) return original.greenFlag();
+        if (reason || refused.revision === revision) return greenFlagOnVm();
         flagPreparing++;
         flagWaiting = turn;
         try {
@@ -866,14 +931,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             perfMark('blood-flag-prepared');
             if (turn !== flagTurn) return;
             // It may have been edited in the meantime.
-            if (!next) return refused.revision === revision ? original.greenFlag() : greenFlag();
+            if (!next) return refused.revision === revision ? greenFlagOnVm() : greenFlag();
             await next.ready;
             perfMark('blood-flag-ready');
             if (turn !== flagTurn) return;
             if (next.disposed || next.state !== state()) return greenFlag();
             // The context went away while the project was loading: scratch-vm runs it now, and the
             // engine takes it back on a later green flag once the context has returned.
-            if (contextLost) return original.greenFlag();
+            if (contextLost) return greenFlagOnVm();
             next.audio.begin();
             perfMark('blood-flag-audio');
             attach(next);
@@ -1060,8 +1125,12 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         /** Keeps the project on the canvas it is on, for recordings. */
         hold(value) { held = value; },
         pull,
+        populateLists,
         pushVariable: (target, id) => session && pushVariable(target, id),
         session: () => session,
+        setProjectBytes(read) {
+            projectBytesSource = read ? {revision, read} : null;
+        },
     };
     if (!enabled) return api;
 
@@ -1110,14 +1179,26 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     runtime.toggleScript = toggleScript;
     runtime.startHats = startHats;
     runtime.precompile = () => {
-        if (!api.willRun) return original.precompile?.();
+        if (!api.willRun) return void precompileOnVm();
         prepare().then(next => {
-            if (!next && refused.revision === revision && runtime.threads.length === 0) original.precompile?.();
+            if (!next && refused.revision === revision && runtime.threads.length === 0) precompileOnVm();
         });
     };
     vm.toJSON = (...options) => {
+        // Saving does not need extension implementations, only the block records; restore those
+        // synchronously before scratch-vm serializes its targets.
+        hydrateLazyVmBlocksNow(vm);
+        hydrateLazyVmListsNow(vm);
         pull(true);
         return original.toJSON(...options);
+    };
+    vm.rwHydrateProjectData = async () => {
+        await hydrateLazyVmBlocks(vm);
+        await hydrateLazyVmLists(vm);
+    };
+    vm.saveProjectSb3 = async type => {
+        await vm.rwHydrateProjectData();
+        return original.saveProjectSb3(type);
     };
     vm.postIOData = postIOData;
     vm.postSpriteInfo = data => {
@@ -1130,7 +1211,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     };
     vm.setVariableValue = (targetId, id, value) => {
         const known = original.setVariableValue(targetId, id, value);
-        if (known && session) pushVariable(runtime.getTargetById(targetId), id);
+        if (known && session) {
+            pushVariable(runtime.getTargetById(targetId), id);
+        } else if (known) {
+            // A monitor edited before the compile must not be represented by the untouched
+            // container bytes. Treat it like a drifted number so an in-flight compile is retried.
+            projectBytesSource = null;
+            drift++;
+        }
         return known;
     };
     vm.startDrag = id => {
@@ -1151,6 +1239,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         flagTurn++;
         detach();
         forget();
+        delete vm._rwLazyLists;
+        delete vm._rwLazyBlockExtensions;
         revision++;
         return original.quit();
     };
