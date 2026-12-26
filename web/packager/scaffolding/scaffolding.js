@@ -355,6 +355,9 @@ class Scaffolding extends EventTarget {
       }
     });
 
+    // Restore initial values before cloud providers can overwrite cloud variables.
+    this.vm.runtime.on('PROJECT_LOADED', () => this._restorePrecompiledValues());
+
     // VM resets cloud provider on each project load, which is reachable via extensions.
     // So we have to do this on every load.
     this.cloudManager = new Cloud.CloudManager(this);
