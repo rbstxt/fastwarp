@@ -12,6 +12,7 @@ on:
       budget: { description: "rehearsal budget in milliseconds", default: "1500" }
       stop_at_flag: { description: "terminate rehearsal at the green flag", default: "true" }
       frames: { description: "frames to step after the flag in rehearsal mode", default: "180" }
+      delays: { description: "comma-separated milliseconds between loading and the flag in rehearsal mode", default: "0,2000" }
 permissions: { contents: read, actions: read }
 defaults: { run: { working-directory: engine } }
 
@@ -130,7 +131,7 @@ jobs:
           node --check oldweb/host/loader.js
           node --check oldweb/host/player.js
       - name: Measure
-        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}", PART: "${{ matrix.part }}/5" }
+        env: { IDS: "${{ inputs.ids }}", REPS: "${{ inputs.reps }}", FRAMES: "${{ inputs.frames }}", DELAYS: "${{ inputs.delays }}", PART: "${{ matrix.part }}/5" }
         run: |
           CHROME=$(find ~/Library/Caches/ms-playwright -type f \( -name headless_shell -o -name chrome-headless-shell \) | head -1)
           export CHROME
@@ -141,7 +142,7 @@ jobs:
             console.log(ids.filter((_, i) => i % of === part - 1).join(" "));')
           [ -n "$ids" ] || exit 0
           node tools/corpus/fetch.mjs $ids
-          node tools/conform/rehearse.mjs --reps "$REPS" --frames "$FRAMES" --delays 0,2000 --out out/rehearse/all.json $ids
+          node tools/conform/rehearse.mjs --reps "$REPS" --frames "$FRAMES" --delays "$DELAYS" --out out/rehearse/all.json $ids
           first=$(printf '%s' "$ids" | awk '{print $1}')
           node tools/conform/rehearse-tier.mjs "$first" --out out/rehearse/tier.json
       - uses: actions/upload-artifact@v4
