@@ -237,7 +237,7 @@ export async function loadProjectData ({projectBytes, assetBytes, rtBytes, bwcBy
 // small share of the time loading has taken: the project's scripts and procedures through the
 // generated warm entry (whose guards return at once, running nothing), and the runtime's exported
 // functions on a throwaway instance of the same module.
-async function warmProject (result, rtBytes, elapsed, now) {
+export async function warmProject (result, rtBytes, elapsed, now) {
     const timing = result.timing;
     const warmStart = now();
     let budget = Math.min(30, elapsed * 0.02);

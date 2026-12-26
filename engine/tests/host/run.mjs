@@ -8,7 +8,8 @@ import {makeRuntime} from './fakes.js';
 import {createOracle} from './oracle.js';
 import createHostImports from '../../web/host/imports.js';
 import createFallbackRenderer from '../../web/host/fallback-renderer.js';
-import {compileProject} from '../../web/host/loader.js';
+import {compileProject, warmProject} from '../../web/host/loader.js';
+import {wasmExports, warmRuntimeExports} from '../../web/host/precompile.js';
 import {TargetOffset, LEGACY_PEN_MARK} from '../../web/host/targets.js';
 import {ProjectBuilder, S} from '../projects/builder.mjs';
 
@@ -2258,3 +2259,56 @@ await (async () => {
     }
     console.log('ok - wasm clone fast paths and fallbacks');
 })();
+
+// Warming makes V8 compile the wasm functions while a project loads. Its guard returns at once,
+// so no script runs, no variable or list changes, and the real runtime is not touched.
+{
+    // Export signatures come from the runtime's bytes, for the throwaway instance to call.
+    const rtBytes = compiledWasm('rt');
+    const exports = wasmExports(new Uint8Array(rtBytes));
+    assert.deepEqual(exports.find(x => x.name === 'rt_join'), {name: 'rt_join', params: ['i64', 'i64']});
+    assert.deepEqual(exports.find(x => x.name === 'rt_goto'), {name: 'rt_goto', params: ['i32', 'f64', 'f64']});
+    assert.ok(exports.some(x => x.name === 'rt_list_get' && x.params[0] === 'i32' && x.params[1] === 'i64'));
+    // Warming the runtime's exports leaves another instance's memory alone.
+    const real = ((await WebAssembly.instantiate(rtBytes)).instance).exports;
+    real.rt_init();
+    const before = new Uint8Array(real.memory.buffer).slice(0, 64);
+    const warmed = await warmRuntimeExports(rtBytes, new Uint8Array(rtBytes), 100, () => performance.now());
+    assert.ok(warmed.calls > 100, `called runtime exports (${warmed.calls})`);
+    assert.deepEqual(new Uint8Array(real.memory.buffer).slice(0, 64), before, 'throwaway instance left the real one alone');
+
+    const b = new ProjectBuilder('warm');
+    b.variable('n', 0);
+    b.flag([
+        b.setVar('n', 1),
+        b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.chain([b.stmt('data_changevariableby', {VALUE: 2}, {VARIABLE: ['n', 'v_n']})])}),
+        b.addList('log', S('done'))
+    ]);
+    const make = async () => compileProject({
+        projectBytes: Buffer.from(JSON.stringify(b.json())),
+        rtBytes, bwcBytes: compiledWasm('bwc'),
+        renderer: createFallbackRenderer(null), audio: null, env: {now: () => 1000, random: () => 0.5}
+    });
+    const warmResult = await make();
+    assert.equal(typeof warmResult.runtime.projectExports.warm, 'function', 'generated module exports warm');
+    assert.equal(warmResult.runtime.threads.length, 0);
+    const readState = runtime => {
+        const target = runtime.targets.find(t => !t.isStage && t.name === 'tester');
+        const vars = (target.info.variables || []).map(v => [v.name, target.readVariable(v)]);
+        const lists = (target.info.lists || []).map(l => [l.name, target.readListItems(l, 0, 10)]);
+        return JSON.stringify({threads: runtime.threads.length, vars, lists});
+    };
+    const beforeWarm = readState(warmResult.runtime);
+    await warmProject(warmResult, rtBytes, 1000, () => performance.now());
+    assert.equal(readState(warmResult.runtime), beforeWarm, 'warming ran no script');
+    // Twice, and the guard is down again afterwards: scripts still run the same as without warming.
+    await warmProject(warmResult, rtBytes, 1000, () => performance.now());
+    const control = (await make()).runtime;
+    for (const runtime of [warmResult.runtime, control]) {
+        runtime.greenFlag();
+        stepBuilt(runtime, 4);
+    }
+    assert.equal(readState(warmResult.runtime), readState(control), 'warmed and unwarmed runs agree');
+    assert.match(readState(warmResult.runtime), /"n",7.*"log",\["done"\]/);
+    console.log('ok - warming wasm during load runs nothing and leaves behaviour unchanged');
+}
