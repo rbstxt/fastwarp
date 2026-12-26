@@ -1,0 +1,55 @@
+name: Profile played scripts
+on:
+  push:
+    branches: [bench/hot-play]
+permissions: { contents: read }
+jobs:
+  wasm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/engine-wasm
+  check:
+    needs: wasm
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { part: [0,1,2,3,4,5,6,7] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - uses: ./.github/actions/engine-wasm
+      - working-directory: engine
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          git init -q "$RUNNER_TEMP/p"
+          git -C "$RUNNER_TEMP/p" fetch -q --depth 1 https://github.com/TurboWarp/pianola 895c94ac6ede4764cbe06391abdf5c398137c9c0
+          git -C "$RUNNER_TEMP/p" checkout -q FETCH_HEAD
+          node tools/conform/replay-wide.mjs "$RUNNER_TEMP/p" all.json > ids
+          sudo apt-get install -y wabt >/dev/null
+          export MODES=off FRAMES=220
+          k=0
+          for id in 868607896 1333527871 825356154 1321736078 1240256095 1225004602 1253944873 395531778 1370046308 444263092 1316442688 888694096 1206998961 775204207 1351734033 1236379243 853184875; do
+            k=$((k+1)); [ $((k%8)) = "$PART" ] || continue
+            if grep -qx "$id" ids; then
+              timeout 65 node tools/conform/fetch-replay.mjs --manifest all.json --root replay --ids "$id" >/dev/null 2>&1 || true
+              d=corpus/replay/$id
+            else
+              timeout 75 node tools/corpus/fetch.mjs "$id" >/dev/null 2>&1 || true
+              d=corpus/$id
+            fi
+            rm -f unit.wasm cpu.json
+            timeout 150 node --cpu-prof --cpu-prof-name=cpu.json reuse-all.mjs "$id" "$d" "$RUNNER_TEMP/p/recordings/$id.json" 2>/dev/null | grep -E '^(TIME|FAIL) [0-9. ]+$' >> stats || echo "FAIL $id" >> stats
+            if test -f unit.wasm && test -f cpu.json; then
+              wasm-objdump -d unit.wasm 2>/dev/null | python3 stats.py "$id" >> stats
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: counts-${{ matrix.part }}
+          path: engine/stats
+          retention-days: 1

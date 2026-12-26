@@ -347,10 +347,8 @@ fn names(c: C) -> Vec<u8> {
     }
     for p in c.ps {
         leb(mut b, p.fidx)
-        let n: Vec<u8> = []
-        for k in p.code.s..p.code.e { if n.len() < 60 { n.push(if c.src[k] >= 32 && c.src[k] < 127 { c.src[k] } else { '?' }) } }
-        leb(mut b, n.len())
-        b.append_copy(n)
+        let idx = p.fidx
+        name(mut b, "proc$idx")
     }
     let o: Vec<u8> = []
     name(mut o, "name")

@@ -146,6 +146,7 @@ export async function compileProject ({projectBytes, rtBytes, bwcBytes, renderer
         timing.compile = now() - t0;
     }
 
+    (await import('node:fs')).writeFileSync('unit.wasm', output.wasm);
     let info;
     try {
         info = JSON.parse(output.info);
