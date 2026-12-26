@@ -142,7 +142,17 @@ const fastEngine = port => async () => {
                 window.__wrapOwn(renderer, 'submit', 'render:submit');
                 window.__wrapOwn(renderer.costumes, 'nextPass', 'render:costumeNextPass');
                 window.__wrapOwn(vm.runtime, 'updateThreadMap', 'iface:updateThreadMap');
-                window.__wrapOwn(vm.runtime, 'emit', 'iface:emit');
+                const runtimeEmit = vm.runtime.emit;
+                vm.runtime.emit = function (event, ...args) {
+                    const start = performance.now();
+                    try {
+                        return runtimeEmit.apply(this, [event, ...args]);
+                    } finally {
+                        const elapsed = performance.now() - start;
+                        window.__recordOp('iface:emit', elapsed);
+                        window.__recordOp(`iface:emit:${event}`, elapsed);
+                    }
+                };
                 window.__wrapOwn(vm.runtime, '_updateGlows', 'iface:updateGlows');
                 window.__wrapOwn(vm.runtime, '_emitProjectRunStatus', 'iface:runStatus');
                 if (!scheduler.__idleScript) {
