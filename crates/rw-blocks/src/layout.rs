@@ -1,6 +1,8 @@
 use std::{
+    cell::RefCell,
     collections::BTreeSet,
     ops::Range,
+    rc::Rc,
     sync::{Arc, Weak},
 };
 
@@ -56,7 +58,7 @@ pub(crate) enum Visual {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FieldHit {
-    pub arg: Arg,
+    pub arg: Rc<Arg>,
     pub rect: Rect,
 }
 
@@ -957,6 +959,8 @@ impl Layout {
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
         let mut visiting: FxHashSet<&str> = FxHashSet::default();
+        let mut row_cache = RowCache::default();
+        let mut block_color_cache: FxHashMap<usize, [Color32; 3]> = FxHashMap::default();
         let default_def = Definition::default();
         let rtl = rw_i18n::is_rtl();
 
@@ -986,6 +990,8 @@ impl Layout {
                         text_style,
                         &measures,
                         &mut width_cache,
+                        &mut row_cache,
+                        &mut block_color_cache,
                         &choices,
                         rtl,
                         debugger_blocks,
@@ -1983,8 +1989,34 @@ impl Layout {
 
 #[derive(Clone)]
 enum Token {
-    Label(String),
-    Arg(Box<Arg>),
+    Label(Rc<str>),
+    Arg(Rc<Arg>),
+}
+
+/// Definition rows interpolated once per layout build and shared by every block that uses the
+/// same definition; the workspace repeats a few dozen definitions thousands of times.
+#[derive(Default)]
+struct RowCache {
+    bases: FxHashMap<usize, Rc<Vec<(Token, RowAlign)>>>,
+}
+
+impl RowCache {
+    fn base(&mut self, def: &Definition) -> Rc<Vec<(Token, RowAlign)>> {
+        let key = std::ptr::from_ref(def) as usize;
+        if let Some(found) = self.bases.get(&key) {
+            return found.clone();
+        }
+        let mut tokens = Vec::new();
+        for (raw_msg, args, align) in &def.rows {
+            let resolved = resolved_message(raw_msg);
+            for token in interpolate(&resolved, args) {
+                tokens.push((token, *align));
+            }
+        }
+        let tokens = Rc::new(tokens);
+        self.bases.insert(key, tokens.clone());
+        tokens
+    }
 }
 
 #[derive(Default)]
@@ -2008,10 +2040,10 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
             .and_then(|i| args.get(i))
         {
             if !label.trim().is_empty() {
-                tokens.push(Token::Label(label.trim().to_owned()));
+                tokens.push(Token::Label(Rc::from(label.trim())));
             }
             label.clear();
-            tokens.push(Token::Arg(Box::new(arg.clone())));
+            tokens.push(Token::Arg(Rc::new(arg.clone())));
             rest = &tail[digits..];
         } else if let Some(tail) = tail.strip_prefix('%') {
             label.push('%');
@@ -2023,12 +2055,46 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
     }
     label.push_str(rest);
     if !label.trim().is_empty() {
-        tokens.push(Token::Label(label.trim().to_owned()));
+        tokens.push(Token::Label(Rc::from(label.trim())));
     }
     tokens
 }
 
-fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
+thread_local! {
+    /// Resolved block label templates for the current locale, shared by every block that uses
+    /// the same definition. Large workspaces repeat a handful of labels thousands of times.
+    static RESOLVED_MESSAGES: RefCell<(rw_i18n::Locale, usize, FxHashMap<String, Rc<str>>)> =
+        RefCell::new((rw_i18n::locale(), rw_i18n::revision(), FxHashMap::default()));
+}
+
+fn resolved_message(raw: &str) -> Rc<str> {
+    if !raw.contains("%{BKY_") {
+        return Rc::from(raw);
+    }
+    let locale = rw_i18n::locale();
+    let revision = rw_i18n::revision();
+    RESOLVED_MESSAGES.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if cache.0 != locale || cache.1 != revision {
+            cache.0 = locale;
+            cache.1 = revision;
+            cache.2.clear();
+        }
+        if let Some(found) = cache.2.get(raw) {
+            return found.clone();
+        }
+        let resolved: Rc<str> = Rc::from(message(raw).as_ref());
+        cache.2.insert(raw.to_owned(), resolved.clone());
+        resolved
+    })
+}
+
+fn rows(
+    block: &Block,
+    def: &Definition,
+    debugger_blocks: bool,
+    cache: &mut RowCache,
+) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -2053,12 +2119,12 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
         for part in parse_proccode(code) {
             match part {
                 ProcPart::Label(text) => {
-                    tokens.push((Token::Label(text), RowAlign::Left));
+                    tokens.push((Token::Label(Rc::from(text)), RowAlign::Left));
                 }
                 ProcPart::Arg(kind) => {
                     if let Some(id) = args.next() {
                         tokens.push((
-                            Token::Arg(Box::new(Arg {
+                            Token::Arg(Rc::new(Arg {
                                 kind: "input_value".to_owned(),
                                 name: id.clone(),
                                 check: if kind == 'b' {
@@ -2075,10 +2141,10 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
             }
         }
     } else if def.rows.is_empty() {
-        tokens.push((Token::Label(block.opcode.replace('_', " ")), RowAlign::Left));
+        tokens.push((Token::Label(Rc::from(block.opcode.replace('_', " "))), RowAlign::Left));
         for name in block.fields.keys() {
             tokens.push((
-                Token::Arg(Box::new(Arg {
+                Token::Arg(Rc::new(Arg {
                     kind: "field_input".into(),
                     name: name.clone(),
                     ..Arg::default()
@@ -2087,12 +2153,7 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
             ));
         }
     } else {
-        for (raw_msg, args, align) in &def.rows {
-            let resolved = message(raw_msg);
-            for token in interpolate(&resolved, args) {
-                tokens.push((token, *align));
-            }
-        }
+        tokens.extend(cache.base(def).iter().cloned());
     }
     for name in block.inputs.keys() {
         if !tokens
@@ -2100,7 +2161,7 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
             .any(|(token, _)| matches!(token, Token::Arg(arg) if arg.name == *name))
         {
             tokens.push((
-                Token::Arg(Box::new(Arg {
+                Token::Arg(Rc::new(Arg {
                     name: name.clone(),
                     kind: if block.inputs[name].statement {
                         "input_statement"
@@ -2128,7 +2189,7 @@ fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
                 }
                 rows.push(Row {
                     inline: Vec::new(),
-                    statement: Some(arg.name),
+                    statement: Some(arg.name.clone()),
                     align: RowAlign::Left,
                 });
             }
@@ -2301,11 +2362,17 @@ fn cached_width(
     // The shaped width can differ per direction (a trailing space advances differently inside a
     // bidi embedding, scratch-blocks/core/field.js:641-648), so only runs without a direction
     // override share the plain-text cache entry.
-    let key = if style.direction.is_none() {
-        text.to_owned()
-    } else {
-        format!("{text}\u{0}{}", style.resolved_direction().is_rtl())
-    };
+    if style.direction.is_none() {
+        if let Some(&w) = cache.get(text) {
+            return w;
+        }
+        let w = text::measure_width(ctx, text, style);
+        if text.len() <= 256 {
+            cache.insert(text.to_owned(), w);
+        }
+        return w;
+    }
+    let key = format!("{text}\u{0}{}", style.resolved_direction().is_rtl());
     if let Some(&w) = cache.get(&key) {
         return w;
     }
@@ -2330,6 +2397,8 @@ impl Measure {
         text_style: TextStyle,
         measured: &FxHashMap<&str, Arc<Measure>>,
         width_cache: &mut FxHashMap<String, f32>,
+        row_cache: &mut RowCache,
+        block_color_cache: &mut FxHashMap<usize, [Color32; 3]>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         rtl: bool,
         debugger_blocks: bool,
@@ -2386,7 +2455,9 @@ impl Measure {
         let mut colors = if addon_block {
             palette.category("addons")
         } else {
-            palette.block(def)
+            *block_color_cache
+                .entry(std::ptr::from_ref(def) as usize)
+                .or_insert_with(|| palette.block(def))
         };
         let block_colors = settings.and_then(|settings| {
             if addon_block {
@@ -2467,7 +2538,7 @@ impl Measure {
         } else {
             colors[0]
         };
-        let rows = rows(block, def, debugger_blocks);
+        let rows = rows(block, def, debugger_blocks, row_cache);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
         // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the
@@ -2510,7 +2581,7 @@ impl Measure {
                 .first()
                 .map(|(m, _, _)| m.as_str())
                 .unwrap_or("%{BKY_PROCEDURES_DEFINITION}");
-            let resolved = message(raw_msg);
+            let resolved = resolved_message(raw_msg);
             let (leading, trailing) = match resolved.split_once("%1") {
                 Some((l, t)) => (l.trim(), t.trim()),
                 None => (resolved.trim(), ""),
@@ -2851,7 +2922,7 @@ impl Measure {
                                 flip_x: false,
                             });
                             fields.push(FieldHit {
-                                arg: arg.as_ref().clone(),
+                                arg: arg.clone(),
                                 rect: Rect::from_min_size(
                                     pos2(x, cy - FIELD_HEIGHT * 0.5),
                                     vec2(width, FIELD_HEIGHT),
@@ -2986,7 +3057,7 @@ impl Measure {
                                 )
                             };
                             fields.push(FieldHit {
-                                arg: arg.as_ref().clone(),
+                                arg: arg.clone(),
                                 rect: hit_rect,
                             });
                         }
@@ -3978,6 +4049,49 @@ mod tests {
             Visual::Text { text: label, color, .. } if label == text => Some(*color),
             _ => None,
         })
+    }
+
+    #[test]
+    fn repeated_blocks_share_resolved_definition_rows() {
+        let xml = r#"<xml>
+            <variables><variable id="v">Global 0</variable></variables>
+            <block id="a" type="data_setvariableto" x="40" y="40">
+                <field name="VARIABLE" id="v">Global 0</field>
+                <value name="VALUE"><shadow id="s1" type="text"><field name="TEXT">5</field></shadow></value>
+            </block>
+            <block id="b" type="data_setvariableto" x="40" y="120">
+                <field name="VARIABLE" id="v">Global 0</field>
+                <value name="VALUE"><shadow id="s2" type="text"><field name="TEXT">5</field></shadow></value>
+            </block>
+        </xml>"#;
+        let layout = build_layout(xml, Mode::Light, BlockTheme::Three);
+        let labels = |id: &str| -> Vec<String> {
+            layout
+                .block(id)
+                .expect("block is laid out")
+                .measure
+                .decorations
+                .iter()
+                .filter_map(|decoration| match decoration {
+                    Visual::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = labels("a");
+        assert_eq!(first, labels("b"));
+        for expected in ["set", "Global 0", "to"] {
+            assert!(
+                first.iter().any(|label| label == expected),
+                "missing label {expected:?} in {first:?}"
+            );
+        }
+        // The shadow reporters are identical too and must keep their own text.
+        let shadow = layout.block("s1").expect("shadow laid out");
+        assert!(shadow.measure.decorations.iter().any(|decoration| matches!(
+            decoration,
+            Visual::Text { text, .. } if text == "5"
+        )));
     }
 
     #[test]

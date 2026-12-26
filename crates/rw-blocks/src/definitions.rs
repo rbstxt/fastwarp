@@ -373,6 +373,21 @@ static PALETTES: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/palettes.json")).expect("valid block palettes")
 });
 
+#[derive(Default)]
+struct PaletteCache {
+    colors: rustc_hash::FxHashMap<String, Color32>,
+    categories: rustc_hash::FxHashMap<String, [Color32; 3]>,
+}
+
+thread_local! {
+    /// Resolved colors per palette variant. The palettes are `&'static Value`s from `PALETTES`,
+    /// so the pointer is stable for the life of the page; resolving through the JSON tree and
+    /// `parse_color` on every block of a large workspace is otherwise a measurable share of a
+    /// layout build.
+    static PALETTE_CACHE: std::cell::RefCell<rustc_hash::FxHashMap<usize, PaletteCache>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Palette(&'static Value, bool);
 
@@ -403,10 +418,29 @@ impl Palette {
     }
 
     pub fn get(self, key: &str) -> Color32 {
-        self.0[key]
+        let id = std::ptr::from_ref(self.0) as usize;
+        let cached = PALETTE_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&id)
+                .and_then(|palette| palette.colors.get(key).copied())
+        });
+        if let Some(color) = cached {
+            return color;
+        }
+        let color = self.0[key]
             .as_str()
             .and_then(parse_color)
-            .unwrap_or(Color32::TRANSPARENT)
+            .unwrap_or(Color32::TRANSPARENT);
+        PALETTE_CACHE.with(|cache| {
+            cache
+                .borrow_mut()
+                .entry(id)
+                .or_default()
+                .colors
+                .insert(key.to_owned(), color);
+        });
+        color
     }
 
     pub fn insertion_marker(self) -> Color32 {
@@ -434,13 +468,32 @@ impl Palette {
             "procedures" | "myBlocks" => "more",
             other => other,
         };
-        ["primary", "secondary", "tertiary"].map(|key| {
+        let id = std::ptr::from_ref(self.0) as usize;
+        let cached = PALETTE_CACHE.with(|cache| {
+            cache
+                .borrow()
+                .get(&id)
+                .and_then(|palette| palette.categories.get(category).copied())
+        });
+        if let Some(colors) = cached {
+            return colors;
+        }
+        let colors = ["primary", "secondary", "tertiary"].map(|key| {
             self.0[category][key]
                 .as_str()
                 .and_then(parse_color)
                 .or_else(|| self.0["pen"][key].as_str().and_then(parse_color))
                 .unwrap_or(Color32::GRAY)
-        })
+        });
+        PALETTE_CACHE.with(|cache| {
+            cache
+                .borrow_mut()
+                .entry(id)
+                .or_default()
+                .categories
+                .insert(category.to_owned(), colors);
+        });
+        colors
     }
 
     pub fn extension_category(self, primary: Option<Color32>) -> Option<[Color32; 2]> {
@@ -638,6 +691,27 @@ mod tests {
                 "{colour:?} must parse as a colour"
             );
         }
+    }
+
+    #[test]
+    fn palette_cache_keeps_keys_and_variants_apart() {
+        let light = Palette::new(&Theme::default(), false, false);
+        let dark_theme = Theme {
+            mode: Mode::Dark,
+            ..Theme::default()
+        };
+        let dark = Palette::new(&dark_theme, false, false);
+        let workspace = light.get("workspace");
+        assert_eq!(light.get("workspace"), workspace);
+        assert_ne!(workspace, dark.get("workspace"));
+        assert_ne!(workspace, light.get("text"));
+        assert_eq!(light.category("sound"), light.category("sounds"));
+        assert_ne!(light.category("motion"), dark.category("motion"));
+        assert_eq!(light.category("motion"), light.category("motion"));
+        // The high-contrast palette is a third variant with its own resolved colours.
+        let contrast = Palette::new(&Theme::default(), false, true);
+        assert_ne!(contrast.get("text"), light.get("text"));
+        assert_eq!(contrast.get("text"), Color32::BLACK);
     }
 
     #[test]

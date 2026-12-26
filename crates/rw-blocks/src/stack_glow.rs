@@ -446,8 +446,14 @@ impl StackGlow {
             }
         }
         // Prefetch nearby tiles so a normal scroll or zoom reuses textures instead of
-        // re-rasterizing the visible area every frame.
-        let prefetch = visible_local.expand2(visible_local.size() * PREFETCH_MARGIN);
+        // re-rasterizing the visible area every frame. The drag shadow only follows the pointer
+        // (the cached tiles translate with it), so extra tiles there would mostly go unused.
+        let margin = if self.filter == StackFilter::DragShadow {
+            0.0
+        } else {
+            PREFETCH_MARGIN
+        };
+        let prefetch = visible_local.expand2(visible_local.size() * margin);
         for (coord, rect) in tile_rects(prefetch, self.region, self.ppu) {
             if self.tiles.contains_key(&coord) {
                 continue;

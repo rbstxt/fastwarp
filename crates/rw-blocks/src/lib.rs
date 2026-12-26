@@ -25,7 +25,9 @@ mod widgets;
 /// (`tear/rust/tests/blocks_model.rs`).
 #[doc(hidden)]
 pub mod blocks_model {
-    pub use crate::model::{Block, Field, IngestReport, Input, Socket, Workspace};
+    pub use crate::model::{
+        Block, Field, IngestReport, Input, Socket, StringMap, Workspace,
+    };
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1019,19 +1021,6 @@ impl Editor {
                 self.drop_stale_dialog();
             }
         }
-        if !state.procedure_returns_enabled
-            && self.workspace.blocks.values().any(|b| {
-                b.opcode == "procedures_return"
-                    || (b.opcode == "procedures_call"
-                        && b.mutation
-                            .as_ref()
-                            .and_then(|m| m.attr("return"))
-                            .is_some())
-            })
-        {
-            state.procedure_returns_enabled = true;
-            self.flyout_dirty = true;
-        }
     }
 
     fn drop_stale_dialog(&mut self) {
@@ -1147,6 +1136,22 @@ impl Editor {
             self.flyout_dirty = true;
         }
         layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
+        // Only a changed workspace can introduce a procedure `return` block; scanning every
+        // block on every frame of a large workspace is otherwise wasted work.
+        if self.layout_dirty
+            && !state.procedure_returns_enabled
+            && self.workspace.blocks.values().any(|b| {
+                b.opcode == "procedures_return"
+                    || (b.opcode == "procedures_call"
+                        && b.mutation
+                            .as_ref()
+                            .and_then(|m| m.attr("return"))
+                            .is_some())
+            })
+        {
+            state.procedure_returns_enabled = true;
+            self.flyout_dirty = true;
+        }
         let defaults = toolbox::Defaults::new(state);
         if self.defaults.as_ref() != Some(&defaults) {
             self.defaults = Some(defaults);
