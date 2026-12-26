@@ -9215,7 +9215,8 @@ priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
     wrf64(bank + 224, size)
     wr32(bank + 232, runs)
     wr32(base + 44, 0)
-    if sum < 2.0 && runs < 256 { return }
+    // 1回だけでは、始まりの短い場面や最適化前の1回を基準にしてしまう
+    if runs < 8 && sum < 64.0 || sum < 2.0 && runs < 256 { return }
     // ミリ秒。1回あたり1マイクロ秒と、1バイトあたり0.15ナノ秒
     let cost = (runs.to_f64() * 1000.0 + size * 0.15) / 1000000.0
     // 見積もりは粗いので、明らかに割に合わないものだけをここで落とす。残りは実際に使ってみて測る
@@ -9227,7 +9228,7 @@ priv fn record_time(base: u64) needs { std.Unsafe, Heap } {
         wr32(bank + 240, turns + 1)
         if turns > 1 { wr32(bank + 236, 0) }
         record_probe(clock + 32, bank, rd32(rd32(base + 32).to_u64() + 4))
-    } else { record_off(bank, 0.0) }
+    } else { record_off(bank, 0.0, clock + 80) }
 }
 
 @overflow(wrap)
@@ -9239,7 +9240,7 @@ priv fn record_probe(probe: u64, bank: u64, frame: u32) needs { std.Unsafe, Heap
 
 /// 当分は使わない。続けて外れるほど長く、また試すのに使った時間が普通の実行の2%に収まるまで休む
 @overflow(wrap)
-priv fn record_off(bank: u64, spent: f64) needs { std.Unsafe, Heap } {
+priv fn record_off(bank: u64, spent: f64, gate: u64) needs { std.Unsafe, Heap } {
     let tries = rd32(bank + 236)
     wr32(bank + 208, 2)
     wr32(bank + 240, 0)
@@ -9250,7 +9251,9 @@ priv fn record_off(bank: u64, spent: f64) needs { std.Unsafe, Heap } {
         if paid > 1000000.0 { paid = 1000000.0 }
         if paid > rest.to_f64() { rest = paid.to_u32() }
     }
-    wr32(bank + 212, rest)
+    wr32(bank + 212, 1)
+    // 生成されたコードがここを数え終えるまで、呼ばれない
+    wr32(gate, rest)
     wr32(bank + 236, tries + 1)
 }
 
@@ -9433,7 +9436,7 @@ priv fn record_position(base: u64, t: u64) -> u32 needs { std.Unsafe, Heap } {
                     wr32(probe, 0)
                     // 普通に実行せずに済んだ時間の7割を超えるなら、割に合わない
                     if spent > rdf64(bank + 216) / rd32(bank + 232).to_f64() * hits.to_f64() * 0.7 {
-                        record_off(bank, spent)
+                        record_off(bank, spent, probe + 48)
                         return 0
                     }
                 }
