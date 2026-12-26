@@ -7696,7 +7696,7 @@ priv fn record_values(d: u64, output: bool, action: u32) -> bool needs { std.Uns
     for i in 0..rd32(d).to_u64() {
         let row = d + 768 + i * 64
         let f = rd32(row + 4)
-        if (f & bit) == 0 || (f & 24) != 0 { continue }
+        if (f & bit) == 0 || (f & 8) != 0 { continue }
         let l = rd32(row).to_u64()
         let list = (f & 4) != 0
         let h = row + (if output { 32u64 } else { 8u64 })
