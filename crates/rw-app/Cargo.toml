@@ -5,16 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["pixeltest", "native-camera"]
+default = ["pixeltest"]
 pixeltest = []
-native-camera = ["dep:nokhwa"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-
-[[bin]]
-name = "rustwarp"
-path = "src/main.rs"
 
 [[example]]
 name = "rw_addons_page"
@@ -44,29 +39,6 @@ rw-addons.workspace = true
 
 [dev-dependencies]
 rw-packager.workspace = true
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-base64 = "0.23"
-egui-wgpu.workspace = true
-gif = "0.13"
-# Asset uploads decode and rescale bitmaps on every native target, so `image` is not optional.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-rfd = "0.17"
-roxmltree = "0.20"
-quick-xml = "0.41"
-rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
-rw-host-core = { path = "../rw-host-core" }
-rw-native-audio = { path = "../rw-native-audio" }
-rw-native-extensions = { path = "../rw-native-extensions" }
-rw-native-runtime = { path = "../rw-native-runtime" }
-rw-stage-render = { path = "../rw-stage-render" }
-serde.workspace = true
-ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
-webpki-roots = { version = "1.0.11", default-features = false }
-wgpu.workspace = true
-
-[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
-nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // MPL-2.0. Scratch 3.0 Video Sensing extension for the compiled runtime. Its numbers and
 // state follow TurboWarp/scratch-vm src/extensions/scratch3_video_sensing/index.js and
 // src/io/video.js. Loaded only when the compiled project actually uses the extension.

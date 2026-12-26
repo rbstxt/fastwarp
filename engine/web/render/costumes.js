@@ -6,6 +6,7 @@ import {fontsFor} from './fonts.js';
 import {imageHeader} from './image-size.js';
 import {createTexture, uploadTexture} from './gl.js';
 import {fastViewBox} from './svg/fast-viewbox.js';
+import {simpleNormalizedSvg} from './svg/simple-svg.js';
 
 const INDEX_OFFSET = 8;
 const PAD = 0;
@@ -20,6 +21,15 @@ const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemo
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
+
+const hasExternalCssUrl = text => {
+    if (/@\s*import\b/i.test(text)) return true;
+    for (const match of text.matchAll(/url\(\s*([^)]*)\)/gi)) {
+        const value = match[1].trim().replace(/^["']|["']$/g, '').replace(/[\s\u0000-\u001f]+/g, '').toLowerCase();
+        if (!value.startsWith('#') && !value.startsWith('data:')) return true;
+    }
+    return false;
+};
 
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
@@ -110,8 +120,10 @@ class TextureAtlas {
         }
         if (!page) {
             // Progressive atlas page sizing: start at 512 (1 MB) so lightweight projects skip 16 MB
-            // zero-fill GPU stalls on frame 0, then grow 1024 -> 2048 for texture-heavy projects.
-            const want = this.pages.length === 0 ? 512 : this.pages.length === 1 ? 1024 : this.pageSize;
+            // zero-fill GPU stalls on frame 0, keep to 1024 (4 MB) pages while a few hold everything,
+            // and only then use 2048 pages. A 2048 page that is mostly empty wastes up to 12 MB more
+            // than the pictures in it.
+            const want = this.pages.length === 0 ? 512 : this.pages.length <= 3 ? 1024 : this.pageSize;
             const need = Math.max(want, cellW, cellH);
             const size = Math.min(this.pageSize, need <= 512 ? 512 : need <= 1024 ? 1024 : this.pageSize);
             if (onSpare) onSpare();
@@ -203,6 +215,7 @@ export class CostumeStore {
         this.canvas = document.createElement('canvas');
         this.atlasCanvas = null;
         this.atlasCtx = null;
+        this.normalizedSvgs = new Map();
         this.onSpare = null;
         this.onDeleteTexture = null;
         this.disposed = false;
@@ -296,8 +309,20 @@ export class CostumeStore {
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
+        if (source === this.canvas && this._largeCanvas()) this._releaseCanvas();
         if (this.bytes > TEXTURE_BUDGET) this._evict();
         return variant;
+    }
+
+    // The rasterizing canvas is shared by every drawing. After a large picture it would keep the
+    // pixels it was given until the next one; the next call sizes it anyway. Small ones keep their
+    // room, which the next drawing of that size reuses without a new allocation.
+    _largeCanvas () {
+        return this.canvas.width * this.canvas.height > 1000000;
+    }
+
+    _releaseCanvas () {
+        this.canvas.width = this.canvas.height = 0;
     }
 
     _evict () {
@@ -379,7 +404,11 @@ export class CostumeStore {
     openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
 
     async _addBitmap (bytes, cx, cy, res) {
-        const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
+        const known = imageHeader(bytes);
+        let image = known ? null : await decodeImage(bytes);
+        // The encoded file is only needed until the picture is decoded; a picture that fails to open
+        // keeps it for the next try.
+        let pending = image ? null : bytes;
         const enlarged = res === 1 ? 2 : 1, effectiveRes = enlarged === 2 ? 2 : res || 2;
         const [pixelWidth, pixelHeight] = (known || imageSize(image)).map(size => size * enlarged);
         const costume = {
@@ -396,9 +425,23 @@ export class CostumeStore {
             silhouette: new Silhouette(),
             maxTextureScale: 1,
             open: async () => {
-                const decoded = image || await decodeImage(bytes);
-                costume.source = enlarged === 2 ? resizeNearest(decoded, pixelWidth, pixelHeight) : decoded;
-                costume.silhouette.update(costume.source);
+                // A second call has nothing left to decode: the picture is already there, or its
+                // file was let go once it was decoded.
+                if (sourceReady(costume)) return;
+                if (!image && !pending) throw new Error('the picture was let go and its file is gone');
+                const decoded = image || await decodeImage(pending);
+                let source;
+                if (enlarged === 2) {
+                    source = resizeNearest(decoded, pixelWidth, pixelHeight);
+                    // The enlarged canvas holds the picture now.
+                    if (typeof decoded.close === 'function') decoded.close();
+                } else {
+                    source = decoded;
+                }
+                costume.source = source;
+                costume.silhouette.update(source);
+                image = null;
+                pending = null;
             }
         };
         if (!this.lazy || !known) await this.open(costume);
@@ -413,10 +456,32 @@ export class CostumeStore {
         // costume of the project during the compile.
         const fast = this.eagerSvg ? null : fastViewBox(text);
         if (fast) return this._svgCostume(text, cx, cy, fast, true);
-        const svgTag = loadSvgString(text, false);
-        const plain = serializeSvgToString(svgTag);
-        const svgText = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
-        return this._svgCostume(svgText, cx, cy, svgTag.viewBox.baseVal, false);
+        const normalized = await this._normalizeSvg(text);
+        return this._svgCostume(normalized.text, cx, cy, normalized.viewBox, false);
+    }
+
+    _normalizeSvg (svgText) {
+        let normalized = this.normalizedSvgs.get(svgText);
+        if (!normalized) {
+            normalized = (async () => {
+                let simple = simpleNormalizedSvg(svgText), text, viewBox;
+                if (simple) {
+                    ({text, viewBox} = simple);
+                } else {
+                    const svgTag = loadSvgString(svgText, false);
+                    text = serializeSvgToString(svgTag);
+                    const {x, y, width, height} = svgTag.viewBox.baseVal;
+                    viewBox = {x, y, width, height};
+                }
+                text = text.includes('font-family="') ? inlineSvgFonts(text, await fontsFor(text, this.projectFonts)) : text;
+                return {text, viewBox};
+            })();
+            this.normalizedSvgs.set(svgText, normalized);
+            // Shared by the costumes that open together. The texts are large, so none is kept for later.
+            const forget = () => this.normalizedSvgs.delete(svgText);
+            normalized.then(forget, forget);
+        }
+        return normalized;
     }
 
     _svgCostume (svgText, cx, cy, {x, y, width, height}, deferred) {
@@ -451,22 +516,44 @@ export class CostumeStore {
             open: async () => {
                 let text = svgText;
                 if (deferred) {
-                    let svgTag;
                     try {
-                        svgTag = loadSvgString(svgText, false);
+                        text = (await this._normalizeSvg(svgText)).text;
                     } catch (error) {
                         // Broken after its first tag: show the same picture as for a missing file.
                         console.warn(`costume ${costume.id}: ${error.message}`);
-                        svgTag = loadSvgString(new TextDecoder().decode(MISSING), false);
+                        text = (await this._normalizeSvg(new TextDecoder().decode(MISSING))).text;
                     }
-                    const plain = serializeSvgToString(svgTag);
-                    text = plain.includes('font-family="') ? inlineSvgFonts(plain, await fontsFor(plain, this.projectFonts)) : plain;
                     costume.photo = text.includes('<image');
                 }
                 await new Promise((resolve, reject) => {
-                    costume.source.onload = resolve;
-                    costume.source.onerror = () => reject(new Error('the drawing cannot be shown'));
-                    costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    let url = null, decoding = null;
+                    costume.source.onload = () => {
+                        const loaded = () => {
+                            if (url) URL.revokeObjectURL(url);
+                            resolve();
+                        };
+                        if (decoding) decoding.then(loaded, loaded);
+                        else loaded();
+                    };
+                    costume.source.onerror = () => {
+                        if (url) URL.revokeObjectURL(url);
+                        reject(new Error('the drawing cannot be shown'));
+                    };
+                    // A blob URL carries this document's origin, unlike the opaque data URL
+                    // scratch-render uses. SVG image resource and font lookup is sensitive to
+                    // that context in Chromium. Keep drawings that can depend on either one on
+                    // the original URL form.
+                    const blobSafe = !/<\s*text[\s>]/.test(text) && !hasExternalCssUrl(text);
+                    if (blobSafe && typeof Blob === 'function' && typeof URL !== 'undefined' && URL.createObjectURL) {
+                        url = URL.createObjectURL(new Blob([text], {type: 'image/svg+xml'}));
+                        costume.source.src = url;
+                    } else {
+                        costume.source.src = `data:image/svg+xml;utf8,${encodeURIComponent(text)}`;
+                    }
+                    // `load` means the bytes have arrived, not that the picture has been
+                    // decoded. Ask for decoding while that load is still in flight; waiting for
+                    // the load event first can make the request a no-op for a vector drawing.
+                    if (costume.source.decode) decoding = costume.source.decode().catch(() => {});
                 });
             }
         };
@@ -531,13 +618,14 @@ export class CostumeStore {
         return false;
     }
 
-    // Does one more piece of slow work ahead of its first use. False when none is left.
-    prepareNext () {
+    // Does one more piece of slow work ahead of its first use. False when none is left. Making `photos`
+    // in every size takes video memory.
+    prepareNext (photos = true) {
         if (this.lost) return false;
         while (this.prepared < this.costumes.length) {
             const costume = this.costumes[this.prepared];
             // A photo inside a drawing is decoded again for every size.
-            const level = costume && costume.photo && costume.imageLoaded && this.bytes < TEXTURE_BUDGET / 4 ? this._nextShared(costume) : 0;
+            const level = photos && costume && costume.photo && costume.imageLoaded && this.bytes < TEXTURE_BUDGET / 4 ? this._nextShared(costume) : 0;
             if (level) {
                 this.variantFor(costume, 100 * level, 100 * level);
                 return true;
@@ -635,8 +723,17 @@ export class CostumeStore {
     // what a sprite touches would change with them.
     _outline (costume, scale) {
         const silhouette = new Silhouette();
-        silhouette.update(this._rasterizeSvgMIP(costume, scale));
+        const canvas = this._rasterizeSvgMIP(costume, scale);
+        // A vector-only canvas copied one-to-one keeps the same pixels with nearest-neighbour
+        // sampling, and that copy is much cheaper than the smoothed one. Photographs inside a
+        // drawing can round through either copy differently, so they keep the exact old path.
+        if (!costume.photo) {
+            silhouette.update(canvas, false, true);
+        } else {
+            silhouette.update(canvas);
+        }
         silhouette.unlazy();
+        if (canvas === this.canvas && this._largeCanvas()) this._releaseCanvas();
         return silhouette;
     }
 
@@ -716,6 +813,7 @@ export class CostumeStore {
         this.atlas.pages.length = 0;
         this.atlas.copyCanvas = null;
         this.atlasCanvas = this.atlasCtx = null;
+        this.normalizedSvgs.clear();
         this.keyhole = null;
         this.bytes = 0;
         this.costumes = [];

@@ -60,7 +60,7 @@ additive change and mention it in your final report.
 - `rw-paint` – costume editor (scratch-paint parity).
 - `rw-sound` – sound editor.
 - `rw-addons` – reimplementation of the addons bundled in TurboWarp.
-- `rw-app` – app shell and layout; native binary and wasm entry `start(canvas_id)`.
+- `rw-app` – app shell and layout; wasm entry `start(canvas_id)` (FastWarp Native lives in `crates/rw-native-engine`).
 - `web/` – JS host page that loads TurboWarp's runtime and the wasm app.
 - `engine/` – the engine: compiler and runtime in Blood (`engine/compiler/`, `engine/rt/`), JavaScript host
   and WebGL2 renderer in `engine/web/`. See `engine/docs/architecture.md`.
@@ -87,8 +87,7 @@ If you need an image that is not there, copy it from the reference checkout into
 ## Build and check
 
 ```sh
-cargo build                                              # native (NullRuntime)
-cargo run -p rw-app                                      # native window
+cargo build                                              # host check (NullRuntime)
 cargo build --target wasm32-unknown-unknown -p rw-app --lib
 cargo clippy --workspace --all-targets
 cargo test --workspace
@@ -131,7 +130,7 @@ Heavy checks run in GitHub Actions:
   webpack, runs the `node --test` unit tests, enforces the 25 MiB wasm size limit, and runs the Playwright smoke
   tests: the engine (`web/tests/blood.mjs`), the editor (`web/tests/host-smoke.mjs`) and the player page.
 - `.github/workflows/rust.yml` runs `cargo test --locked -p <crates> --lib` in crate groups, Clippy (warnings are
-  reported but do not fail the job yet), `cargo check --locked -p rw-app`, and a wasm32 `cargo check`.
+  reported but do not fail the job yet), and a wasm32 `cargo check`.
 - `.github/workflows/engine.yml` builds the engine and runs its runtime, host, fuzz and browser checks.
 - `projects.yml` and `speed.yml` are started by hand for real projects against TurboWarp.
 

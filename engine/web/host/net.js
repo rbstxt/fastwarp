@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // Everything the page fetches. This small file runs first, inside the HTML, so that the chain
 // project info -> project -> assets starts before the rest of the program has even arrived.
 /* global BW_RT, BW_BWC */
