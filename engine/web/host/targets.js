@@ -140,6 +140,7 @@ export class HostTarget {
     get rotationStyle () { return this.i32(TargetOffset.rotationStyle); }
     get cloneId () { return this.i32(TargetOffset.cloneId); }
     get varsPtr () { return this.dv.getUint32(this.ptr + TargetOffset.vars, true); }
+    get costumeBase () { return this.i32(TargetOffset.costumeBase); }
 
     setVolume (value) { this.setF64(TargetOffset.volume, value); }
     // Draggable is bit 0 and dragging bit 1 of one word: rt_goto reads it there to refuse

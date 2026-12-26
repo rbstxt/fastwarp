@@ -150,6 +150,7 @@ export class Player {
     prepareCostumes (looksAtPictures) {
         if (typeof requestIdleCallback !== 'function') return;
         const {runtime, renderer: {costumes}} = this;
+        if (looksAtPictures && costumes.planOutlines && !costumes.outlineHints) costumes.planOutlines(runtime);
         const some = deadline => {
             if (this.runtime !== runtime || this.started) return;
             if (costumes.unready.size) return void setTimeout(() => requestIdleCallback(some), 100);

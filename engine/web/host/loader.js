@@ -246,6 +246,7 @@ async function loadChecked (options) {
         // As above: steps made by hand leave no spare moments to do this in.
         const {costumes} = options.renderer;
         if (result.looksAtPictures && options.audio && options.audio.headless && costumes && costumes.prepareOutline) {
+            if (costumes.planOutlines) costumes.planOutlines(result.runtime);
             const end = performance.now() + 1000;
             while (performance.now() < end && costumes.prepareOutline());
             if (costumes.finishOutlines) {

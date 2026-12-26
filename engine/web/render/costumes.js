@@ -19,6 +19,8 @@ const SHARED_MAX_AREA = 262144;
 // what has not been drawn for longest is dropped and made again if it comes back.
 const TEXTURE_BUDGET = (typeof navigator !== 'undefined' && navigator.deviceMemory >= 8 ? 512 : 256) * 0x100000;
 const OUTLINE_ROOM = 8 << 20; // pixels, of four bytes each
+// A drawing whose outline is at most this many pixels may have its next larger outline prepared too.
+const EXTRA_OUTLINE = 65536;
 
 const MISSING = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="#ddd" stroke="#999"/><path d="M10 10 30 30M30 10 10 30" stroke="#999"/></svg>');
 
@@ -197,8 +199,11 @@ export class CostumeStore {
         this.time = 0;
         this.prepared = 0;
         // Costumes whose outlines may be asked for, the ones worn at the start first, and how many pixels
-        // may still be kept for them.
+        // may still be kept for them. `outlineHints` maps a costume to the outline scale its sprite needs
+        // at the start; `outlined` holds the jobs, in the order they are prepared.
         this.outlined = null;
+        this.outlineCursor = 0;
+        this.outlineHints = null;
         this.outlineRoom = OUTLINE_ROOM;
         // Opening a drawing costs the browser some 2 ms, so a player that can wait for a picture opens
         // them when they are needed, and the rest while nothing else is going on.
@@ -484,6 +489,8 @@ export class CostumeStore {
             silhouette: null,
             silhouetteScale: 0,
             largestMIPScale: 0,
+            // Outlines prepared ahead of the question that will need them, by scale.
+            prepared: null,
             maxTextureScale,
             maxLevel,
             sourceSize: svgText.length,
@@ -629,37 +636,62 @@ export class CostumeStore {
     // picture still waits for the picture before it, as it did when the whole loop was synchronous:
     // embedded raster images decode while that work is in flight, and the order of canvas draws
     // cannot change their pixels.
-    _prepareOutlineInWorker (costume, scale) {
+    // Reads an outline ahead of the question that will need it: drawn and copied by the worker, kept by
+    // its scale on the costume. A job whose outline was already made or that no longer fits the room
+    // gives its pixels back.
+    _prepareOutlineInWorker (costume, scale, pixels = 0) {
         const generation = this.outlineGeneration, nearest = !costume.photo, previous = this.outlineTail;
         const done = (async () => {
             try {
                 if (previous) await previous;
-                if (generation !== this.outlineGeneration) return;
+                if (generation !== this.outlineGeneration) return this._refund(pixels);
+                if (costume.silhouetteScale >= scale || (costume.prepared && costume.prepared.has(scale))) return this._refund(pixels);
                 const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
                 const canvas = this._rasterizeSvgMIP(costume, scale);
-                if (!canvas) return;
+                if (!canvas) return this._refund(pixels);
                 const bitmap = await createImageBitmap(canvas);
                 if (generation !== this.outlineGeneration) {
                     bitmap.close();
-                    return;
+                    return this._refund(pixels);
                 }
-                const pixels = await this._copyOutlineInWorker(bitmap, width, height, nearest);
-                if (generation !== this.outlineGeneration || costume.silhouetteScale || costume.early) return;
+                const copied = await this._copyOutlineInWorker(bitmap, width, height, nearest);
+                if (generation !== this.outlineGeneration || costume.silhouetteScale >= scale) return this._refund(pixels);
                 const silhouette = new Silhouette();
-                silhouette.updatePixels(width, height, pixels);
-                costume.early = {scale, silhouette};
+                silhouette.updatePixels(width, height, copied);
+                this._keepPrepared(costume, scale, silhouette, pixels);
             } catch (error) {
                 // No worker, as in a page opened from a file: read it here, still before a sprite asks.
-                if (generation === this.outlineGeneration && !costume.silhouetteScale && !costume.early) {
-                    try {
-                        costume.early = {scale, silhouette: this._outline(costume, scale)};
-                    } catch (_) { /* read when a sprite asks, as before */ }
-                }
+                if (generation === this.outlineGeneration && !(costume.silhouetteScale >= scale) &&
+                    !(costume.prepared && costume.prepared.has(scale))) {
+                    try { this._keepPrepared(costume, scale, this._outline(costume, scale), pixels); } catch (_) { this._refund(pixels); }
+                } else this._refund(pixels);
             }
         })();
         this.outlineJobs.add(done);
         this.outlineTail = done;
         done.then(() => this.outlineJobs.delete(done));
+    }
+
+    _keepPrepared (costume, scale, silhouette, pixels) {
+        if (!silhouette || costume.silhouetteScale >= scale || (costume.prepared && costume.prepared.has(scale))) return this._refund(pixels);
+        if (!costume.prepared) costume.prepared = new Map();
+        costume.prepared.set(scale, {silhouette, pixels});
+    }
+
+    _refund (pixels) {
+        if (pixels) this.outlineRoom += pixels;
+    }
+
+    // Asks the worker for an outline a sprite needs now, so that a later question finds it ready. The
+    // job itself gives the pixels back when the outline was made on the main thread in the meantime.
+    _requestOutline (costume, scale) {
+        if (!this._outlineWorkerAvailable() || !costume.imageLoaded) return;
+        if (costume.silhouetteScale >= scale || (costume.prepared && costume.prepared.has(scale))) return;
+        if (costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) return;
+        const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale), pixels = width * height;
+        if (width <= 0 || height <= 0 || pixels > this.outlineRoom) return;
+        this.outlineRoom -= pixels;
+        this._prepareOutlineInWorker(costume, scale, pixels);
     }
 
     finishOutlines () {
@@ -676,17 +708,66 @@ export class CostumeStore {
         this.outlineTail = null;
     }
 
+    // Records the outline scale each target's current costume needs at the start, from its size. A sprite
+    // larger than 100 % asks for a larger scale than the prepared one, so that scale is prepared instead.
+    planOutlines (runtime) {
+        if (!runtime || !runtime.targets) return;
+        const hints = new Map();
+        for (const target of runtime.targets) {
+            if (target.isStage || !target.isOriginal) continue;
+            const base = target.costumeBase;
+            if (base === undefined) continue;
+            const costume = this.costumes[(base + target.costumeIndex) | 0];
+            if (!costume || costume.type !== 'svg') continue;
+            const size = target.size;
+            if (!(size > 0) || !isFinite(size)) continue;
+            const scale = Math.max(1, Math.pow(2, this._levelFor(costume, size, size) - INDEX_OFFSET));
+            if (!isFinite(scale) || scale < 1) continue;
+            const known = hints.get(costume);
+            if (!(known >= scale)) hints.set(costume, scale);
+        }
+        this.outlineHints = hints;
+    }
+
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
-    // Makes one more in full size, the size most questions ask for. False when none is left.
+    // Makes one more of the outlines that the project will ask for, or for a small drawing its next larger
+    // scale too. False when none is left.
     prepareOutline () {
-        this.outlined ||= this.costumes.filter(costume => costume && costume.type !== 'bitmap').sort((a, b) => b.worn - a.worn).reverse();
-        while (this.outlined.length) {
-            const costume = this.outlined.pop(), size = Math.floor(costume.width) * Math.floor(costume.height);
-            if (!size || size > this.outlineRoom || !costume.imageLoaded || costume.early || costume.silhouetteScale || costume.maxTextureScale < 1 ||
-                costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
-            this.outlineRoom -= size;
-            if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, 1);
-            else costume.early = {scale: 1, silhouette: this._outline(costume, 1)};
+        if (!this.outlined) {
+            const hints = this.outlineHints, primary = [], extra = [];
+            let primaryPixels = 0;
+            for (const costume of this.costumes) {
+                if (!costume || costume.type === 'bitmap' || !costume.imageLoaded || costume.maxTextureScale < 1 ||
+                    costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
+                const hinted = hints && hints.get(costume);
+                const scale = hinted > 1 ? hinted : 1;
+                const w = Math.floor(costume.width * scale), h = Math.floor(costume.height * scale), pixels = w * h;
+                if (w <= 0 || h <= 0) continue;
+                primary.push({costume, scale, pixels, worn: !!costume.worn, primary: true});
+                primaryPixels += pixels;
+                // The next scale of a small drawing is cheap and likely when its sprite grows.
+                const next = scale * 2;
+                if (next <= costume.maxTextureScale) {
+                    const nw = Math.floor(costume.width * next), nh = Math.floor(costume.height * next), np = nw * nh;
+                    if (nw > 0 && nh > 0 && np <= EXTRA_OUTLINE) extra.push({costume, scale: next, pixels: np, worn: !!costume.worn, primary: false});
+                }
+            }
+            // Worn small costumes first, then the rest by pixels; the next scales of small drawings only
+            // when every first outline fits the room, smallest first.
+            const rank = job => job.primary ? (job.worn && job.pixels <= 131072 ? 0 : 1) : 2;
+            const jobs = primaryPixels <= OUTLINE_ROOM ? primary.concat(extra) : primary;
+            jobs.sort((a, b) => rank(a) - rank(b) || a.pixels - b.pixels || a.costume.id - b.costume.id || a.scale - b.scale);
+            this.outlined = jobs;
+            this.outlineCursor = 0;
+        }
+        while (this.outlineCursor < this.outlined.length) {
+            const job = this.outlined[this.outlineCursor++];
+            const {costume, scale, pixels} = job;
+            if (pixels > this.outlineRoom || costume.silhouetteScale >= scale || (costume.prepared && costume.prepared.has(scale))) continue;
+            if (!costume.imageLoaded || costume.maxTextureScale < 1 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
+            this.outlineRoom -= pixels;
+            if (this._outlineWorkerAvailable()) this._prepareOutlineInWorker(costume, scale, pixels);
+            else this._keepPrepared(costume, scale, this._outline(costume, scale), pixels);
             return true;
         }
         return false;
@@ -787,6 +868,7 @@ export class CostumeStore {
                 costume.source.naturalWidth > 0 && costume.source.naturalHeight > 0) {
                 costume.largestMIPScale = scale;
                 this._outlineChanged();
+                this._requestOutline(costume, scale);
             }
         }
         return costume.largestMIPScale;
@@ -815,7 +897,7 @@ export class CostumeStore {
     glimpse (costume, x, y) {
         const scale = costume.largestMIPScale;
         if (costume.type === 'bitmap' || !costume.imageLoaded || scale < 1 || costume.silhouetteScale === scale ||
-            (costume.early && costume.early.scale === scale)) return null;
+            (costume.prepared && costume.prepared.has(scale))) return null;
         const width = Math.floor(costume.width * scale), height = Math.floor(costume.height * scale);
         // Two texels around the four that a question looks at, enlarged so that no line is too thin to show.
         const zoom = 8, side = 6 * zoom;
@@ -847,9 +929,22 @@ export class CostumeStore {
         if (!costume || costume.type === 'bitmap') return costume ? costume.silhouette : null;
         const scale = this.outlineScale(costume, scaleX, scaleY);
         if (scale && costume.silhouetteScale !== scale) {
-            const {early} = costume;
-            costume.silhouette = early && early.scale === scale ? early.silhouette : this._outline(costume, scale);
-            if (scale >= 1) costume.early = null; // outlines only ever grow
+            let silhouette = null;
+            const prepared = costume.prepared;
+            if (prepared && prepared.size) {
+                const known = prepared.get(scale);
+                if (known) {
+                    silhouette = known.silhouette;
+                    prepared.delete(scale);
+                }
+                // Outlines only ever grow: smaller prepared scales will not be asked for.
+                for (const [smaller, entry] of prepared) if (smaller < scale) {
+                    prepared.delete(smaller);
+                    this._refund(entry.pixels);
+                }
+                if (!prepared.size) costume.prepared = null;
+            }
+            costume.silhouette = silhouette || this._outline(costume, scale);
             costume.silhouetteScale = scale;
         }
         return costume.silhouette;
@@ -894,6 +989,8 @@ export class CostumeStore {
         this.unready.clear();
         this.prepared = 0;
         this.outlined = null;
+        this.outlineCursor = 0;
+        this.outlineHints = null;
         this.outlineRoom = OUTLINE_ROOM;
     }
 }
