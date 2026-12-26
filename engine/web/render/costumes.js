@@ -31,6 +31,26 @@ const hasExternalCssUrl = text => {
     return false;
 };
 
+const embeddedImageUrls = text => {
+    const urls = [];
+    for (const match of text.matchAll(/<image\b[^>]*>/g)) {
+        const href = /\s(?:xlink:href|href)\s*=\s*(["'])(.*?)\1/.exec(match[0]);
+        if (href && href[2].startsWith('data:image/')) urls.push(href[2]);
+    }
+    return urls;
+};
+
+const decodeImageUrl = url => new Promise(resolve => {
+    const image = new Image();
+    const done = () => resolve(image);
+    image.onload = () => {
+        if (image.decode) image.decode().then(done, done);
+        else done();
+    };
+    image.onerror = () => resolve(null);
+    image.src = url;
+});
+
 const imageSize = image => [
     image.naturalWidth || image.videoWidth || image.width,
     image.naturalHeight || image.videoHeight || image.height
@@ -504,6 +524,11 @@ export class CostumeStore {
                     }
                     costume.photo = text.includes('<image');
                 }
+                // Chromium can draw an SVG photograph before the raster inside it has finished
+                // decoding, and the partially decoded pixels are not the later ones. An SVG
+                // image's own decode() does not reach those resources, so warm them first and
+                // let that work overlap the other costumes instead of the first canvas draw.
+                if (costume.photo) await Promise.all(embeddedImageUrls(text).map(decodeImageUrl));
                 await new Promise((resolve, reject) => {
                     let url = null, decoding = null;
                     costume.source.onload = () => {
