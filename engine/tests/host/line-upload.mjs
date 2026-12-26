@@ -50,6 +50,7 @@ for (const runs of [1, 3, 2]) {
     const lines = calls.drawArraysInstanced.filter(call => call[3] === 300);
     assert.equal(lines.length, runs);
     const starts = calls.vertexAttribPointer.filter(call => call[0] === 2 && call[4] === 40).map(call => call[5]);
-    if (runs > 1) assert.deepEqual(starts.slice(-runs), Array.from({length: runs}, (_, r) => r * 300 * 40));
+    // The first one may be left out: the attribute can already point at the start from the frame before.
+    if (runs > 1) assert.deepEqual(starts.slice(1 - runs), Array.from({length: runs - 1}, (_, r) => (r + 1) * 300 * 40));
 }
 console.log('line-upload: one upload a frame, straight from wasm memory');
