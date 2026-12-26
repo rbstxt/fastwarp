@@ -1096,6 +1096,12 @@ class Renderer {
         this.costumes.dispose();
         this.bubbles.dispose();
         this.costumes = new CostumeStore(this.gl, 2048, projectFonts);
+        if (this._skinsAt && this.rt && this.rt.rt_skins) {
+            this.rt.rt_skins(0);
+            this._skinsAt = 0;
+            this._skinsCount = 0;
+        }
+        this._skinCopies = [];
         this.costumes.onSpare = () => this._activeTexture(SPARE_B);
         this.costumes.onDeleteTexture = tex => this._unbindTexture(tex);
         this.costumes.lazy = !!this.lazy;
@@ -2414,34 +2420,93 @@ class Renderer {
         return true;
     }
 
+    // "touching sprite?": the runtime answers from the costume pixels in memory. What stays here is the
+    // browser's part: rasterizing a picture once and copying its pixels in, with the same scale decisions
+    // the question always made.
     touchingTargets (memory, targetPtr, otherPtrs) {
         const v = this._memoryViews(memory);
-        const target = this._prepareQueryTarget(v, targetPtr);
-        if (!target.visible || !target.costume) return false;
-        const tb = this._queryBounds(target);
-        if (!tb) return false;
-        const candidates = [];
+        this._prepareSkinFor(v, targetPtr, true);
         for (const ptr of otherPtrs) {
             if (ptr === targetPtr || !v.i32[(ptr >>> 2) + 25]) continue;
-            const c = this._prepareQueryTarget(v, ptr);
-            if (!c.costume) continue;
-            if (tb.intersects(c.snapped)) candidates.push({state: c, bounds: c.snapped});
+            this._prepareSkinFor(v, ptr, false);
         }
-        if (!candidates.length) return false;
-        this._readyOutline(target);
-        for (const c of candidates) this._readyOutline(c.state);
-        const plain = this._plainOutline(target, planeA);
-        for (const {state, bounds} of candidates) {
-            const left = Math.max(tb.left, bounds.left), right = Math.min(tb.right, bounds.right), bottom = Math.max(tb.bottom, bounds.bottom), top = Math.min(tb.top, bounds.top);
-            if (plain && this._plainOutline(state, planeB)) {
-                if (planesMeet(planeA, planeB, left, right, bottom, top)) return true;
-                continue;
-            }
-            for (let y = bottom; y <= top; y++) {
-                for (let x = left; x <= right; x++) if (this._touchingCostume(target, x, y) && this._touchingCostume(state, x, y)) return true;
-            }
+        const count = otherPtrs.length;
+        const buf = this._queryBuffer(count);
+        const u32 = this._memoryViews(this.rt.memory).u32;
+        for (let i = 0; i < count; i++) u32[(buf >>> 2) + i] = otherPtrs[i];
+        return this.rt.rt_query_touching(targetPtr >>> 0, buf, count, this.hq ? 1 : 0, this.stageWidth / 2, this.stageHeight / 2) === 1;
+    }
+
+    // Asking about a sprite sets how large its costume's outline is, even when the boxes do not meet;
+    // the sprite that asks needs its costume in full size. Then the pixels go into memory once.
+    _prepareSkinFor (v, ptr, isTarget) {
+        const n = v.i32, f = v.f64, ii = ptr >>> 2, fi = ptr >>> 3;
+        const gid = n[ii + 47] + n[ii + 24];
+        const costume = this.costumes.costumes[gid];
+        if (!costume) return;
+        const size = f[fi + 3];
+        if (costume.type !== 'bitmap') {
+            this.costumes.outlineScale(costume, size, size);
+            if (isTarget && n[ii + 25] && costume.largestMIPScale < 1) this.costumes.outlineScale(costume);
         }
-        return false;
+        this._copySkin(gid, costume, size);
+    }
+
+    _copySkin (gid, costume, size) {
+        const rt = this.rt;
+        if (!rt || !rt.rt_skins) return;
+        this._skinCopies ||= [];
+        const skinsAt = this._skinsTable();
+        if (!skinsAt) return;
+        const silhouette = this.costumes.silhouetteFor(costume, size, size);
+        const u32 = this._memoryViews(rt.memory).u32;
+        const entry = (skinsAt >>> 2) + gid * 4;
+        if (!silhouette) { u32[entry + 3] = 3; return; }
+        silhouette.unlazy();
+        const data = silhouette._colorData, width = silhouette._width, height = silhouette._height;
+        if (!data || !width || !height) { u32[entry + 3] = 3; return; }
+        const rec = this._skinCopies[gid];
+        if (rec && rec.data === data) return;
+        const bytes = width * height * 4;
+        const ptr = rt.rt_alloc(bytes) >>> 0;
+        if (!ptr) return;
+        if (rec && rec.ptr) rt.rt_free(rec.ptr);
+        const views = this._memoryViews(rt.memory);
+        views.u8.set(data.subarray(0, bytes), ptr);
+        const at = (skinsAt >>> 2) + gid * 4;
+        views.u32[at] = ptr;
+        views.u32[at + 1] = width;
+        views.u32[at + 2] = height;
+        views.u32[at + 3] = costume.type === 'bitmap' ? 1 : 2;
+        this._skinCopies[gid] = {ptr, data};
+    }
+
+    // The skins table in memory, one 16-byte entry per costume; made when the first question comes.
+    _skinsTable () {
+        const rt = this.rt;
+        const count = this.costumes.costumes.length;
+        if (this._skinsCount >= count && this._skinsCount !== 0) return this._skinsAt;
+        if (this._skinsAt) {
+            rt.rt_skins(0);
+            this._skinCopies = [];
+            this._skinsAt = 0;
+            this._skinsCount = 0;
+        }
+        if (!count) return 0;
+        const room = count + 64;
+        this._skinsAt = rt.rt_skins(room) >>> 0;
+        this._skinsCount = this._skinsAt ? room : 0;
+        return this._skinsAt;
+    }
+
+    _queryBuffer (count) {
+        const rt = this.rt;
+        if (this._qbufCap < count) {
+            if (this._qbuf) rt.rt_free(this._qbuf);
+            this._qbuf = rt.rt_alloc((count + 16) * 4) >>> 0;
+            this._qbufCap = this._qbuf ? count + 16 : 0;
+        }
+        return this._qbuf;
     }
 
     // The box around the visible part of a sprite, or null without a costume.

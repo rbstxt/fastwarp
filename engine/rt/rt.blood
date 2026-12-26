@@ -6974,6 +6974,380 @@ pub fn rt_saw(t: u32, color: u64, mask: u64, masked: u32) -> u32 {
     }
 }
 
+// ---- Queries: what a sprite touches. The renderer rasterizes the costumes and copies their pixels
+// into memory (the skins table); everything else — where the sprite is, what covers a point — is here.
+
+// Control words for the skins table.
+pub const C_SKINS: u64 = 204
+pub const C_SKINS_COUNT: u64 = 208
+// Scratch memory for two query states, allocated on first use.
+pub const C_QSCRATCH: u64 = 212
+
+// One entry of the skins table per global costume id, 16 bytes:
+//   +0 pixels (RGBA bytes) u32  +4 width u32  +8 height u32  +12 state u32
+// state: 0 nothing copied, 1 ready (bitmap), 2 ready (svg), 3 the costume covers nothing.
+const SKIN_BYTES: u64 = 16
+
+// A query state, 192 bytes: the affine matrix and its inverse (f32 values in f64), the converted
+// effects, then mask, nearest, gid at the end.
+//   +0 m0  +8 m1  +16 m4  +24 m5  +32 m12  +40 m13  +48 i0  +56 i1  +64 i4  +72 i5  +80 i12  +88 i13
+//   +96 fx0..fx6 (56 bytes)  +152 mask u32  +156 nearest u32  +160 gid u32  +168 costume width f64  +176 height f64  +184 renderDirection f64
+const QS_BYTES: u64 = 192
+
+@overflow(wrap)
+priv fn qscratch() -> u64 needs { std.Unsafe, Heap } {
+    let p: u32 = rd32(ctrl(C_QSCRATCH))
+    if p == 0u32 {
+        p = fixed_alloc_inner((QS_BYTES * 2u64 + 96u64).to_u32())
+        wr32(ctrl(C_QSCRATCH), p)
+    }
+    p.to_u64()
+}
+
+/// コスチュームのピクセル表を用意する。前のプロジェクトのコピーを解放してから count ぶん確保する。
+@overflow(wrap)
+@export("rt_skins")
+pub fn rt_skins(count: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let old: u64 = rd32(ctrl(C_SKINS)).to_u64()
+        if old != 0u64 {
+            for i in 0u64..rd32(ctrl(C_SKINS_COUNT)).to_u64() {
+                let p: u32 = rd32(old + i * SKIN_BYTES)
+                if p != 0u32 { fixed_free_inner(p) }
+            }
+            fixed_free_inner(old.to_u32())
+        }
+        let size: u32 = (count.to_u64() * SKIN_BYTES).to_u32()
+        if size == 0u32 { size = SKIN_BYTES.to_u32() }
+        let table: u32 = fixed_alloc_inner(size)
+        for i in 0u64..size.to_u64() / 4u64 { wr32(table.to_u64() + i * 4u64, 0u32) }
+        wr32(ctrl(C_SKINS), table)
+        wr32(ctrl(C_SKINS_COUNT), count)
+        table
+    }
+}
+
+/// 効果7つをクエリ用にf64で変換する。effects.js の convertEffects と同じ。戻り値は効果のマスク。
+@overflow(wrap)
+priv fn query_effects(o: u64, raw: u64) -> u32 needs { std.Unsafe, Heap } {
+    let e0: f64 = rdf64(raw)
+    let e1: f64 = rdf64(raw + 8u64)
+    let e2: f64 = rdf64(raw + 16u64)
+    let e3: f64 = rdf64(raw + 24u64)
+    let e4: f64 = rdf64(raw + 32u64)
+    let e5: f64 = rdf64(raw + 40u64)
+    let e6: f64 = rdf64(raw + 48u64)
+    let mask: u32 = 0u32
+    let fx0: f64 = e0
+    let fx1: f64 = if e1 == e1 { 1.0 } else { e1 }
+    let fx2: f64 = -e2
+    let fx3: f64 = if e3 == e3 { 0.0 } else { e3 }
+    let fx4: f64 = if e4 == e4 { 1.0 } else { e4 }
+    let fx5: f64 = e5
+    let fx6: f64 = if e6 == e6 { 1.0 } else { e6 }
+    if e0 != 0.0 && e0 == e0 {
+        mask |= 1u32
+        fx0 = (e0 / 200.0) % 1.0
+    }
+    if e1 != 0.0 && e1 == e1 {
+        mask |= 2u32
+        let v: f64 = (e1 + 100.0) / 100.0
+        fx1 = if v > 0.0 { v } else { 0.0 }
+    }
+    if e2 != 0.0 && e2 == e2 {
+        mask |= 4u32
+        fx2 = -e2 * std.f64.PI / 180.0
+    }
+    if e3 != 0.0 && e3 == e3 {
+        mask |= 8u32
+        fx3 = std.f64.abs(e3) / 10.0
+    }
+    if e4 != 0.0 && e4 == e4 {
+        mask |= 16u32
+        let m: f64 = round_js((std.f64.abs(e4) + 10.0) / 10.0)
+        fx4 = if m < 1.0 { 1.0 } else if m > 512.0 { 512.0 } else { m }
+    }
+    if e5 != 0.0 && e5 == e5 {
+        mask |= 32u32
+        fx5 = (if e5 < -100.0 { -100.0 } else if e5 > 100.0 { 100.0 } else { e5 }) / 100.0
+    }
+    if e6 != 0.0 && e6 == e6 {
+        mask |= 64u32
+        fx6 = 1.0 - (if e6 < 0.0 { 0.0 } else if e6 > 100.0 { 100.0 } else { e6 }) / 100.0
+    }
+    wrf64(o, fx0)
+    wrf64(o + 8u64, fx1)
+    wrf64(o + 16u64, fx2)
+    wrf64(o + 24u64, fx3)
+    wrf64(o + 32u64, fx4)
+    wrf64(o + 40u64, fx5)
+    wrf64(o + 48u64, fx6)
+    mask
+}
+
+/// computeDrawableAffine (math.js) と同じ行列を st に書く。回転キャッシュは結果に影響しないので省く。
+@overflow(wrap)
+priv fn query_affine(st: u64, x0: f64, y0: f64, direction: f64, sx: f64, sy: f64, width: f64, height: f64, cx: f64, cy: f64, high: bool) needs { std.Unsafe, Heap } {
+    let x: f64 = single(if high { x0 } else { round_js(x0) })
+    let y: f64 = single(if high { y0 } else { round_js(y0) })
+    let size_x: f64 = single(sx)
+    let size_y: f64 = single(sy)
+    let r00: f64 = -1.0
+    let r01: f64 = SINE_OF_PI
+    let r10: f64 = -SINE_OF_PI
+    let r11: f64 = -1.0
+    if direction != 90.0 {
+        let angle: f64 = (270.0 - direction) * (std.f64.PI / 180.0)
+        r00 = single(std.f64.cos(angle))
+        r01 = single(std.f64.sin(angle))
+        r10 = single(-std.f64.sin(angle))
+        r11 = r00
+    }
+    let adj0: f64 = single((cx - width / 2.0) * size_x / 100.0)
+    let adj1: f64 = single(((cy - height / 2.0) * size_y / 100.0) * -1.0)
+    let sc0: f64 = single(width * size_x / 100.0)
+    let sc1: f64 = single(height * size_y / 100.0)
+    let m0: f64 = single(sc0 * r00)
+    let m1: f64 = single(sc0 * r01)
+    let m4: f64 = single(sc1 * r10)
+    let m5: f64 = single(sc1 * r11)
+    let m12: f64 = single((r00 * adj0 + r10 * adj1) + x)
+    let m13: f64 = single((r01 * adj0 + r11 * adj1) + y)
+    wrf64(st, m0)
+    wrf64(st + 8u64, m1)
+    wrf64(st + 16u64, m4)
+    wrf64(st + 24u64, m5)
+    wrf64(st + 32u64, m12)
+    wrf64(st + 40u64, m13)
+    // invert() of math.js: 丸めずに計算してから6つとも f32 に丸める
+    let det: f64 = m0 * m5 - m1 * m4
+    if det == 0.0 {
+        for i in 0u64..6u64 { wrf64(st + 48u64 + i * 8u64, 0.0) }
+    } else {
+        let id: f64 = 1.0 / det
+        let i0: f64 = m5 * id
+        let i1: f64 = -m1 * id
+        let i4: f64 = -m4 * id
+        let i5: f64 = m0 * id
+        let i12: f64 = -(i0 * m12 + i4 * m13)
+        let i13: f64 = -(i1 * m12 + i5 * m13)
+        wrf64(st + 48u64, single(i0))
+        wrf64(st + 56u64, single(i1))
+        wrf64(st + 64u64, single(i4))
+        wrf64(st + 72u64, single(i5))
+        wrf64(st + 80u64, single(i12))
+        wrf64(st + 88u64, single(i13))
+    }
+}
+
+/// transformPoint (effects.js): モザイク・ピクセル化・渦・魚眼の順に点を動かす。
+@overflow(wrap)
+priv fn transform_point(fx: u64, mask: u32, skin_w: f64, skin_h: f64, x0: f64, y0: f64, out: u64) needs { std.Unsafe, Heap } {
+    let x: f64 = x0
+    let y: f64 = y0
+    if (mask & 16u32) != 0u32 {
+        let m: f64 = rdf64(fx + 32u64)
+        x = (m * x) % 1.0
+        y = (m * y) % 1.0
+    }
+    if (mask & 8u32) != 0u32 {
+        let texel_x: f64 = skin_w / rdf64(fx + 24u64)
+        let texel_y: f64 = skin_h / rdf64(fx + 24u64)
+        x = ((x * texel_x).floor() + 0.5) / texel_x
+        y = ((y * texel_y).floor() + 0.5) / texel_y
+    }
+    if (mask & 4u32) != 0u32 {
+        let ox: f64 = x - 0.5
+        let oy: f64 = y - 0.5
+        let om: f64 = std.f64.sqrt(ox * ox + oy * oy)
+        let wf: f64 = 1.0 - om / 0.5
+        let wv: f64 = if wf > 0.0 { wf } else { 0.0 }
+        let wa: f64 = rdf64(fx + 16u64) * wv * wv
+        let sw: f64 = std.f64.sin(wa)
+        let cw: f64 = std.f64.cos(wa)
+        x = cw * ox + sw * oy + 0.5
+        y = -sw * ox + cw * oy + 0.5
+    }
+    if (mask & 2u32) != 0u32 {
+        let vx: f64 = (x - 0.5) / 0.5
+        let vy: f64 = (y - 0.5) / 0.5
+        let vl: f64 = std.f64.sqrt(vx * vx + vy * vy)
+        let r: f64 = std.f64.pow(if vl < 1.0 { vl } else { 1.0 }, rdf64(fx + 8u64)) * (if vl > 1.0 { vl } else { 1.0 })
+        let ux: f64 = vx / vl
+        let uy: f64 = vy / vl
+        x = 0.5 + r * ux * 0.5
+        y = 0.5 + r * uy * 0.5
+    }
+    wrf64(out, x)
+    wrf64(out + 8u64, y)
+}
+
+/// ターゲットの構造体からクエリの状態を作る。コスチュームが無ければ gid に 0xffff_ffff。
+@overflow(wrap)
+priv fn query_state(st: u64, t: u64, metrics: u64, most: u32, high: bool) needs { std.Unsafe, Heap } {
+    let size: f64 = rdf64(t + 24u64)
+    let dir: f64 = rdf64(t + 16u64)
+    let rot: u32 = rd32(t + 108u64)
+    let sx: f64 = if rot == 1u32 && dir < 0.0 { -size } else { size }
+    let rdir: f64 = if rot == 1u32 || rot == 2u32 { 90.0 } else { dir }
+    let gid: u32 = rd32(t + 188u64) + rd32(t + 96u64)
+    wr32(st + 160u64, gid)
+    wrf64(st + 184u64, rdir)
+    if gid < most {
+        let m: u64 = metrics + gid.to_u64() * 32u64
+        let width: f64 = rdf64(m)
+        let height: f64 = rdf64(m + 8u64)
+        wrf64(st + 168u64, width)
+        wrf64(st + 176u64, height)
+        query_affine(st, rdf64(t), rdf64(t + 8u64), rdir, sx, size, width, height, rdf64(m + 16u64), rdf64(m + 24u64), high)
+    } else {
+        for i in 0u64..12u64 { wrf64(st + i * 8u64, 0.0) }
+    }
+    let mask: u32 = query_effects(st + 96u64, t + 40u64)
+    wr32(st + 152u64, mask)
+    // useNearest (costumes.js): ビットマップなら常に、幾何効果や斜めなら線形、100%前後だけ最近傍
+    let skins: u64 = rd32(ctrl(C_SKINS)).to_u64()
+    let state: u32 = if gid < most { rd32(skins + gid.to_u64() * SKIN_BYTES + 12u64) } else { 0u32 }
+    let nearest: bool = state == 1u32
+    if state == 2u32 {
+        nearest = true
+        if (mask & 30u32) != 0u32 { nearest = false }
+        else if (rdir % 90.0) != 0.0 { nearest = false }
+        else {
+            let a: f64 = std.f64.abs(size)
+            nearest = a > 99.0 && a < 101.0
+        }
+    }
+    wr32(st + 156u64, if nearest { 1u32 } else { 0u32 })
+}
+
+/// 肌の1ピクセルの透明度。範囲外は0。
+@overflow(wrap)
+@inline(always)
+priv fn alpha_at(skin: u64, x: f64, y: f64) -> u32 needs { std.Unsafe, Heap } {
+    let w: u64 = rd32(skin + 4u64).to_u64()
+    let h: u64 = rd32(skin + 8u64).to_u64()
+    if x >= w.to_f64() || y >= h.to_f64() || x < 0.0 || y < 0.0 { return 0u32 }
+    let at: u64 = rd32(skin).to_u64() + ((y.to_i64() * w.to_i64() + x.to_i64()) * 4 + 3).to_u64()
+    rd8(at).to_u32()
+}
+
+/// 点 (x, y) をコスチュームが覆うか。_touchingCostume と同じ。
+@overflow(wrap)
+priv fn query_covers(st: u64, x: f64, y: f64) -> bool needs { std.Unsafe, Heap } {
+    let gid: u32 = rd32(st + 160u64)
+    let skins: u64 = rd32(ctrl(C_SKINS)).to_u64()
+    if skins == 0u64 || gid >= rd32(ctrl(C_SKINS_COUNT)) { return false }
+    let skin: u64 = skins + gid.to_u64() * SKIN_BYTES
+    let state: u32 = rd32(skin + 12u64)
+    if state == 0u32 || state == 3u32 { return false }
+    let i0: f64 = rdf64(st + 48u64)
+    let i1: f64 = rdf64(st + 56u64)
+    let i4: f64 = rdf64(st + 64u64)
+    let i5: f64 = rdf64(st + 72u64)
+    let i12: f64 = rdf64(st + 80u64)
+    let i13: f64 = rdf64(st + 88u64)
+    let lx: f64 = single(0.5 - (i0 * x + i4 * y + i12))
+    let ly: f64 = single(i1 * x + i5 * y + i13 + 0.5)
+    if std.f64.abs(lx) < 0.000001 { lx = 0.0 }
+    if std.f64.abs(ly) < 0.000001 { ly = 0.0 }
+    let mask: u32 = rd32(st + 152u64)
+    if mask != 0u32 && lx >= 0.0 && lx < 1.0 && ly >= 0.0 && ly < 1.0 {
+        let pad: u64 = qscratch() + QS_BYTES * 2u64 + 64u64
+        transform_point(st + 96u64, mask, rdf64(st + 168u64), rdf64(st + 176u64), lx, ly, pad)
+        lx = single(rdf64(pad))
+        ly = single(rdf64(pad + 8u64))
+    }
+    let w: f64 = rd32(skin + 4u64).to_f64()
+    let h: f64 = rd32(skin + 8u64).to_f64()
+    let px: f64 = (lx * (w - 1.0)).floor()
+    let py: f64 = (ly * (h - 1.0)).floor()
+    if alpha_at(skin, px, py) > 0u32 { return true }
+    if rd32(st + 156u64) != 0u32 { return false }
+    alpha_at(skin, px + 1.0, py) > 0u32 || alpha_at(skin, px, py + 1.0) > 0u32 || alpha_at(skin, px + 1.0, py + 1.0) > 0u32
+}
+
+/// 状態の箱。aabbFromAffine と snapToInt; クランプする時はステージに。戻り値: 左・右・下・上を out に書き、空なら false。
+@overflow(wrap)
+priv fn query_box(st: u64, clamp: bool, half_w: f64, half_h: f64, out: u64) -> bool needs { std.Unsafe, Heap } {
+    let m0: f64 = rdf64(st)
+    let m1: f64 = rdf64(st + 8u64)
+    let m4: f64 = rdf64(st + 16u64)
+    let m5: f64 = rdf64(st + 24u64)
+    let m12: f64 = rdf64(st + 32u64)
+    let m13: f64 = rdf64(st + 40u64)
+    let hx: f64 = 0.5 * (std.f64.abs(m0) + std.f64.abs(m4))
+    let hy: f64 = 0.5 * (std.f64.abs(m1) + std.f64.abs(m5))
+    let left: f64 = m12 - hx
+    let right: f64 = m12 + hx
+    let bottom: f64 = m13 - hy
+    let top: f64 = m13 + hy
+    if clamp {
+        left = std.f64.min(std.f64.max(left, -half_w), half_w)
+        right = std.f64.min(std.f64.max(right, -half_w), half_w)
+        bottom = std.f64.min(std.f64.max(bottom, -half_h), half_h)
+        top = std.f64.min(std.f64.max(top, -half_h), half_h)
+    }
+    wrf64(out, left.floor())
+    wrf64(out + 8u64, right.ceil())
+    wrf64(out + 16u64, bottom.floor())
+    wrf64(out + 24u64, top.ceil())
+    right.ceil() - left.floor() != 0.0 && top.ceil() - bottom.floor() != 0.0
+}
+
+/// 「触れている?」: target が candidates のどれかに触れていれば1。箱の計算からピクセルまで全部ここ。
+@overflow(wrap)
+@export("rt_query_touching")
+pub fn rt_query_touching(t: u32, others: u32, count: u32, hq: u32, half_w: f64, half_h: f64) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let high: bool = hq != 0u32
+        let metrics: u64 = rd32(ctrl(C_METRICS)).to_u64()
+        let most: u32 = rd32(ctrl(C_METRICS_COUNT))
+        let scratch: u64 = qscratch()
+        let a: u64 = scratch
+        let b: u64 = scratch + QS_BYTES
+        let boxes: u64 = scratch + QS_BYTES * 2u64
+        let tu: u64 = t.to_u64()
+        if rd32(tu + 100u64) == 0u32 { return 0u32 }
+        query_state(a, tu, metrics, most, high)
+        if rd32(a + 160u64) >= most { return 0u32 }
+        if !query_box(a, true, half_w, half_h, boxes) { return 0u32 }
+        let tl: f64 = rdf64(boxes)
+        let tr: f64 = rdf64(boxes + 8u64)
+        let tb: f64 = rdf64(boxes + 16u64)
+        let tt: f64 = rdf64(boxes + 24u64)
+        for i in 0..count.to_u64() {
+            let p: u32 = rd32(others.to_u64() + i * 4u64)
+            if p == t { continue }
+            let pu: u64 = p.to_u64()
+            if rd32(pu + 100u64) == 0u32 { continue }
+            query_state(b, pu, metrics, most, high)
+            if rd32(b + 160u64) >= most { continue }
+            if !query_box(b, false, half_w, half_h, boxes + 32u64) { continue }
+            let bl: f64 = rdf64(boxes + 32u64)
+            let br: f64 = rdf64(boxes + 40u64)
+            let bb: f64 = rdf64(boxes + 48u64)
+            let bt: f64 = rdf64(boxes + 56u64)
+            if !(tl <= br && bl <= tr && tb <= bt && bb <= tt) { continue }
+            let left: f64 = std.f64.max(tl, bl)
+            let right: f64 = std.f64.min(tr, br)
+            let bottom: f64 = std.f64.max(tb, bb)
+            let top: f64 = std.f64.min(tt, bt)
+            let y: f64 = bottom
+            while y <= top {
+                let x: f64 = left
+                while x <= right {
+                    if query_covers(a, x, y) && query_covers(b, x, y) { return 1u32 }
+                    x += 1.0
+                }
+                y += 1.0
+            }
+        }
+        0u32
+    }
+}
+
+
 // ---- Threads. engine/web/host/scheduler.js has the rules and does everything that seldom happens; here is what a
 // script does again and again: send a message, wait for the scripts that got it, end. The native host has its own.
 
@@ -7882,6 +8256,8 @@ pub fn root(flag: u32) -> u32 {
         let _ = rt_look_others(0u32)
         rt_look_keep(0u32, 0u32)
         let _ = rt_saw(0u32, sv, sv, 0u32)
+        let _ = rt_skins(0u32)
+        let _ = rt_query_touching(0u32, 0u32, 0u32, 0u32, 0.0, 0.0)
     }
     0u32
 }
