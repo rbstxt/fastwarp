@@ -32,6 +32,7 @@ pub const STREAM_STOPPING: u8 = 2;
 pub type SoundKey = (u32, u32);
 
 /// Reusable chunk of interleaved 16-bit PCM produced by the decoder thread for streaming voices.
+#[derive(Debug)]
 pub struct PcmChunk {
     pub data: Vec<i16>,
     /// Number of valid interleaved frames currently stored in `data`.
@@ -70,6 +71,7 @@ pub enum SoundData {
 }
 
 /// Commands from the scripts thread to the mixer (Ring 1, SPSC).
+#[derive(Debug)]
 pub enum Command {
     Play {
         player: u32,
@@ -826,10 +828,14 @@ impl Mixer {
     }
 
     fn clear_voice(&mut self, idx: usize) {
-        let v = &mut self.voices[idx];
-        let old_source = std::mem::replace(&mut v.source, VoiceSource::Pending);
-        let old_chunk = v.chunk.take();
-        let old_next = v.next_chunk.take();
+        let (old_source, old_chunk, old_next) = {
+            let v = &mut self.voices[idx];
+            v.used = false;
+            v.fading_out = false;
+            v.player = 0;
+            v.env = 0.0;
+            (std::mem::replace(&mut v.source, VoiceSource::Pending), v.chunk.take(), v.next_chunk.take())
+        };
         match old_source {
             VoiceSource::Pending => {}
             VoiceSource::Pcm(pcm) => {
@@ -849,10 +855,6 @@ impl Mixer {
                 s.state.store(STREAM_STOPPING, Ordering::Release);
             }
         }
-        v.used = false;
-        v.fading_out = false;
-        v.player = 0;
-        v.env = 0.0;
     }
 
     #[inline]
