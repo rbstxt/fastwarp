@@ -394,15 +394,7 @@ export class CostumeStore {
     }
 
     /** Opens every costume there is. */
-    async openAll () {
-        try {
-            await Promise.all([...this.unready].map(costume => this.open(costume)));
-        } finally {
-            // Sharing one normalization is for the parallel opening burst. The full drawings are
-            // large, especially with photographs inside, so do not keep a second copy after it.
-            this.normalizedSvgs.clear();
-        }
-    }
+    openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
 
     async _addBitmap (bytes, cx, cy, res) {
         const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
@@ -460,6 +452,9 @@ export class CostumeStore {
                 return {text, viewBox};
             })();
             this.normalizedSvgs.set(svgText, normalized);
+            // Shared by the costumes that open together. The texts are large, so none is kept for later.
+            const forget = () => this.normalizedSvgs.delete(svgText);
+            normalized.then(forget, forget);
         }
         return normalized;
     }
@@ -654,7 +649,12 @@ export class CostumeStore {
                 silhouette.updatePixels(width, height, pixels);
                 costume.early = {scale, silhouette};
             } catch (error) {
-                // A missing worker only means that a later question uses the synchronous path.
+                // No worker, as in a page opened from a file: read it here, still before a sprite asks.
+                if (generation === this.outlineGeneration && !costume.silhouetteScale && !costume.early) {
+                    try {
+                        costume.early = {scale, silhouette: this._outline(costume, scale)};
+                    } catch (_) { /* read when a sprite asks, as before */ }
+                }
             }
         })();
         this.outlineJobs.add(done);
