@@ -51,6 +51,35 @@ async function runOne(entry, recording, corpusId, budget) {
     await page.goto(`http://127.0.0.1:${s.address().port}/${pagePath('bw')}`);
     await page.addScriptTag({ url: `http://127.0.0.1:${s.address().port}/tools/conform/replay-page.js` });
     await page.evaluate(instrument);
+    await page.evaluate(async () => {
+      const P = window.__probe;
+      const {CostumeStore} = await import('/web/render/costumes.js');
+      const proto = CostumeStore.prototype;
+      P.loadJobs = []; P.rasterCalls = []; P.copyCalls = [];
+      const origJob = proto._prepareOutlineInWorker;
+      proto._prepareOutlineInWorker = function (costume, scale, pixels) {
+        const rec = {t0: performance.now(), costume: costume.id, scale, pixels, w: Math.floor(costume.width * scale), h: Math.floor(costume.height * scale), phase: P.phase, frame: P.frame, photo: !!costume.photo};
+        P.loadJobs.push(rec);
+        const res = origJob.call(this, costume, scale, pixels);
+        const job = this.outlineTail;
+        if (job && job.then) job.then(() => { rec.dur = +(performance.now() - rec.t0).toFixed(1); rec.early = costume.prepared && costume.prepared.size ? [...costume.prepared.keys()].join(',') : null; rec.sscale = costume.silhouetteScale; });
+        return res;
+      };
+      const origRaster = proto._rasterizeSvgMIP;
+      proto._rasterizeSvgMIP = function (costume, mipScale, ...rest) {
+        const t0 = performance.now();
+        const res = origRaster.call(this, costume, mipScale, ...rest);
+        P.rasterCalls.push({phase: P.phase, frame: P.frame, costume: costume.id, scale: mipScale, ms: +(performance.now() - t0).toFixed(2), w: res && res.width, h: res && res.height});
+        return res;
+      };
+      const origCopy = proto._copyOutlineInWorker;
+      proto._copyOutlineInWorker = function (bitmap, width, height, nearest) {
+        const rec = {phase: P.phase, frame: P.frame, w: width, h: height, t0: performance.now()};
+        P.copyCalls.push(rec);
+        const p = origCopy.call(this, bitmap, width, height, nearest);
+        return p.then(v => { rec.ms = +(performance.now() - rec.t0).toFixed(2); return v; }, e => { rec.ms = +(performance.now() - rec.t0).toFixed(2); throw e; });
+      };
+    });
     await page.evaluate(async id => { Replay.install(); return ref.load(id, { virtual: false, seed: 1 }); }, corpusId);
     const snapshot = await page.evaluate(() => {
       const P = window.__probe, renderer = window.ref.player.runtime.renderer, store = renderer.costumes;
