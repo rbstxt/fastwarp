@@ -82,11 +82,12 @@ async function rehearse (message) {
     runtime.greenFlag();
     const end = performance.now() + Math.max(0, +message.budget || 0);
     let steps = 0, idle = 0;
+    const memoryLimit = +message.maxMemoryBytes || Infinity;
     while (performance.now() < end) {
         runtime.step();
         steps++;
         idle = runtime.threads.length ? 0 : idle + 1;
-        if (idle >= 2) break;
+        if (idle >= 2 || runtime.memory.buffer.byteLength > memoryLimit) break;
         if ((steps & 7) === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
     runtime.stopAll();
