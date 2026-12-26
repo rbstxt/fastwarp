@@ -274,10 +274,6 @@ async function loadChecked (options) {
         if (result.looksAtPictures && options.audio && options.audio.headless && costumes && costumes.prepareOutline) {
             const end = performance.now() + 1000;
             while (performance.now() < end && costumes.prepareOutline());
-            if (costumes.finishOutlines) {
-                const left = Math.max(0, end - performance.now());
-                if (left) await Promise.race([costumes.finishOutlines(), new Promise(resolve => setTimeout(resolve, left))]);
-            }
         }
         if (!options.env || options.env.warm !== false) await warmProject(result, options.rtBytes, now() - begin, now);
         return result;
