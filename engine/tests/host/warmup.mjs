@@ -206,6 +206,27 @@ function fakeStart(options = {}) {
 }
 
 {
+    // The worker's own memory ceiling stops the rehearsal instead of letting a runaway project
+    // duplicate a large heap beside the real one.
+    const b = new ProjectBuilder('warmup_memory_bound');
+    b.flag([b.stmt('control_forever', {SUBSTACK: b.changeVar('x', 1)})]);
+    const result = await compileBuilt(b);
+    const warmup = startWarmup(result.warmupSource, result.runtime, {
+        WorkerImpl: BrowserishWorker,
+        workerURL,
+        watchVisibility: false,
+        budget: 500,
+        timeoutSlack: 2000,
+        maxMemoryBytes: 1
+    });
+    assert.ok(warmup);
+    const outcome = await warmup.outcome;
+    assert.equal(outcome.reason, 'done', outcome.reason);
+    assert.ok(outcome.steps <= 2, `memory bound stopped after ${outcome.steps} steps`);
+    console.log('ok - rehearsal memory growth is bounded');
+}
+
+{
     // A warp loop holds its first step for Scratch's half-second watchdog. The outside timer ends the
     // rehearsal long before that; the real runtime can still press the flag and step the same project.
     const b = new ProjectBuilder('warmup_stuck');
