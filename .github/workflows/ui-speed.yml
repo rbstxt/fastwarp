@@ -43,6 +43,16 @@ on:
         description: "Measure only startup, load, selectHeavy and the long workspace scroll scene"
         type: boolean
         default: false
+      suite:
+        description: "Which benchmark script to run: ui (tools/perf/ui.mjs) or editor-large (tools/perf/editor-large.mjs)"
+        type: choice
+        options:
+          - ui
+          - editor-large
+        default: ui
+      editor_large_profile:
+        description: "Comma-separated editor-large scenes to CPU-profile (empty: none)"
+        default: ""
 
 concurrency:
   group: ui-speed-${{ github.ref }}
@@ -223,8 +233,14 @@ jobs:
           UI_SPEED_ALLOW_MISSING_GLOW: ${{ inputs.allow_missing_glow && '1' || '0' }}
           UI_SPEED_SCROLL_ONLY: ${{ inputs.scroll_only && '1' || '0' }}
           UI_SPEED_OUTPUT: perf-results/ui
+          EDITOR_LARGE_PROFILE: ${{ inputs.editor_large_profile || '' }}
           GPU_ARGS: ${{ env.GPU_ARGS }}
-        run: node tools/perf/ui.mjs
+        run: |
+          if [ "${{ inputs.suite || 'ui' }}" = "editor-large" ]; then
+            node tools/perf/editor-large.mjs
+          else
+            node tools/perf/ui.mjs
+          fi
       - if: always()
         uses: actions/upload-artifact@v4
         with:
