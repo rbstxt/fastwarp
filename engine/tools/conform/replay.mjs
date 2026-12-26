@@ -148,6 +148,9 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
   const result = { engine, id: entry.id, corpusId, cut: false, errors: pageErrors };
   let closeExplicitly = false;
   try {
+    const session = await page.context().newCDPSession(page);
+    if (+process.env.ROUND > 10) await session.send('Emulation.setCPUThrottlingRate', {rate:4});
+    const startLoad = performance.now();
     await page.goto(`http://127.0.0.1:${s.address().port}/${pagePath(engine)}`);
     // A same-origin URL: FastWarp's page has a Content-Security-Policy that refuses inline scripts.
     await page.addScriptTag({ url: `http://127.0.0.1:${s.address().port}/tools/conform/replay-page.js` });
@@ -156,7 +159,10 @@ async function runOnce(engine, entry, recording, { budget, draw, corpusId, maxFr
       window.loadStart = performance.now();
       return ref.load(id, { virtual: false, seed: 1 });
     }, corpusId);
-    result.load = await page.evaluate(() => performance.now()-loadStart);
+    result.load = performance.now()-startLoad;
+    result.rss = +readFileSync('/proc/meminfo','utf8').match(/MemAvailable:\s+(\d+)/)[1];
+    result.heap = await session.send('Runtime.getHeapUsage');
+    result.renderer = +((await import('node:child_process')).execSync("ps -eo rss,args | awk '/[c]hrome.*--type=renderer/ && !/awk/ {sum+=$1} END {print sum}'").toString());
     await page.evaluate(([kind, rec, withDrawing]) => Replay.prepare(kind, rec, { withDrawing }), [engine, recording, !!draw]);
 
     // Collect the page's replay log, so a frame that never finishes can be cut into a bound.

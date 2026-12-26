@@ -28,7 +28,7 @@ const mac = process.platform === 'darwin';
 const angle = process.env.SOFT ? '' : process.env.ANGLE ?? (mac ? 'metal' : '');
 export const software = !angle;
 export const chromeExe = () => process.env.CHROME ?? (mac && !software ? execSync('ls -d ~/Library/Caches/ms-playwright/chromium_headless_shell-*/chrome-mac*/headless_shell | tail -1', { shell: '/bin/sh' }).toString().trim() : undefined);
-export const launch = () => chromium.launch({ executablePath: chromeExe(), args: [...(['base','warm'].includes(process.env.MODE) ? [] : ['--js-flags=' + ({eager:'--no-wasm-lazy-compilation',top:'--no-liftoff',both:'--no-wasm-lazy-compilation --no-liftoff'})[process.env.MODE]]), '--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist',
+export const launch = () => chromium.launch({ executablePath: chromeExe(), args: ['--autoplay-policy=no-user-gesture-required', '--ignore-gpu-blocklist',
   ...(!software ? [`--use-angle=${angle}`, '--enable-gpu', ...(angle === 'vulkan' ? ['--enable-features=Vulkan', '--disable-vulkan-surface'] : [])] : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'])] });
 export function pagePath(engine) {
   if (engine === 'tw') return 'tools/ref/index.html';
