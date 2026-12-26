@@ -630,8 +630,8 @@ async function measureSample(browser, {side, pair, origin, scenarioName, scenari
             elapsedMs: Date.now() - started,
             diagnostics: {
                 pageErrors: diagnostics.pageErrors.length,
-                consoleErrors: diagnostics.consoleErrors,
-                consoleWarnings: diagnostics.consoleWarnings.slice(0, 5),
+                consoleErrors: diagnostics.consoleErrors.length,
+                consoleWarnings: diagnostics.consoleWarnings.length,
             },
             ...result,
         };
