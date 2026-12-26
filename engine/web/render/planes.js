@@ -79,28 +79,114 @@ function nextCovered (columns, count, words, from, x) {
     }
     return count;
 }
+// A turned picture is tested one point at a time, but only where its texture can be at all: on a row the affine map
+// is monotone, so the places whose texel is inside the picture form one interval. `rowBox` receives a wider interval.
+const rowBox = [0, 0];
+function planeRow ({i0, i1, i4, i5, i12, i13, width, height, linear}, y, left, right) {
+    let lo = left, hi = right;
+    const t4 = i4 * y, t5 = i5 * y, reach = Math.max(Math.abs(left), Math.abs(right));
+    if (width > 1) {
+        const wm = width - 1, eps = ((1.5 + Math.abs(t4) + Math.abs(i12) + (Math.abs(i0) * reach)) * 1e-7) + 1e-9;
+        // 0.5 - (width / wm + eps) - t4 - i12 <= i0 * x <= 0.5 - L - t4 - i12
+        const p = (0.5 - (width / wm) - eps - t4) - i12;
+        const q = (0.5 - (linear ? (-1 / wm) - eps : -eps) - t4) - i12;
+        if (i0 === 0) { if (p > 0 || q < 0) return false; } else {
+            let x0 = p / i0, x1 = q / i0;
+            if (x0 > x1) { const s = x0; x0 = x1; x1 = s; }
+            if (x0 > lo) lo = Math.floor(x0);
+            if (x1 < hi) hi = Math.ceil(x1);
+            if (lo > hi) return false;
+        }
+    }
+    if (height > 1) {
+        const hm = height - 1, eps = ((1.5 + Math.abs(t5) + Math.abs(i13) + (Math.abs(i1) * reach)) * 1e-7) + 1e-9;
+        const low = linear ? (-1 / hm) - eps : -eps, high = (height / hm) + eps;
+        const p = ((low - t5) - i13) - 0.5;
+        const q = ((high - t5) - i13) - 0.5;
+        if (i1 === 0) { if (p > 0 || q < 0) return false; } else {
+            let x0 = p / i1, x1 = q / i1;
+            if (x0 > x1) { const s = x0; x0 = x1; x1 = s; }
+            if (x0 > lo) lo = Math.floor(x0);
+            if (x1 < hi) hi = Math.ceil(x1);
+            if (lo > hi) return false;
+        }
+    }
+    rowBox[0] = lo - 1; rowBox[1] = hi + 1;
+    return true;
+}
+// planeCovers with the products of the row worked out once.
+function planeAt ({i0, i1, i12, i13, width, height, data, linear}, x, t4, t5) {
+    const lx = Math.fround(0.5 - (((i0 * x) + t4) + i12)), ly = Math.fround((((i1 * x) + t5) + i13) + 0.5);
+    const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * (width - 1)), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * (height - 1));
+    if (column < -1 || row < -1 || column >= width || row >= height) return false;
+    const at = (((row * width) + column) * 4) + 3;
+    if (column >= 0 && row >= 0 && data[at] > 0) return true;
+    if (!linear) return false;
+    const further = column + 1 < width;
+    if (row >= 0 && further && data[at + 4] > 0) return true;
+    if (row + 1 >= height) return false;
+    const next = at + (width * 4);
+    return (column >= 0 && data[next] > 0) || (further && data[next + 4] > 0);
+}
 /**
  * Whether the outlines have a point in common that `test` agrees with. `one` belongs to `a`, which is straight, and `other`
  * to `b`, or it is null when that is not and has to be looked at point by point.
  */
 export function outlinesMeet (a, one, b, other, left, right, bottom, top, test) {
     const count = right - left + 1, straight = other !== null;
+    const aWords = one.words, aColumns = a.columns;
     let lastA = -3, lastB = -3;
+    if (!straight) {
+        const {i0, i1, i4, i5, i12, i13, width, height, data, linear} = b, wm = width - 1, hm = height - 1, across = width * 4;
+        for (let y = bottom; y <= top; y++) {
+            const rowA = a.rows[y - bottom];
+            if (rowA < -1 || rowA >= a.height) continue;
+            const fromA = one.row(rowA);
+            if (fromA < 0) continue;
+            if (!planeRow(b, y, left, right)) continue;
+            const last = Math.min(count - 1, rowBox[1] - left);
+            let x = nextCovered(aColumns, count, aWords, fromA, Math.max(0, rowBox[0] - left));
+            if (x > last) continue;
+            const t4 = i4 * y, t5 = i5 * y;
+            while (x <= last) {
+                const px = left + x;
+                const lx = Math.fround(0.5 - (((i0 * px) + t4) + i12)), ly = Math.fround((((i1 * px) + t5) + i13) + 0.5);
+                const column = Math.abs(lx) < 1e-6 ? 0 : Math.floor(lx * wm), row = Math.abs(ly) < 1e-6 ? 0 : Math.floor(ly * hm);
+                if (column >= -1 && row >= -1 && column < width && row < height) {
+                    const at = (((row * width) + column) * 4) + 3;
+                    let hit = column >= 0 && row >= 0 && data[at] > 0;
+                    if (!hit && linear) {
+                        const further = column + 1 < width;
+                        if (row >= 0 && further && data[at + 4] > 0) hit = true;
+                        else if (row + 1 < height) {
+                            const next = at + across;
+                            hit = (column >= 0 && data[next] > 0) || (further && data[next + 4] > 0);
+                        }
+                    }
+                    if (hit && (test === null || test(px, y))) return true;
+                }
+                // The next place of the straight outline that is covered: usually the one right after.
+                let next = x + 1;
+                if (next <= last) {
+                    const column = aColumns[next];
+                    if ((aWords[fromA + (column >> 5)] & (1 << (column & 31))) === 0) next = nextCovered(aColumns, count, aWords, fromA, next);
+                }
+                x = next;
+            }
+        }
+        return false;
+    }
     for (let y = bottom; y <= top; y++) {
-        const rowA = a.rows[y - bottom], rowB = straight ? b.rows[y - bottom] : y;
+        const rowA = a.rows[y - bottom], rowB = b.rows[y - bottom];
         // Rows that were looked at for the y before.
         if (rowA === lastA && rowB === lastB && test === null) continue;
         lastA = rowA; lastB = rowB;
-        if (rowA < -1 || rowA >= a.height || (straight && (rowB < -1 || rowB >= b.height))) continue;
-        const fromA = one.row(rowA), fromB = straight && fromA >= 0 ? other.row(rowB) : 0;
+        if (rowA < -1 || rowA >= a.height || rowB < -1 || rowB >= b.height) continue;
+        const fromA = one.row(rowA), fromB = fromA >= 0 ? other.row(rowB) : 0;
         if (fromA < 0 || fromB < 0) continue;
         for (let x = 0; ; x++) {
-            x = nextCovered(a.columns, count, one.words, fromA, x);
+            x = nextCovered(aColumns, count, aWords, fromA, x);
             if (x >= count) break;
-            if (!straight) {
-                if (planeCovers(b, left + x, y) && (test === null || test(left + x, y))) return true;
-                continue;
-            }
             const both = nextCovered(b.columns, count, other.words, fromB, x);
             if (both >= count) break;
             if (both > x) x = both - 1;
@@ -118,7 +204,13 @@ export function planesMeet (a, b, left, right, bottom, top) {
         if (other) return outlinesMeet(b, b.silhouette.outline(b.linear), a, null, left, right, bottom, top, null);
     }
     for (let y = bottom; y <= top; y++) {
-        for (let x = left; x <= right; x++) if (planeCovers(a, x, y) && planeCovers(b, x, y)) return true;
+        if (!planeRow(a, y, left, right)) continue;
+        const loA = rowBox[0], hiA = rowBox[1];
+        if (!planeRow(b, y, left, right)) continue;
+        const lo = Math.max(left, loA, rowBox[0]), hi = Math.min(right, hiA, rowBox[1]);
+        if (lo > hi) continue;
+        const t4a = a.i4 * y, t5a = a.i5 * y, t4b = b.i4 * y, t5b = b.i5 * y;
+        for (let x = lo; x <= hi; x++) if (planeAt(a, x, t4a, t5a) && planeAt(b, x, t4b, t5b)) return true;
     }
     return false;
 }
