@@ -5,8 +5,13 @@ import {execSync} from 'node:child_process';
 const ROUNDS = 3, BUILDS = process.env.NEW_ONLY ? ['new'] : (process.env.HAS_NEW === '0' ? ['base'] : ['base', 'new']);
 const PORT = {base: 8124, new: 8125};
 const rss = () => {
-    let sum = 0;
-    for (const line of execSync('ps -axo rss=,comm=').toString().split('\n')) if (/Google Chrome/.test(line)) sum += parseInt(line, 10) || 0;
+    let sum = 0; const by = {};
+    for (const line of execSync('ps -axo rss=,command=').toString().split('\n')) {
+        if (!/Google Chrome/.test(line)) continue;
+        const kb = parseInt(line, 10) || 0, kind = (line.match(/--type=([\w-]+)/) || [0, 'browser'])[1];
+        sum += kb; by[kind] = (by[kind] || 0) + kb;
+    }
+    rss.by = Object.entries(by).map(([k, v]) => `${k}=${Math.round(v / 1024)}`).join(' ');
     return Math.round(sum / 1024);
 };
 const online = async port => { try { return (await fetch(`http://localhost:${port}/`)).ok; } catch { return false; } };
@@ -116,7 +121,7 @@ for (const id of process.argv.slice(2)) for (let round = 1; round <= (TRACE ? 1 
         let gap = r.frames.length ? r.frames[0] : null, worst = 0, after = 0;
         for (let i = 1; i < r.frames.length; i++) { const d = r.frames[i] - r.frames[i - 1]; worst = Math.max(worst, d); if (i > 1 || true) after = Math.max(after, d); }
         console.log('ROW', id, name, 'round', round, 'load', load, 'first', r.frames.length ? r.frames[0].toFixed(0) : 'NONE', 'frames', r.frames.length,
-            'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, 'jsheapMB', r.mem);
+            'maxgap-after-first', worst.toFixed(0), 'maxgap-incl-first', Math.max(worst, r.frames[0] ?? 10000).toFixed(0), 'rssMB', mb, `(${rss.by})`, 'jsheapMB', r.mem);
         console.log('ROW', id, name, 'round', round, 'UPLOADS before flag', loadUp[0], loadUp[1] + 'MB', 'total', r.up[0], r.up[1] + 'MB');
         for (const b of r.big) console.log('ROW', id, name, 'round', round, 'BIG', b);
         if (r.ops) { console.log('ROW', id, name, 'round', round, 'BACKLOG', r.backlog?.toFixed(1)); for (const [k, [n, sum, most]] of Object.entries(r.ops).sort((a, b) => b[1][1] - a[1][1]).slice(0, 10)) console.log('ROW', id, name, 'round', round, 'OP', sum.toFixed(1), 'n', n, 'most', most.toFixed(1), k); }

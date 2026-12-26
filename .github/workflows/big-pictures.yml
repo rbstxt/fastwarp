@@ -7,7 +7,7 @@ jobs:
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      matrix: { ids: ["1122164995", "1095218133"] }
+      matrix: { ids: ["1122164995", "1095218133", "468394941 821524636 1290458909"] }
     env: { GH_TOKEN: "${{ github.token }}" }
     steps:
       - uses: actions/checkout@v4
@@ -20,4 +20,4 @@ jobs:
           if [ -n "$NEW" ]; then until gh run download $NEW -R ${{ github.repository }} -n web-dist -D new; do sleep 20; done; fi
           PORT=8124 node serve.mjs base & if [ -n "$NEW" ]; then PORT=8125 node serve.mjs new & fi
           sleep 4
-          TRACE=1 node pictures.mjs ${{ matrix.ids }}
+          TRACE=0 node pictures.mjs ${{ matrix.ids }}
