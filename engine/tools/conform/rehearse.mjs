@@ -168,14 +168,19 @@ async function measure(server, variant, id, delay, {memory = false} = {}) {
         });
 
         const memoryBefore = memory ? await sampleMemory(page, browser) : null;
-        if (delay) await page.waitForTimeout(delay);
+        let memoryDuring = null;
+        if (delay) {
+            const firstWait = memory ? Math.min(600, Math.max(0, delay - 1)) : delay;
+            if (firstWait) await page.waitForTimeout(firstWait);
+            if (memory) memoryDuring = await sampleMemory(page, browser);
+            if (delay - firstWait) await page.waitForTimeout(delay - firstWait);
+        }
         const beforeFlag = await page.evaluate(() => ({
             warmupStarts: window.measure.warmupStarts,
             warmupOutcomes: window.measure.warmupOutcomes.slice(),
             warmupActive: Boolean(window.ref.player.warmup),
             frames: window.measure.frames.length
         }));
-        const memoryDuring = memory ? await sampleMemory(page, browser) : null;
 
         await page.evaluate(() => {
             window.measure.clickedAt = performance.now();
