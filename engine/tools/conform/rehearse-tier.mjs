@@ -120,6 +120,8 @@ async function runVariant(server, variant) {
                 load: countTiers(inWindow(events.finishes, openStart, openEnd)),
                 rehearsal: countTiers(inWindow(events.finishes, openEnd, flagAt)),
                 afterFlag: countTiers(inWindow(events.finishes, flagAt, endAt)),
+                startsLoad: countTiers(inWindow(events.starts, openStart, openEnd)),
+                startsRehearsal: countTiers(inWindow(events.starts, openEnd, flagAt)),
                 startsAfterFlag: countTiers(inWindow(events.starts, flagAt, endAt))
             },
             modules: [...new Set(events.finishes.map(event => event.module))].length,
@@ -159,7 +161,7 @@ try {
     const outFile = opt.out ?? 'out/rehearse/tier.json';
     writeJson(outFile, output);
     console.log('TIER ' + JSON.stringify(output.evidence));
-    for (const run of runs) console.log(`${run.variant} load ${run.counts.load.total} rehearsal ${run.counts.rehearsal.total} after-flag liftoff ${run.counts.afterFlag.liftoff} turbofan ${run.counts.afterFlag.turbofan}; trace lines ${run.tracedLines}`);
+    for (const run of runs) console.log(`${run.variant} load ${run.counts.load.total} rehearsal ${run.counts.rehearsal.total} after-flag liftoff ${run.counts.afterFlag.liftoff} turbofan ${run.counts.afterFlag.turbofan}; rehearsal starts liftoff ${run.counts.startsRehearsal.liftoff} turbofan ${run.counts.startsRehearsal.turbofan}; trace lines ${run.tracedLines}`);
     if (process.env.GITHUB_STEP_SUMMARY) {
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n### Wasm compiler trace\n\n${JSON.stringify(output.evidence, null, 2)}\n\n`);
     }
