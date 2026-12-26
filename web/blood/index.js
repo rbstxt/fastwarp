@@ -1243,6 +1243,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         forget();
         delete vm._rwLazyLists;
         delete vm._rwLazyBlockExtensions;
+        projectBytesSource = null;
         revision++;
         return original.quit();
     };
