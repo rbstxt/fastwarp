@@ -227,6 +227,9 @@
       textures: gl || null,
       sounds: {count: sounds, bytes: soundBytes},
       atlasBytes: store.bytes || 0,
+      scriptErrors: runtime.errors ? runtime.errors.length : 0,
+      unsupported: runtime.info.unsupported ? runtime.info.unsupported.length : 0,
+      lists: wasmInfo ? wasmInfo.lists : null,
       workBytes: (store.canvas ? store.canvas.width * store.canvas.height * 4 : 0) +
         (store.atlasCanvas ? store.atlasCanvas.width * store.atlasCanvas.height * 4 : 0) +
         (store.copyCanvas ? store.copyCanvas.width * store.copyCanvas.height * 4 : 0) +
@@ -371,9 +374,16 @@
         encodedBytes += typeof d === 'string' ? d.length * 2 : d && d.byteLength || 0;
       }
     }
+    let listCount = 0, listItems = 0;
+    for (const t of runtime.targets) for (const v of Object.values(t.variables || {})) {
+      if (v.type === 'list') { listCount++; listItems += v.value.length; }
+    }
     return {
       wasmBytes: 0,
       heapBytes: 0,
+      scriptErrors: (ref.errors || []).length,
+      unsupported: 0,
+      lists: {count: listCount, lenBytes: listItems * 8},
       pictures: {count: pictures, bytes: pictureBytes},
       silhouettes: silhouetteBytes,
       textBytes: 0,

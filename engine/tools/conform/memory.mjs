@@ -210,19 +210,23 @@ async function runOnce(engine, entry, recording, {seconds, corpusId, corpusDir})
     page.on('pageerror', e => result.errors.push(String(e).slice(0, 400)));
     await context.addInitScript(GL_INIT);
     if (engine === 'bw') {
-      const projectBytes = readFileSync(join(corpusDir, 'project.json'));
-      await page.route('**/api/project/**', route => route.fulfill({
-        status: 200, contentType: 'application/json',
-        body: JSON.stringify({title: entry.title || 'project', author: '', token: '0', modified: 'memory-bench'})
-      }));
-      await page.route('**/projects.scratch.mit.edu/**', route => route.fulfill({status: 200, contentType: 'application/json', body: projectBytes}));
-      await page.route('**/assets.scratch.mit.edu/internalapi/asset/**', route => {
-        const url = new URL(route.request().url());
-        const name = decodeURIComponent(url.pathname.split('/asset/')[1] || '').replace(/\/get\/?$/, '');
-        const file = join(corpusDir, 'assets', name);
-        if (!existsSync(file)) return route.fulfill({status: 404, body: 'missing'});
-        return route.fulfill({status: 200, contentType: contentType(name), body: readFileSync(file)});
-      });
+      // The player page loads a project the way the site does; the corpus of this run takes the
+      // place of Scratch's servers (same-origin reads, so no big bodies travel through Playwright).
+      await context.addInitScript(({corpusId, title}) => {
+        const realFetch = window.fetch.bind(window);
+        const base = `/corpus/${corpusId}`;
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : input && input.url || '';
+          if (/\/api\/project\//.test(url)) {
+            return Promise.resolve(new Response(JSON.stringify({title, author: '', token: '0', modified: 'memory-bench'}),
+              {status: 200, headers: {'content-type': 'application/json'}}));
+          }
+          if (/projects\.scratch\.mit\.edu\//.test(url)) return realFetch(`${base}/project.json`);
+          const asset = /assets\.scratch\.mit\.edu\/internalapi\/asset\/([^/]+)\/get/.exec(url);
+          if (asset) return realFetch(`${base}/assets/${decodeURIComponent(asset[1])}`);
+          return realFetch(input, init);
+        };
+      }, {corpusId, title: entry.title || 'project'});
     }
     const cdp = await context.newCDPSession(page);
     await cdp.send('HeapProfiler.enable');
@@ -344,6 +348,10 @@ const metricsOf = run => ({
   buffers: run.textures ? run.textures.buffers : null,
   workBytes: run.workBytes ?? null,
   wasmInfo: run.wasmInfo ?? null,
+  listLenBytes: run.lists ? run.lists.lenBytes : null,
+  listCount: run.lists ? run.lists.count : null,
+  scriptErrors: run.scriptErrors ?? null,
+  unsupported: run.unsupported ?? null,
   sounds: run.sounds ? run.sounds.bytes : null,
   soundCount: run.sounds ? run.sounds.count : null
 });
