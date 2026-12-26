@@ -72,8 +72,12 @@ build() {
     profile=debug
     if [ "${1:-}" = --release ]; then
         profile=release
+        names_flag=""
+        if [ "${RW_KEEP_WASM_NAMES:-0}" = 1 ]; then
+            names_flag="-C debuginfo=1"
+        fi
         CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
-            RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
+            RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext $names_flag" \
             cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --example rw_addons_page --example rw_packager_page --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
@@ -89,7 +93,11 @@ build() {
         "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/$wasm_path.wasm"
         wasm_file="pkg/${wasm_name}_bg.wasm"
         if [ "$profile" = release ] && [ -n "$wasm_opt" ] && [ -x "$wasm_opt" ]; then
-            "$wasm_opt" -O3 \
+            opt_debug=""
+            if [ "${RW_KEEP_WASM_NAMES:-0}" = 1 ]; then
+                opt_debug="-g"
+            fi
+            "$wasm_opt" -O3 $opt_debug \
                 --enable-simd \
                 --enable-bulk-memory \
                 --enable-nontrapping-float-to-int \
