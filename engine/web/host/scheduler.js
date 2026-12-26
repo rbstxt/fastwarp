@@ -685,7 +685,14 @@ export class Scheduler {
         if (!edges) return;
         const touching = !only || only === 'touching' ? this._edgeReceivers('touching') : 0;
         const greater = !only || only === 'greater' ? this._edgeReceivers('greater') : 0;
-        if (touching || greater) edges(this.s << 2, touching, greater);
+        if (!touching && !greater) return;
+        try {
+            edges(this.s << 2, touching, greater);
+        } catch (error) {
+            // The hats that had no turn are in the table: the pass runs them, and stops only the one that fails.
+            this.runtime.errors.push(`edge hats: ${error && error.stack || error}`);
+            this.i32[this.s + S_CURRENT] = 0;
+        }
     }
 
     /** Starts one script by hand. Hats neither start it over nor mind that it runs. */
