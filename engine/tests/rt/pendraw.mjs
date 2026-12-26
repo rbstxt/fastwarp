@@ -20,7 +20,7 @@ const fail = (...what) => { if (bad++ < 6) console.log(...what); };
 // A sprite as the compiler lays it out
 const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272) >>> 2); const d = D();
     for (const [at, x] of [[16, 90], [24, 100], [128, 1], [136, 66.66], [144, 100], [152, 100]]) d[(t + at) >>> 3] = x;
-    for (const at of [176, 180, 268]) F()[(t + at) >>> 2] = 1; return t; };
+    U()[(t + 168) >>> 2] = 0x00ff0000; for (const at of [172, 268]) F()[(t + at) >>> 2] = 1; return t; };
 
 // Stamps
 {
@@ -156,7 +156,9 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
         const wild = rnd() < odd, a = wild ? pick([0, 0, 0.5, 1]) : 1, far = wild && rnd() < 0.5, dot = rnd() < 0.5;
         const x = rnd() * 480 - 240 + (far ? pick([-480, 480, 300, -241]) : 0), y = rnd() * 360 - 180 + (far ? pick([360, -360, 181]) : 0);
         const dx = dot ? pick([0, -0]) : rnd() * 600 - 300, dy = dot ? 0 : rnd() * 600 - 300, u = U();
-        F().set([rnd() * a, rnd() * a, rnd() * a, a, pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), x, y, dx, dy], (u[cmd >>> 2] >>> 2) + (u[(cmd + 4) >>> 2] - 1) * 10);
+        const at = (u[cmd >>> 2] >>> 2) + (u[(cmd + 4) >>> 2] - 1) * 8;
+        F().set([x, y, dx, dy, pick([1, 2, 5.5, 100, wild ? 1000 : 3]), Math.hypot(dx, dy), 0, a], at);
+        u[at + 6] = ri(0xffffffff);
     };
     for (let round = 0; round < rounds * 4; round++) {
         e.rt_cmd_reset();
@@ -173,8 +175,8 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
             const [kind, first, many] = u.subarray(runs + r * 3, runs + r * 3 + 3), s = r === from ? skip : 0;
             for (let i = first + s; i < first + many; i++) {
                 if (kind) { want.push('stamp ' + i); continue; }
-                const l = [...F().subarray(lines + i * 10, lines + i * 10 + 10)], ra = l[4] / 2 + 1.4142135623730951, beyond = (a, b, half) => (a < -half - ra && b < -half - ra) || (a > half + ra && b > half + ra);
-                want.push({l, must: l[3] > 0 && !beyond(l[6], l[6] + l[8], halfW) && !beyond(l[7], l[7] + l[9], halfH)});
+                const l = [...F().subarray(lines + i * 8, lines + i * 8 + 8)], ra = l[4] / 2 + 1.4142135623730951, beyond = (a, b, half) => (a < -half - ra && b < -half - ra) || (a > half + ra && b > half + ra);
+                want.push({l, must: l[7] > 0 && !beyond(l[0], l[0] + l[2], halfW) && !beyond(l[1], l[1] + l[3], halfH)});
             }
         }
         u.set([from, skip], g >>> 2);
@@ -189,7 +191,7 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
                 const [kind, first, n] = v.subarray(h + 8 + r * 3, h + 11 + r * 3);
                 if (kind === last && kind === 0) fail('two runs of lines side by side');
                 last = kind;
-                for (let i = first; i < first + n; i++) got.push(kind ? 'stamp ' + i : [...F().subarray(at + i * 10, at + i * 10 + 10)]);
+                for (let i = first; i < first + n; i++) got.push(kind ? 'stamp ' + i : [...F().subarray(at + i * 8, at + i * 8 + 8)]);
             }
         }
         let k = 0;
@@ -221,7 +223,7 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
         }
         const u = U(), g = F(), from = u[cmd >>> 2] >>> 2, n = u[(cmd + 4) >>> 2];
         let outside = 0;
-        for (let i = 0; i < n; i++) { const l = g.subarray(from + i * 10, from + i * 10 + 10); if (!(l[3] > 0) || Math.abs(l[6]) >= 240 || Math.abs(l[7]) >= 180) outside++; }
+        for (let i = 0; i < n; i++) { const l = g.subarray(from + i * 8, from + i * 8 + 8); if (!(l[7] > 0) || Math.abs(l[0]) >= 240 || Math.abs(l[1]) >= 180) outside++; }
         if (u[(cmd + 56) >>> 2] !== outside) fail('outside', outside, u[(cmd + 56) >>> 2]);
         seen += n;
         e.rt_cmd_reset();
@@ -240,7 +242,7 @@ const sprite = () => { const t = e.rt_alloc(272); U().fill(0, t >>> 2, (t + 272)
         for (let r = firstRun; r < u[(cmd + 28) >>> 2]; r++) {
             const at = (u[(cmd + 24) >>> 2] >>> 2) + r * 3;
             for (let i = r === firstRun ? skip : 0; i < u[at + 2]; i++) list.push(u[at] === 0 ?
-                ['line', g[(u[cmd >>> 2] >>> 2) + (u[at + 1] + i) * 10 + 6]] : ['stamp', g[(u[(cmd + 12) >>> 2] >>> 2) + (u[at + 1] + i) * 16 + 1]]);
+                ['line', g[(u[cmd >>> 2] >>> 2) + (u[at + 1] + i) * 8]] : ['stamp', g[(u[(cmd + 12) >>> 2] >>> 2) + (u[at + 1] + i) * 16 + 1]]);
         }
         return list;
     };

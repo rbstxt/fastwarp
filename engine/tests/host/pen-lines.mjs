@@ -177,7 +177,7 @@ async function runLoose(miss, pj = null, beforeStep = null, extraSteps = false) 
             const runCount = u32[(at + 28) >> 2], runPtr = u32[(at + 24) >> 2];
             frames.push({
                 header: new Uint8Array(u8.slice(at, at + 64)),
-                lines: new Uint8Array(u8.slice(ptr, ptr + lines * 40)),
+                lines: new Uint8Array(u8.slice(ptr, ptr + lines * 32)),
                 runs: new Uint8Array(u8.slice(runPtr, runPtr + runCount * 12)),
                 target: new Uint8Array(u8.slice(targetPtrs[1], targetPtrs[1] + 272))
             });
@@ -200,11 +200,11 @@ async function run(miss, pj = null) {
 }
 
 function fields(lines, n) {
-    const d = new DataView(lines.buffer, lines.byteOffset + n * 40);
-    return Array.from({ length: 10 }, (_, i) => d.getFloat32(i * 4, true));
+    const d = new DataView(lines.buffer, lines.byteOffset + n * 32);
+    return [...Array.from({ length: 6 }, (_, i) => d.getFloat32(i * 4, true)), d.getUint32(24, true), d.getFloat32(28, true)];
 }
-function line(width, len, x0, y0, dx, dy) {
-    return [0, 0, 1, 1, width, len, x0, -y0, dx, -dy].map(Math.fround);
+function line(width, len, x0, y0, dx, dy, ink = 0x00ff0000, alpha = 1) {
+    return [x0, y0, dx, dy, width, len, ink, alpha].map((x, i) => i === 6 ? x : Math.fround(x));
 }
 
 const hit = await run(false);
@@ -237,10 +237,10 @@ for (let i = 0; i < 7; i++) {
 }
 assert.deepEqual(fields(repeated.lines, 17), line(2, Math.sqrt(2), 11, 6, -1, -1));
 assert.deepEqual(fields(repeated.lines, 18), line(2, Math.sqrt(2), 10, 5, 1, 1));
-assert.deepEqual(fields(repeated.lines, 19).slice(4), line(2, Math.sqrt(2), 11, 6, -1, -1).slice(4));
-assert.deepEqual(fields(repeated.lines, 20).slice(4), line(2, Math.sqrt(2), 10, 5, 1, 1).slice(4));
-assert.deepEqual(fields(repeated.lines, 19).slice(0, 4), [1, 0, 0, 1].map(Math.fround));
-assert.deepEqual(fields(repeated.lines, 20).slice(0, 4), [1, 0, 0, 1].map(Math.fround));
+assert.deepEqual(fields(repeated.lines, 19).slice(0, 6), line(2, Math.sqrt(2), 11, 6, -1, -1).slice(0, 6));
+assert.deepEqual(fields(repeated.lines, 20).slice(0, 6), line(2, Math.sqrt(2), 10, 5, 1, 1).slice(0, 6));
+assert.deepEqual(fields(repeated.lines, 19).slice(6), [0x0000ff, 1]);
+assert.deepEqual(fields(repeated.lines, 20).slice(6), [0x0000ff, 1]);
 const dependent = await run(false, positionDependentProject());
 const dt = new DataView(dependent.target.buffer, dependent.target.byteOffset);
 assert.equal(dt.getFloat64(0, true), 11);
@@ -255,7 +255,7 @@ const variables = await run(false, variableProject());
 const dv = new DataView(variables.target.buffer, variables.target.byteOffset);
 assert.equal(dv.getFloat64(0, true), 21);
 assert.equal(dv.getFloat64(8, true), 7);
-assert.deepEqual(fields(variables.lines, 3).slice(4), line(1, Math.sqrt(2), 20.5, 6.5, 1, 1).slice(4));
+assert.deepEqual(fields(variables.lines, 3).slice(0, 6), line(1, Math.sqrt(2), 20.5, 6.5, 1, 1).slice(0, 6));
 
 const cloneRun = await runLoose(false, cloneProject(), null, true);
 const clone = cloneRun.runtime.targets.find(target => !target.isStage && !target.isOriginal);
@@ -289,14 +289,14 @@ assert.deepEqual(fields(large.lines, 18000), line(1, Math.sqrt(2), 10.5, 5.5, 1,
 const fence = await run(false, fenceProject(false));
 const dfence = new DataView(fence.target.buffer, fence.target.byteOffset);
 assert.equal(dfence.getFloat64(0, true), 245);
-assert.deepEqual(fields(fence.lines, 2).slice(4), line(1, 10, 230.5, 0.5, 10, 0).slice(4));
-assert.deepEqual(fields(fence.lines, 3).slice(4), line(1, 5, 240.5, 0.5, 5, 0).slice(4));
+assert.deepEqual(fields(fence.lines, 2).slice(0, 6), line(1, 10, 230.5, 0.5, 10, 0).slice(0, 6));
+assert.deepEqual(fields(fence.lines, 3).slice(0, 6), line(1, 5, 240.5, 0.5, 5, 0).slice(0, 6));
 
 const fencePair = await run(false, fenceProject(true));
 const dfp = new DataView(fencePair.target.buffer, fencePair.target.byteOffset);
 assert.equal(dfp.getFloat64(0, true), 0);
-assert.deepEqual(fields(fencePair.lines, 3).slice(4), line(1, 5, 240.5, 0.5, 5, 0).slice(4));
-assert.deepEqual(fields(fencePair.lines, 4).slice(4), line(1, 245, 245.5, 0.5, -245, 0).slice(4));
+assert.deepEqual(fields(fencePair.lines, 3).slice(0, 6), line(1, 5, 240.5, 0.5, 5, 0).slice(0, 6));
+assert.deepEqual(fields(fencePair.lines, 4).slice(0, 6), line(1, 245, 245.5, 0.5, -245, 0).slice(0, 6));
 
 const [randomProject, randomPoints] = randomPairsProject();
 const randomHit = await run(false, randomProject);

@@ -29,7 +29,7 @@ const moveIntoRuntime = (setup, memory, clear) => {
     const rt = setup.renderer.rt, into = new Uint8Array(setup.memory.buffer), from = new Uint8Array(memory.buffer);
     const u32 = new Uint32Array(setup.memory.buffer), ci = setup.cmd >>> 2;
     const arrays = [
-        [0, 8192, counts.lineCount * 40, counts.lineCount],
+        [0, 8192, counts.lineCount * 32, counts.lineCount],
         [3, 500000, counts.stampCount * 64, counts.stampCount],
         [6, 2048, counts.runCount * 12, counts.runCount]
     ];

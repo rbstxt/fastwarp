@@ -37,7 +37,7 @@ export const TargetOffset = {
     effects: 40, costume: 96, visible: 100, draggable: 104,
     rotationStyle: 108, spriteIndex: 112, cloneId: 116, penDown: 120,
     isStage: 124, penSize: 128, penColor: 136, penSaturation: 144,
-    penBrightness: 152, penTransparency: 160, penRGBA: 168,
+    penBrightness: 152, penTransparency: 160, penInk: 168, penAlpha: 172,
     vars: 184, costumeBase: 188, costumeCount: 192, dirty: 196,
     penSet: 256
 };

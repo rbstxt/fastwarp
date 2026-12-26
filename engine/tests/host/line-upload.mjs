@@ -29,7 +29,8 @@ renderer.setNeeds({pen: true});
 const t = e.rt_alloc(272) >>> 0, d = () => new Float64Array(e.memory.buffer);
 new Uint8Array(e.memory.buffer).fill(0, t, t + 272);
 for (const [at, x] of [[16, 90], [24, 100], [128, 1], [136, 66.66], [144, 100], [152, 100]]) d()[(t + at) >>> 3] = x;
-for (const at of [176, 180, 268]) new Float32Array(e.memory.buffer)[(t + at) >>> 2] = 1;
+new Uint32Array(e.memory.buffer)[(t + 168) >>> 2] = 0x00ff0000;
+for (const at of [172, 268]) new Float32Array(e.memory.buffer)[(t + at) >>> 2] = 1;
 e.rt_metrics(1);
 const frame = runs => {
     for (const list of Object.values(calls)) list.length = 0;
@@ -44,13 +45,13 @@ const frame = runs => {
 };
 for (const runs of [1, 3, 2]) {
     frame(runs);
-    const sent = calls.bufferData.filter(call => call[1] && call[1].buffer === e.memory.buffer && call[4] === runs * 3000);
+    const sent = calls.bufferData.filter(call => call[1] && call[1].buffer === e.memory.buffer && call[4] === runs * 2400);
     assert.equal(sent.length, 1, `${runs} runs sent at once`);
     assert.equal(calls.bufferSubData.length, 0, 'nothing is written into a buffer in use');
     const lines = calls.drawArraysInstanced.filter(call => call[3] === 300);
     assert.equal(lines.length, runs);
-    const starts = calls.vertexAttribPointer.filter(call => call[0] === 2 && call[4] === 40).map(call => call[5]);
+    const starts = calls.vertexAttribPointer.filter(call => call[0] === 3 && call[4] === 32).map(call => call[5]);
     // The first one may be left out: the attribute can already point at the start from the frame before.
-    if (runs > 1) assert.deepEqual(starts.slice(1 - runs), Array.from({length: runs - 1}, (_, r) => (r + 1) * 300 * 40));
+    if (runs > 1) assert.deepEqual(starts.slice(1 - runs), Array.from({length: runs - 1}, (_, r) => (r + 1) * 300 * 32));
 }
 console.log('line-upload: one upload a frame, straight from wasm memory');

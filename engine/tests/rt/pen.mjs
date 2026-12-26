@@ -24,17 +24,42 @@ class Pen {
   }
   set(k, x) { this[['hue', 'saturation', 'brightness', 'transparency'][k]] = k ? clamp(x, 0, 100) : x - Math.floor(x / 101) * 101; }
   change(k, x) { this.set(k, this[['hue', 'saturation', 'brightness', 'transparency'][k]] + x); }
-  rgba() {
+  rgb() {
     let h = this.hue * 360 / 100 % 360; if (h < 0) h += 360;
-    const s = clamp(this.saturation / 100, 0, 1), v = clamp(this.brightness / 100, 0, 1), a = 1 - this.transparency / 100;
+    const s = clamp(this.saturation / 100, 0, 1), v = clamp(this.brightness / 100, 0, 1);
     const i = Math.floor(h / 60), t = h / 60 - i, p = v * (1 - s), q = v * (1 - s * t), k = v * (1 - s * (1 - t));
-    return [...[[v, k, p], [q, v, p], [p, v, k], [p, q, v], [k, p, v], [v, p, q]][i].map(x => Math.floor(x * 255) / 255 * a), a].map(Math.fround);
+    return [[v, k, p], [q, v, p], [p, v, k], [p, q, v], [k, p, v], [v, p, q]][i].map(x => Math.floor(x * 255));
   }
+  alpha() { return 1 - this.transparency / 100; }
 }
 // A sprite as the compiler lays it out
 const sprite = () => { const t = e.rt_alloc(272), d = view(); for (let i = 0; i < 272; i += 4) d.setUint32(t + i, 0, true);
   for (const [at, x] of [[16, 90], [24, 100], [128, 1], [136, 66.66], [144, 100], [152, 100]]) d.setFloat64(t + at, x, true);
-  for (const at of [176, 180, 268]) d.setFloat32(t + at, 1, true); return t; };
+  d.setUint32(t + 168, 0x00ff0000, true); d.setFloat32(t + 172, 1, true); d.setFloat32(t + 268, 1, true); return t; };
+
+const f32 = new Float32Array(1), u32bits = new Uint32Array(f32.buffer), fbits = x => (f32[0] = x, u32bits[0]);
+const fixChannel = (c, a) => {
+  const want = fbits(Math.fround(c / 255 * a));
+  const got = fbits(Math.fround(Math.fround(c / 255) * Math.fround(a)));
+  let diff = want - got;
+  diff = Math.max(-3, Math.min(2, diff));
+  return diff < 0 ? diff + 6 : diff;
+};
+const inkOf = pen => {
+  const [r, g, b] = pen.rgb(), a = pen.alpha();
+  const fix = a === 1 ? 0 : fixChannel(r, a) + fixChannel(g, a) * 6 + fixChannel(b, a) * 36;
+  return [(r | (g << 8) | (b << 16) | (fix << 24)) >>> 0, Math.fround(a)];
+};
+// Decode the correction as the vertex shader does, and demand the CPU's f64-then-f32 bits.
+const inkDecodes = (rgb, ink, a) => {
+  const fix = ink >>> 24;
+  return rgb.every((c, i) => {
+    const digit = Math.floor(fix / [1, 6, 36][i]) % 6;
+    const gpu = fbits(Math.fround(Math.fround(c / 255) * Math.fround(a)));
+    const corrected = (gpu + digit - (digit > 2 ? 6 : 0)) >>> 0;
+    return corrected === fbits(Math.fround(c / 255 * a));
+  });
+};
 
 const steps = +(process.argv[3] ?? 300000), cmd = e.rt_cmd(), palette = Array.from({length: 40}, () => ri(16777216));
 let bad = 0, lines = 0, sprites = [];
@@ -46,9 +71,9 @@ for (let n = 0; n < steps && bad < 5; n++) {
   else if (k < .65) { const p = rnd() < .5 ? 3 : ri(4), x = pick([1, -1, 10, rnd() * 40 - 20]); e.rt_pen_param_change(s.t, p, x); s.pen.change(p, x); did = `change ${p} ${x}`; }
   else {
     e.rt_pen_down(s.t); lines++; did = 'line';
-    const d = view(), at = d.getUint32(cmd, true) + (d.getUint32(cmd + 4, true) - 1) * 40;
-    const got = [0, 4, 8, 12].map(o => d.getFloat32(at + o, true)), want = s.pen.rgba();
-    if (got.some((x, i) => x !== want[i])) { bad++; console.log(`line ${lines}: ${got} instead of ${want} after`, s.log.slice(-6).join(', ')); }
+    const d = view(), at = d.getUint32(cmd, true) + (d.getUint32(cmd + 4, true) - 1) * 32;
+    const got = [d.getUint32(at + 24, true), d.getFloat32(at + 28, true)], want = inkOf(s.pen);
+    if (got.some((x, i) => x !== want[i]) || !inkDecodes(s.pen.rgb(), got[0], s.pen.alpha())) { bad++; console.log(`line ${lines}: ${got} instead of ${want} after`, s.log.slice(-6).join(', ')); }
     if (rnd() < .001) e.rt_cmd_reset();
   }
   s.log.push(did);
@@ -63,8 +88,9 @@ console.log(`pen colours: ${lines} lines, ${bad} bad`);
   for (let c = ri(step); c < 16777216 && wrong < 5; c += step) {
     for (const x of [c, c ^ 1, c]) {
       e.rt_pen_color(t, bits(x)); e.rt_pen_down(t); pen.color(x);
-      const d = view(), at = d.getUint32(cmd, true) + (d.getUint32(cmd + 4, true) - 1) * 40, want = pen.rgba();
-      if ([0, 1, 2, 3].some(i => d.getFloat32(at + i * 4, true) !== want[i])) { wrong++; console.log(`colour ${x} is wrong`); }
+      const d = view(), at = d.getUint32(cmd, true) + (d.getUint32(cmd + 4, true) - 1) * 32, want = inkOf(pen);
+      const gotInk = d.getUint32(at + 24, true), gotAlpha = d.getFloat32(at + 28, true);
+      if (gotInk !== want[0] || gotAlpha !== want[1] || !inkDecodes(pen.rgb(), gotInk, pen.alpha())) { wrong++; console.log(`colour ${x} is wrong`); }
     }
     if (++seen % 1000 === 0) e.rt_cmd_reset();
   }

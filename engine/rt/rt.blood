@@ -4708,7 +4708,7 @@ priv fn cmd_ptr(kind: u32) -> u64 {
 
 @overflow(wrap)
 priv fn cmd_item_size(kind: u32) -> u64 {
-    if kind == 0u32 { 40u64 } else if kind == 1u32 { 64u64 } else { 12u64 }
+    if kind == 0u32 { 32u64 } else if kind == 1u32 { 64u64 } else { 12u64 }
 }
 
 @overflow(wrap)
@@ -4910,7 +4910,7 @@ pub fn rt_pen_plan() -> u32 {
             let d_runs: u32 = rd32(DRAWN + 28u64)
             let c_runs: u32 = rd32(CMD + 28u64)
             if d_runs > 0u32 && d_runs <= c_runs && d_lines <= c_lines && d_stamps <= c_stamps && (d_lines < c_lines || d_stamps < c_stamps) {
-                if !same_bytes(rd32(CMD).to_u64(), rd32(DRAWN).to_u64(), d_lines.to_u64() * 40u64) { return 0u32 }
+                if !same_bytes(rd32(CMD).to_u64(), rd32(DRAWN).to_u64(), d_lines.to_u64() * 32u64) { return 0u32 }
                 if !same_bytes(rd32(CMD + 12u64).to_u64(), rd32(DRAWN + 12u64).to_u64(), d_stamps.to_u64() * 64u64) { return 0u32 }
                 let drp: u64 = rd32(DRAWN + 24u64).to_u64()
                 let crp: u64 = rd32(CMD + 24u64).to_u64()
@@ -4941,21 +4941,21 @@ pub fn rt_pen_plan() -> u32 {
 priv fn keep_lines(base: u64, count: u32, hw: f32, hh: f32, out: u64) -> u32 needs { std.Unsafe, Heap } {
     let kept: u32 = 0u32
     for i in 0u32..count {
-        let p: u64 = base + i.to_u64() * 40u64
-        if rdf32(p + 12u64) > 0.0f32 {
-            let x0: f32 = rdf32(p + 24u64)
-            let y0: f32 = rdf32(p + 28u64)
+        let p: u64 = base + i.to_u64() * 32u64
+        if rdf32(p + 28u64) > 0.0f32 {
+            let x0: f32 = rdf32(p)
+            let y0: f32 = rdf32(p + 4u64)
             let visible: bool = x0 > -hw && x0 < hw && y0 > -hh && y0 < hh
             if !visible {
                 let r: f32 = rdf32(p + 16u64) * 0.5f32 + 1.5f32
-                let x1: f32 = x0 + rdf32(p + 32u64)
-                let y1: f32 = y0 + rdf32(p + 36u64)
+                let x1: f32 = x0 + rdf32(p + 8u64)
+                let y1: f32 = y0 + rdf32(p + 12u64)
                 visible = !((x0 < -hw - r && x1 < -hw - r) || (x0 > hw + r && x1 > hw + r) ||
                     (y0 < -hh - r && y1 < -hh - r) || (y0 > hh + r && y1 > hh + r))
             }
             if visible {
-                let q: u64 = out + kept.to_u64() * 40u64
-                for k in 0u64..5u64 { wr64(q + k * 8u64, rd64(p + k * 8u64)) }
+                let q: u64 = out + kept.to_u64() * 32u64
+                for k in 0u64..4u64 { wr64(q + k * 8u64, rd64(p + k * 8u64)) }
                 kept += 1u32
             }
         }
@@ -4995,7 +4995,7 @@ pub fn rt_pen_gather(at: u32, half_w: f64, half_h: f64, limit: u32) -> u32 {
                 fixed_free_inner(rd32(g + G_PACK))
                 let room: u32 = if want < 1024u32 { 1024u32 } else { want + want / 4u32 }
                 if room > most { room = most }
-                let p: u32 = fixed_alloc_inner(room * 40u32)
+                let p: u32 = fixed_alloc_inner(room * 32u32)
                 wr32(g + G_PACK, p)
                 wr32(g + G_PACK_ROOM, if p != 0u32 { room } else { 0u32 })
             }
@@ -5022,7 +5022,7 @@ pub fn rt_pen_gather(at: u32, half_w: f64, half_h: f64, limit: u32) -> u32 {
                 if count != 0u32 && done == 0u32 { break }
                 if sift {
                     first = n
-                    n += keep_lines(lines + (rd32(run + 4u64) + skip).to_u64() * 40u64, done, half_w.to_f32(), half_h.to_f32(), pack + n.to_u64() * 40u64)
+                    n += keep_lines(lines + (rd32(run + 4u64) + skip).to_u64() * 32u64, done, half_w.to_f32(), half_h.to_f32(), pack + n.to_u64() * 32u64)
                 } else {
                     if n == 0u32 { begin = first }
                     first = n
@@ -5053,7 +5053,7 @@ pub fn rt_pen_gather(at: u32, half_w: f64, half_h: f64, limit: u32) -> u32 {
         }
         wr32(g + G_RUN, r)
         wr32(g + G_SKIP, skip)
-        wr32(g + G_LINES, if sift { rd32(g + G_PACK) } else { (lines + begin.to_u64() * 40u64).to_u32() })
+        wr32(g + G_LINES, if sift { rd32(g + G_PACK) } else { (lines + begin.to_u64() * 32u64).to_u32() })
         wr32(g + G_LINE_COUNT, n)
         wr32(g + G_RUNS, made)
         if r < run_count { 1u32 } else { 0u32 }
@@ -6540,7 +6540,8 @@ priv fn drawn_pen_size(t: u64) -> f64 needs { std.Unsafe, Heap } {
     if size > 0.0 { size } else { 1.0 }
 }
 
-// emit_pen_line の40バイト。走の番号づけは呼ぶ側が決める。
+// emit_pen_line の32バイト。ttw と同じく [x, y, dx, dy, 太さ, 長さ, 色, 不透明度]。
+// 走の番号づけは呼ぶ側が決める。y はここでは反対にせず、頂点シェーダーが太さ・長さと一緒に直す。
 @overflow(wrap)
 @inline(always)
 priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64, diameter: f64, offset: f64) needs { std.Unsafe, Heap } {
@@ -6553,19 +6554,17 @@ priv fn pen_line_words_off(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1in
     let len: f64 = std.f64.sqrt(dx * dx + dy * dy)
     let diamf: f32 = diameter.to_f32()
     let x0f: f32 = x0.to_f32()
-    let ny0f: f32 = (-y0).to_f32()
-    let ba: u64 = rd64(t + 176u64)
-    // Target RGBA is already premultiplied as required by the contract.
-    wr64(q, rd64(t + 168u64))
-    wr64(q + 8u64, ba)
+    let y0f: f32 = y0.to_f32()
+    wrf32(q, x0f)
+    wrf32(q + 4u64, y0f)
+    wrf32(q + 8u64, dx.to_f32())
+    wrf32(q + 12u64, dy.to_f32())
     wrf32(q + 16u64, diamf)
     wrf32(q + 20u64, len.to_f32())
-    wrf32(q + 24u64, x0f)
-    wrf32(q + 28u64, ny0f)
-    wrf32(q + 32u64, dx.to_f32())
-    wrf32(q + 36u64, (-dy).to_f32())
-    let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
-    let outside: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
+    wr32(q + 24u64, rd32(t + 168u64))
+    let a: f32 = rdf32(t + 172u64)
+    wrf32(q + 28u64, a)
+    let outside: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && y0f > -180.0f32 && y0f < 180.0f32)
     if outside { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + 1u32) }
 }
 
@@ -6583,37 +6582,36 @@ priv fn pen_line_pair_words(t: u64, q: u64, x0in: f64, y0in: f64, x1in: f64, y1i
     let dy1: f64 = y1 - y0
     let dx2: f64 = x2 - x1
     let dy2: f64 = y2 - y1
-    let rg: u64 = rd64(t + 168u64)
-    let ba: u64 = rd64(t + 176u64)
+    let ink: u32 = rd32(t + 168u64)
+    let a: f32 = rdf32(t + 172u64)
     let diamf: f32 = diameter.to_f32()
     let x0f: f32 = x0.to_f32()
-    let ny0f: f32 = (-y0).to_f32()
+    let y0f: f32 = y0.to_f32()
     let x1f: f32 = x1.to_f32()
-    let ny1f: f32 = (-y1).to_f32()
+    let y1f: f32 = y1.to_f32()
     let width: u32 = diamf.to_bits()
-    wr64(q, rg)
-    wr64(q + 8u64, ba)
+    wrf32(q, x0f)
+    wrf32(q + 4u64, y0f)
+    wrf32(q + 8u64, dx1.to_f32())
+    wrf32(q + 12u64, dy1.to_f32())
     wr32(q + 16u64, width)
     let dd1: f64 = dx1 * dx1 + dy1 * dy1
     let len1: f64 = std.f64.sqrt(dd1)
     wrf32(q + 20u64, len1.to_f32())
-    wrf32(q + 24u64, x0f)
-    wrf32(q + 28u64, ny0f)
-    wrf32(q + 32u64, dx1.to_f32())
-    wrf32(q + 36u64, (-dy1).to_f32())
-    wr64(q + 40u64, rg)
-    wr64(q + 48u64, ba)
-    wr32(q + 56u64, width)
+    wr32(q + 24u64, ink)
+    wrf32(q + 28u64, a)
+    wrf32(q + 32u64, x1f)
+    wrf32(q + 36u64, y1f)
+    wrf32(q + 40u64, dx2.to_f32())
+    wrf32(q + 44u64, dy2.to_f32())
+    wr32(q + 48u64, width)
     let dd2: f64 = dx2 * dx2 + dy2 * dy2
     let len2: f64 = if dd2 == dd1 { len1 } else { std.f64.sqrt(dd2) }
-    wrf32(q + 60u64, len2.to_f32())
-    wrf32(q + 64u64, x1f)
-    wrf32(q + 68u64, ny1f)
-    wrf32(q + 72u64, dx2.to_f32())
-    wrf32(q + 76u64, (-dy2).to_f32())
-    let a: f32 = std.f32.from_bits((ba >> 32u64).to_u32())
-    let outside0: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && ny0f > -180.0f32 && ny0f < 180.0f32)
-    let outside1: bool = !(a > 0.0f32) || !(x1f > -240.0f32 && x1f < 240.0f32 && ny1f > -180.0f32 && ny1f < 180.0f32)
+    wrf32(q + 52u64, len2.to_f32())
+    wr32(q + 56u64, ink)
+    wrf32(q + 60u64, a)
+    let outside0: bool = !(a > 0.0f32) || !(x0f > -240.0f32 && x0f < 240.0f32 && y0f > -180.0f32 && y0f < 180.0f32)
+    let outside1: bool = !(a > 0.0f32) || !(x1f > -240.0f32 && x1f < 240.0f32 && y1f > -180.0f32 && y1f < 180.0f32)
     let oc: u32 = (if outside0 { 1u32 } else { 0u32 }) + (if outside1 { 1u32 } else { 0u32 })
     if oc != 0u32 { wr32(CMD_OUTSIDE_COUNT, rd32(CMD_OUTSIDE_COUNT) + oc) }
 }
@@ -6635,7 +6633,7 @@ priv fn emit_pen_line(t: u64, x0in: f64, y0in: f64, x1in: f64, y1in: f64) needs 
         pen_rgb(t, (state & PEN_STATE_COLOR) - 1u32)
     }
     let idx: u32 = rd32(CMD + 4u64)
-    let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
+    let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 32u64
     pen_line_words(t, q, x0in, y0in, x1in, y1in, drawn_pen_size(t))
     wr32(CMD + 4u64, idx + 1u32)
     wr32(CMD_SEEN, 1u32)
@@ -6685,9 +6683,10 @@ priv fn update_pen_color(t: u64) needs { std.Unsafe, Heap } {
     let r: f64 = if ii == 0.0 || ii == 5.0 { m } else if ii == 1.0 { q } else if ii == 4.0 { k } else { p }
     let g: f64 = if ii == 1.0 || ii == 2.0 { m } else if ii == 0.0 { k } else if ii == 3.0 { q } else { p }
     let b: f64 = if ii == 3.0 || ii == 4.0 { m } else if ii == 2.0 { k } else if ii == 5.0 { q } else { p }
-    let a: f64 = 1.0 - rdf64(t + 160u64) / 100.0
-    pen_opaque(t, pair(r, g), pair(b, 1.0))
-    pen_drawn(t, pair(r * a, g * a), pair(b * a, a))
+    let rg: u64 = pair(r, g)
+    let bb: u64 = pair(b, 1.0)
+    pen_opaque(t, rg, bb)
+    pen_shade(t, rg, (bb & LOW32).to_u32())
 }
 
 @overflow(wrap)
@@ -6703,24 +6702,55 @@ priv fn pen_opaque(t: u64, rg: u64, b: u64) needs { std.Unsafe, Heap } {
     wr32(t + T_PEN_OPAQUE + 8u64, (b & LOW32).to_u32())
 }
 
+// 1色の、CPUがf64で掛けてf32にした値と、GPUがf32で掛ける値の最下位ビットの差。
+// ttw src/rt.rs の ink_fix と同じで、差は -3〜2 に丸め、負数は 6 を足して0〜5にする。
 @overflow(wrap)
 @inline(always)
-priv fn pen_drawn(t: u64, rg: u64, ba: u64) needs { std.Unsafe, Heap } {
-    wr64(t + 168u64, rg)
-    wr64(t + 176u64, ba)
+priv fn ink_fix_channel(c: u32, a: f64) -> u32 {
+    let want: u32 = ((c.to_f64() / 255.0) * a).to_f32().to_bits()
+    let af: f32 = a.to_f32()
+    let got: u32 = (c.to_f32() / 255.0f32 * af).to_bits()
+    let wide: u32 = want - got
+    let diff: i64 = if wide >= 0x8000_0000u32 { wide.to_i64() - 0x1_0000_0000 } else { wide.to_i64() }
+    if diff < -3 { diff = -3 } else if diff > 2 { diff = 2 }
+    if diff < 0 { diff += 6 }
+    diff.to_u32()
 }
 
-/// The drawing colour is the opaque one times the opacity. Opaque channels are whole 255ths, so
-/// multiplying the whole number again loses nothing to the f32 they are kept in.
+// 線の色の語。下位3バイトは不透明色の RGB、最上位バイトは半透明色の補正 (なければ0)。
+@overflow(wrap)
+@inline(always)
+priv fn ink_word(r: u32, g: u32, b: u32, a: f64) -> u32 {
+    let fix: u32 = if a == 1.0 { 0u32 } else {
+        ink_fix_channel(r, a) + ink_fix_channel(g, a) * 6u32 + ink_fix_channel(b, a) * 36u32
+    }
+    r | (g << 8u32) | (b << 16u32) | (fix << 24u32)
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn opaque_byte(bits: u32) -> u32 {
+    (std.f32.from_bits(bits).to_f64() * 255.0 + 0.5).floor().to_u32()
+}
+
+// 線に付ける色は +168 に ink_word、+172 に不透明度 (f32)。頂点シェーダーが不透明色に
+// 不透明度を掛け、ink_word の最上位バイトで f32 の最下位ビットを直す。
+@overflow(wrap)
+@inline(always)
+priv fn pen_drawn(t: u64, ink: u32, a: f64) needs { std.Unsafe, Heap } {
+    wr32(t + 168u64, ink)
+    wrf32(t + 172u64, a.to_f32())
+}
+
+// The drawing colour is the opaque one times the opacity. Opaque channels are whole 255ths,
+// so the bytes can be taken back from the f32 they are kept in.
 @overflow(wrap)
 priv fn pen_shade(t: u64, rg: u64, b: u32) needs { std.Unsafe, Heap } {
     let transparency: f64 = rdf64(t + 160u64)
-    if transparency == 0.0 {
-        pen_drawn(t, rg, b.to_u64() | 0x3f80_0000_0000_0000u64)
-        return
-    }
     let a: f64 = 1.0 - transparency / 100.0
-    pen_drawn(t, pair(whole((rg & LOW32).to_u32()) * a, whole((rg >> 32u64).to_u32()) * a), pair(whole(b) * a, a))
+    let r: u32 = opaque_byte((rg & LOW32).to_u32())
+    let g: u32 = opaque_byte((rg >> 32u64).to_u32())
+    pen_drawn(t, ink_word(r, g, opaque_byte(b), a), a)
 }
 
 @overflow(wrap)
@@ -7270,7 +7300,7 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
                 if state != PEN_STALE && (state & PEN_DRAW_PENDING) == 0u32 && runs != 0u32 && rd32(CMD + 40u64) == 0u32 && idx + 2u32 <= rd32(CMD + 8u64) {
                     let ox: f64 = rdf64(t)
                     let oy: f64 = rdf64(t + 8u64)
-                    let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 40u64
+                    let q: u64 = rd32(CMD).to_u64() + idx.to_u64() * 32u64
                     let diameter: f64 = drawn_pen_size(t)
                     let offset: f64 = if diameter == 1.0 || diameter == 3.0 { 0.5 } else { 0.0 }
                     pen_line_pair_words(t, q, ox, oy, x1, y1, x2, y2, diameter, offset)

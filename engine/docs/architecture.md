@@ -46,7 +46,7 @@ Generated code reads and writes list data and variables directly.
 +96 costume i32 (0-based in the sprite)  +100 visible i32  +104 draggable i32  +108 rotationStyle i32 (0 all around, 1 left-right, 2 don't rotate)
 +112 spriteIndex i32 (index in info.targets)  +116 cloneId i32 (0 = original)  +120 penDown i32  +124 isStage i32
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
-+168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
++168 pen ink u32 (opaque RGB bytes, correction in the top byte); +172 pen alpha f32
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
 +196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.)
 +256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
@@ -68,7 +68,7 @@ Costume metrics table (address `rt_metrics(count)`, written by the host once cos
 ## Pen command buffer (address `rt_cmd()`)
 
 ```
-+0 lines ptr  +4 lineCount  +8 lineCap      line  = 10 f32 (r,g,b,a premultiplied; thickness; length; x0; -y0; dx; -dy) — TurboWarp's PenSkin attribute layout before renderQuality scaling
++0 lines ptr  +4 lineCount  +8 lineCap      line  = 8 32-bit words (x0; y0; dx; dy; thickness; length; ink u32; alpha) — ttw's 32-byte pen layout before renderQuality scaling; the line shader negates y
 +12 stamps ptr +16 stampCount +20 stampCap  stamp = 16 f32 (globalCostumeId, x, y, direction, size, rotationStyle, color, fisheye, whirl, pixelate, mosaic, brightness, ghost, 0, 0, 0) (raw Scratch effect values)
 +24 runs ptr  +28 runCount  +32 runCap      run   = 3 u32 (kind 0 line / 1 stamp, first, count), in draw order
 +36 cleared i32 (1: clear the pen layer before the runs)  +40 lastKind i32 (-1 none)

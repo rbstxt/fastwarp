@@ -101,6 +101,24 @@ const rgb = i => [
     [1, 0.82, 0.62, 0.42, 0.25][i % 5]
 ];
 
+
+const f32bits = (() => {
+    const f = new Float32Array(1);
+    const u = new Uint32Array(f.buffer);
+    return x => (f[0] = x, u[0]);
+})();
+const inkFixChannel = (c, a) => {
+    const want = f32bits(Math.fround(c / 255 * a));
+    const got = f32bits(Math.fround(Math.fround(c / 255) * Math.fround(a)));
+    let diff = want - got;
+    diff = Math.max(-3, Math.min(2, diff));
+    return diff < 0 ? diff + 6 : diff;
+};
+const inkWord = (r, g, b, a) => {
+    const fix = a === 1 ? 0 : inkFixChannel(r, a) + inkFixChannel(g, a) * 6 + inkFixChannel(b, a) * 36;
+    return (r | (g << 8) | (b << 16) | (fix << 24)) >>> 0;
+};
+
 const makeLine = i => {
     const x0 = -230 + ((i * 47) % 460);
     const y0 = -170 + ((i * 83) % 340);
@@ -205,18 +223,17 @@ const fillCommandBuffer = (memory, ops) => {
             const y1 = op.y1 + offset;
             const dx = x1 - x0;
             const dy = y1 - y0;
-            const fi = (LINES >> 2) + lineCount * 10;
+            const fi = (LINES >> 2) + lineCount * 8;
             const [r, g, b, a] = op.color;
-            f32[fi] = r * a;
-            f32[fi + 1] = g * a;
-            f32[fi + 2] = b * a;
-            f32[fi + 3] = a;
+            const rb = Math.round(r * 255), gb = Math.round(g * 255), bb = Math.round(b * 255);
+            f32[fi] = x0;
+            f32[fi + 1] = y0;
+            f32[fi + 2] = dx;
+            f32[fi + 3] = dy;
             f32[fi + 4] = op.diameter;
             f32[fi + 5] = Math.hypot(dx, dy);
-            f32[fi + 6] = x0;
-            f32[fi + 7] = -y0;
-            f32[fi + 8] = dx;
-            f32[fi + 9] = -dy;
+            u32[fi + 6] = inkWord(rb, gb, bb, a);
+            f32[fi + 7] = a;
             lineCount++;
         } else {
             const fi = (STAMPS >> 2) + stampCount * 16;

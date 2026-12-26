@@ -294,7 +294,22 @@ function penColorModel(color) {
 function penRgbaModel(st) {
   const rgb = hsvToRgb({h: st.color * 360 / 100, s: st.saturation / 100, v: st.brightness / 100});
   const a = 1 - st.transparency / 100;
-  return {st, rgba: [rgb.r / 255 * a, rgb.g / 255 * a, rgb.b / 255 * a, a]};
+  return {st, rgb, rgba: [rgb.r / 255 * a, rgb.g / 255 * a, rgb.b / 255 * a, a]};
+}
+const f32bits = (() => {
+  const f = new Float32Array(1), u = new Uint32Array(f.buffer);
+  return x => (f[0] = x, u[0]);
+})();
+function inkFixChannel(c, a) {
+  const want = f32bits(Math.fround(c / 255 * a));
+  const got = f32bits(Math.fround(Math.fround(c / 255) * Math.fround(a)));
+  let diff = want - got;
+  diff = Math.max(-3, Math.min(2, diff));
+  return diff < 0 ? diff + 6 : diff;
+}
+function penInkModel(rgb, a) {
+  const fix = a === 1 ? 0 : inkFixChannel(rgb.r, a) + inkFixChannel(rgb.g, a) * 6 + inkFixChannel(rgb.b, a) * 36;
+  return [(rgb.r | (rgb.g << 8) | (rgb.b << 16) | (fix << 24)) >>> 0, Math.fround(a)];
 }
 
 // AABB and fencing oracle transcribed from Drawable._calculateTransform,
@@ -1272,16 +1287,17 @@ section('pen', () => {
     // The HSV fields are brought up to date only when a parameter block needs them.
     const drawn = () => { rt.e.rt_pen_down(T); rt.e.rt_pen_up(T); rt.e.rt_cmd_reset(); };
     drawn();
-    const rgba = [0, 1, 2, 3].map(i => rt.f32v[(T + 168) / 4 + i]);
+    const rgba = [rt.u32[(T + 168) / 4], rt.f32v[(T + 172) / 4]];
     rt.e.rt_pen_param_change(T, 2, 0);
     drawn();
-    check(rgba.every((x, i) => x === rt.f32v[(T + 168) / 4 + i]), 'pen colour same from RGB and HSV', JSON.stringify(c));
+    check(rgba[0] === rt.u32[(T + 168) / 4] && rgba[1] === rt.f32v[(T + 172) / 4], 'pen colour same from RGB and HSV', JSON.stringify(c));
     const gotState = {
       color: rt.f64v[(T + 136) / 8], saturation: rt.f64v[(T + 144) / 8], brightness: rt.f64v[(T + 152) / 8], transparency: rt.f64v[(T + 160) / 8]
     };
     check(closeish(gotState.color, want.st.color, 1e-11) && closeish(gotState.saturation, want.st.saturation, 1e-11) && closeish(gotState.brightness, want.st.brightness, 1e-11) && closeish(gotState.transparency, want.st.transparency, 1e-11), 'pen color state', `${JSON.stringify(c)} got ${JSON.stringify(gotState)} want ${JSON.stringify(want.st)}`);
-    const gotRgba = [0, 1, 2, 3].map(i => rt.f32v[(T + 168) / 4 + i]);
-    for (let i = 0; i < 4; i++) check(Math.abs(gotRgba[i] - f32(want.rgba[i])) < 1e-7, 'pen color rgba', `${JSON.stringify(c)} channel ${i} got ${gotRgba[i]} want ${f32(want.rgba[i])}`);
+    const gotRgba = [rt.u32[(T + 168) / 4], rt.f32v[(T + 172) / 4]];
+    const wantInk = penInkModel(want.rgb, want.rgba[3]);
+    for (let i = 0; i < 2; i++) check(gotRgba[i] === wantInk[i], 'pen color ink', `${JSON.stringify(c)} channel ${i} got ${gotRgba[i]} want ${wantInk[i]}`);
   }
 
   for (let i = 0; i < 1000; i++) {
@@ -1302,12 +1318,13 @@ section('pen', () => {
     const gotState = [rt.f64v[(T + 136) / 8], rt.f64v[(T + 144) / 8], rt.f64v[(T + 152) / 8], rt.f64v[(T + 160) / 8]];
     const wantState = [st.color, st.saturation, st.brightness, st.transparency];
     for (let j = 0; j < 4; j++) check(closeish(gotState[j], wantState[j], 1e-11), 'pen param state', `case ${i}.${j} got ${gotState[j]} want ${wantState[j]}`);
-    const gotRgba = [0, 1, 2, 3].map(j => rt.f32v[(T + 168) / 4 + j]);
-    for (let j = 0; j < 4; j++) check(Math.abs(gotRgba[j] - f32(want.rgba[j])) < 1e-7, 'pen param rgba', `case ${i}.${j} got ${gotRgba[j]} want ${f32(want.rgba[j])}`);
+    const gotRgba = [rt.u32[(T + 168) / 4], rt.f32v[(T + 172) / 4]];
+    const wantInk = penInkModel(want.rgb, want.rgba[3]);
+    for (let j = 0; j < 2; j++) check(gotRgba[j] === wantInk[j], 'pen param ink', `case ${i}.${j} got ${gotRgba[j]} want ${wantInk[j]}`);
   }
 
   // Lines emitted by pen down/motion have PenSkin's width 1/3 half-pixel offset,
-  // premultiplied colors, negated y components, length, and coalesced runs.
+  // packed ink, length, and coalesced runs. The shader negates y components.
   rt.e.rt_cmd_reset();
   rt.f64v[T / 8] = 10; rt.f64v[(T + 8) / 8] = 20;
   rt.e.rt_pen_param(T, 0, 0); rt.e.rt_pen_param(T, 3, 0); rt.e.rt_pen_size(T, 1);
@@ -1318,12 +1335,12 @@ section('pen', () => {
   check(cv.lineCount === 2 && cv.runCount === 1 && cv.cleared === 0, 'pen command counts', JSON.stringify(cv));
   if (cv.lineCount >= 2) {
     const q = cv.lines;
-    const vals = Array.from({length: 10}, (_, i) => rt.f32v[q / 4 + i]);
+    const vals = Array.from({length: 8}, (_, i) => rt.f32v[q / 4 + i]);
     // red, diameter 1, zero-length point at (10.5,20.5)
-    check(Math.abs(vals[0] - 1) < 1e-6 && Math.abs(vals[4] - 1) < 1e-6 && Math.abs(vals[5]) < 1e-6 && Math.abs(vals[6] - 10.5) < 1e-6 && Math.abs(vals[7] + 20.5) < 1e-6, 'pen point fields', vals.join(','));
-    const q2 = cv.lines + 40;
-    const v2 = Array.from({length: 10}, (_, i) => rt.f32v[q2 / 4 + i]);
-    check(Math.abs(v2[5] - Math.sqrt(200)) < 1e-5 && Math.abs(v2[6] - 10.5) < 1e-6 && Math.abs(v2[7] + 20.5) < 1e-6 && Math.abs(v2[8] - 10) < 1e-6 && Math.abs(v2[9] + 10) < 1e-6, 'pen line fields', v2.join(','));
+    check(Math.abs(vals[0] - 10.5) < 1e-6 && Math.abs(vals[1] - 20.5) < 1e-6 && Math.abs(vals[4] - 1) < 1e-6 && Math.abs(vals[5]) < 1e-6 && rt.u32[(q + 24) / 4] === 0xff, 'pen point fields', vals.join(','));
+    const q2 = cv.lines + 32;
+    const v2 = Array.from({length: 8}, (_, i) => rt.f32v[q2 / 4 + i]);
+    check(Math.abs(v2[5] - Math.sqrt(200)) < 1e-5 && Math.abs(v2[0] - 10.5) < 1e-6 && Math.abs(v2[1] - 20.5) < 1e-6 && Math.abs(v2[2] - 10) < 1e-6 && Math.abs(v2[3] - 10) < 1e-6, 'pen line fields', v2.join(','));
   }
   rt.e.rt_pen_clear();
   check(rt.cmdViews().cleared === 1 && rt.cmdViews().lineCount === 0 && rt.cmdViews().runCount === 0, 'pen clear', JSON.stringify(rt.cmdViews()));
@@ -1345,8 +1362,8 @@ section('pen', () => {
       rt.e.rt_pen_up(T);
       const lines = rt.cmdViews(), offset = drawn === 1 || drawn === 3 ? 0.5 : 0;
       for (const [i, x] of [10, 10, 20].entries()) {
-        const l = lines.lines / 4 + i * 10;
-        check(rt.f32v[l + 4] === drawn && rt.f32v[l + 6] === x + offset, 'thin pen', `size ${set} + ${change}: line ${i} is ${rt.f32v[l + 4]} wide at ${rt.f32v[l + 6]}`);
+        const l = lines.lines / 4 + i * 8;
+        check(rt.f32v[l + 4] === drawn && rt.f32v[l] === x + offset, 'thin pen', `size ${set} + ${change}: line ${i} is ${rt.f32v[l + 4]} wide at ${rt.f32v[l]}`);
       }
     }
     rt.u32[(io + at) / 4] = before;

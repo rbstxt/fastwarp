@@ -13,7 +13,7 @@ import {sparseCover, SPARSE_CELLS, SPARSE_LOOK} from './cover.js';
 import {texelBits, pickTexel} from './texel-bits.js';
 
 const COLOR_EFFECTS = 33; // color, brightness
-const FLOATS_PER_LINE = 10;
+const FLOATS_PER_LINE = 8;
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
 const MOST_LINES = 200000; // sent to the GPU at once
@@ -37,17 +37,18 @@ uniform vec2 u_stageSize;
 uniform highp float u_penQuality;
 uniform float u_flipY;
 layout(location = 0) in vec2 a_position;
-layout(location = 2) in vec4 a_lineColor;
-layout(location = 3) in highp vec2 a_lineThicknessAndLength;
-layout(location = 4) in highp vec4 a_penPoints;
-out vec4 v_lineColor;
+layout(location = 1) in highp vec4 a_lineColor;
+layout(location = 2) in vec2 a_lineThicknessAndLength;
+layout(location = 3) in highp vec4 a_penPoints;
+layout(location = 4) in highp float a_lineAlpha;
+flat out vec4 v_lineColor;
 out float v_lineThickness;
 out float v_lineLength;
 out vec2 v_texCoord;
 const float epsilon = 1e-3;
 void main() {
     vec2 tl = a_lineThicknessAndLength * u_penQuality;
-    vec4 pts = a_penPoints * u_penQuality;
+    vec4 pts = a_penPoints * vec4(u_penQuality, -u_penQuality, u_penQuality, -u_penQuality);
     vec2 position = a_position;
     float expandedRadius = (tl.x * 0.5) + 1.4142135623730951;
     v_texCoord.x = mix(0.0, tl.y + (expandedRadius * 2.0), a_position.x) - expandedRadius;
@@ -61,14 +62,17 @@ void main() {
     position = mat2(normalized.x, normalized.y, -normalized.y, normalized.x) * position;
     position += pts.xy;
     position *= 2.0 / u_stageSize;
-    gl_Position = vec4(position.x, position.y * u_flipY, 0.0, 1.0);
-    v_lineColor = a_lineColor;
+    gl_Position = a_lineAlpha == 0.0 ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(position.x, position.y * u_flipY, 0.0, 1.0);
+    // a_lineColor.a holds the ink correction byte (ttw src/rt.rs ink_fix), normalized to [0,1].
+    highp ivec3 fix = (ivec3(a_lineColor.a * 255.0 + 0.5) / ivec3(1, 6, 36)) % 6;
+    highp vec3 c = a_lineColor.rgb * a_lineAlpha;
+    v_lineColor = vec4(intBitsToFloat(floatBitsToInt(c) + fix - ivec3(greaterThan(fix, ivec3(2))) * 6), a_lineAlpha);
     v_lineThickness = tl.x;
     v_lineLength = tl.y;
 }`;
 const LINE_FRAG = `#version 300 es
 precision mediump float;
-in vec4 v_lineColor;
+flat in vec4 v_lineColor;
 in float v_lineThickness;
 in float v_lineLength;
 in vec2 v_texCoord;
@@ -83,11 +87,10 @@ void main() {
 
 const LINE_BLOCK_VERT = LINE_VERT
     .replace('uniform vec2 u_stageSize;', 'uniform highp vec2 u_stageSize;')
-    .replace('out vec4 v_lineColor;', 'flat out vec4 v_lineColor;')
     .replace('out float v_lineThickness;', 'flat out float v_lineThickness;')
     .replace('out float v_lineLength;', 'flat out float v_lineLength;')
     .replace('out vec2 v_texCoord;', 'out vec2 v_texCoord; flat out highp vec4 v_lineAt;')
-    .replace('    v_lineColor = a_lineColor;', '    v_lineAt = vec4(pts.xy, normalized);\n    v_lineColor = a_lineColor;');
+    .replace('    v_lineThickness = tl.x;', '    v_lineAt = vec4(pts.xy, normalized);\n    v_lineThickness = tl.x;');
 const LINE_BLOCK_FRAG = `#version 300 es
 precision highp float;
 flat in mediump vec4 v_lineColor;
@@ -669,14 +672,17 @@ class Renderer {
         gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(FLOATS_PER_LINE), gl.STREAM_DRAW);
         this._lineAttribOffset = -1;
+        gl.enableVertexAttribArray(1);
+        gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, LINE_BYTES, 24);
+        gl.vertexAttribDivisor(1, 1);
         gl.enableVertexAttribArray(2);
-        gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 40, 0);
+        gl.vertexAttribPointer(2, 2, gl.FLOAT, false, LINE_BYTES, 16);
         gl.vertexAttribDivisor(2, 1);
         gl.enableVertexAttribArray(3);
-        gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 40, 16);
+        gl.vertexAttribPointer(3, 4, gl.FLOAT, false, LINE_BYTES, 0);
         gl.vertexAttribDivisor(3, 1);
         gl.enableVertexAttribArray(4);
-        gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 40, 24);
+        gl.vertexAttribPointer(4, 1, gl.FLOAT, false, LINE_BYTES, 28);
         gl.vertexAttribDivisor(4, 1);
     }
 
@@ -1416,7 +1422,7 @@ class Renderer {
 
     _penLinesOpaque (f32, at, lineCount) {
         for (let i = 0; i < lineCount; i++) {
-            const alpha = f32[at + i * FLOATS_PER_LINE + 3];
+            const alpha = f32[at + i * FLOATS_PER_LINE + 7];
             // Associative source-over makes translucency mathematically equivalent, but intermediate
             // texture quantization changes overlapping translucent edges. Keep those on the old path.
             if (alpha !== 0 && alpha !== 1) return false;
@@ -1435,7 +1441,7 @@ class Renderer {
         for (let i = 0; i < lineCount; i++) {
             const j = at + i * FLOATS_PER_LINE;
             const width = f32[j + 4];
-            cost += (Math.abs(f32[j + 8]) + Math.abs(f32[j + 9]) + width) * width * area;
+            cost += (Math.abs(f32[j + 2]) + Math.abs(f32[j + 3]) + width) * width * area;
         }
         return cost;
     }
@@ -1539,9 +1545,10 @@ class Renderer {
         if (this._lineAttribOffset !== byteOffset) {
             this._bindVertexArray(this.lineVAO);
             gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
-            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, LINE_BYTES, byteOffset);
-            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, LINE_BYTES, byteOffset + 16);
-            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, LINE_BYTES, byteOffset + 24);
+            gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, LINE_BYTES, byteOffset + 24);
+            gl.vertexAttribPointer(2, 2, gl.FLOAT, false, LINE_BYTES, byteOffset + 16);
+            gl.vertexAttribPointer(3, 4, gl.FLOAT, false, LINE_BYTES, byteOffset);
+            gl.vertexAttribPointer(4, 1, gl.FLOAT, false, LINE_BYTES, byteOffset + 28);
             this._lineAttribOffset = byteOffset;
         }
         const program = block ? this.lineBlockProgram : this.lineProgram;
