@@ -1265,6 +1265,7 @@ impl Default for BuildCaches {
 struct DeferredState {
     pending: Vec<usize>,
     caches: BuildCaches,
+    appearance: Option<StackAppearance>,
     text_style: TextStyle,
     square_inputs: [bool; 3],
     rtl: bool,
@@ -1623,6 +1624,10 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
             visual.colors = visual.colors.map(shade);
             visual.quaternary = shade(visual.quaternary);
             visual.empty_color = shade(visual.empty_color);
+            // The CSS `filter` reaches each input's whole field group
+            // (`zebra-striping/userscript.js:28-41`): the dropdown chevron and box take
+            // the same `brightness() saturate()` transform as the block path. Block label
+            // text (`FieldLabel`) is not a `fieldGroup_` and stays crisp white.
             visual.arrow_color = shade(visual.arrow_color);
             for decoration in &mut visual.decorations {
                 match decoration {
@@ -1637,7 +1642,11 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                         field_group: true,
                         ..
                     } => *color = shade(*color),
+                    // Labels (`FieldLabel`) have no fieldGroup_ and keep their text colour.
                     Visual::Text { .. } => {}
+                    // Multi-colour SVG field icons (green flag, rotate arrows) are left
+                    // untinted; a single brightness/saturate on their fill would not match
+                    // the CSS filter's per-pixel result.
                     Visual::Image { .. } => {}
                 }
             }
@@ -1662,6 +1671,11 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
                 }
             }
         }
+        // `Block.getColourTertiary()` (scratch-blocks core/block.js:799-806). A shadow block's
+        // tertiary is overwritten with its parent's when it connects
+        // (`core/block_svg.js:338-346`), which is what `updateColour` then strokes it with
+        // (`core/block_render_svg_vertical.js:503-511`); a shadow colour picker still keeps
+        // that tertiary even though it paints with `colourPickerStroke` (`:512-519`).
         let tertiary = if renders_as_shadow(block) {
             parent_tertiary.unwrap_or(measure.colors[2])
         } else {
@@ -1682,6 +1696,8 @@ fn build_script<C: Fn(&Block, &Arg) -> Vec<(String, String)>>(
         };
         script.bounds = script.bounds.union(item.bounds);
         let visual = &item.measure;
+        // Collect deduplicated world-space text runs and the images egui paints. Solid shapes
+        // are baked by `cover`.
         for decoration in &visual.decorations {
             match decoration {
                 Visual::Text {
@@ -1989,6 +2005,7 @@ impl Layout {
         let mut state = DeferredState {
             pending: Vec::new(),
             caches: BuildCaches::default(),
+            appearance,
             text_style,
             square_inputs,
             rtl,
@@ -2224,7 +2241,7 @@ impl Layout {
                 workspace,
                 definitions,
                 palette,
-                appearance: None,
+                appearance: state.appearance,
                 choices: &choices,
                 marker: None,
                 flatten: self.flatten,
