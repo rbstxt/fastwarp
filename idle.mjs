@@ -5,7 +5,7 @@ import {execFileSync} from 'node:child_process';
 
 const id = process.argv[2];
 const ORDER = +process.argv[3] % 2 ? ['branch', 'main'] : ['main', 'branch'];
-const WARM_MS = 2000;
+const WARM_MS = 6000;
 const MEASURE_MS = 6000;
 const WANT_FRAMES = 300;
 let browser;
@@ -24,6 +24,7 @@ const spy = () => {
     if (window.__idleSpy) return;
     window.__idleSpy = true;
     window.__frameOps = null;
+    window.__stats = null;
     window.__beginOps = () => { window.__frameOps = {}; };
     window.__finishOps = () => {
         const ops = window.__frameOps || {};
@@ -91,15 +92,52 @@ const fastEngine = port => async () => {
                 window.__wrapOwn(twin, 'needsDraw', 'engine:needsDraw');
                 window.__wrapOwn(twin, 'clearTargetDirty', 'engine:clearTargetDirty');
                 window.__wrapOwn(twin, 'syncVisualRedraw', 'engine:syncVisualRedraw');
-                window.__wrapOwn(twin, 'drawFrame', 'engine:drawFrame');
+                const hostDrawFrame = twin.drawFrame;
+                twin.drawFrame = function (...args) {
+                    if (window.__stats) window.__stats.hostDraw++;
+                    const start = performance.now();
+                    try {
+                        return hostDrawFrame.apply(this, args);
+                    } finally {
+                        window.__recordOp('engine:drawFrame', performance.now() - start);
+                    }
+                };
                 window.__wrapOwn(twin, 'flushPendingMemoryFrees', 'engine:flushPendingMemoryFrees');
                 if (twin.monitors) window.__wrapOwn(twin.monitors, 'update', 'engine:monitors');
                 window.__wrapOwn(scheduler, 'sweep', 'sched:sweep');
                 window.__wrapOwn(scheduler, '_settle', 'sched:settle');
-                window.__wrapOwn(renderer, 'drawFrame', 'render:drawFrame');
+                const renderFrame = renderer.drawFrame;
+                renderer.drawFrame = function (...args) {
+                    if (window.__stats) window.__stats.renderDraw++;
+                    const start = performance.now();
+                    try {
+                        return renderFrame.apply(this, args);
+                    } finally {
+                        window.__recordOp('render:drawFrame', performance.now() - start);
+                        if (window.__stats && renderer.drew) window.__stats.drew++;
+                    }
+                };
                 window.__wrapOwn(renderer, 'missingImages', 'render:missingImages');
-                window.__wrapOwn(renderer, '_consumePen', 'render:consumePen');
-                window.__wrapOwn(renderer, '_unchanged', 'render:unchanged');
+                const consumePen = renderer._consumePen;
+                renderer._consumePen = function (...args) {
+                    const start = performance.now();
+                    try {
+                        return consumePen.apply(this, args);
+                    } finally {
+                        window.__recordOp('render:consumePen', performance.now() - start);
+                    }
+                };
+                const unchanged = renderer._unchanged;
+                renderer._unchanged = function (...args) {
+                    const start = performance.now();
+                    const result = unchanged.apply(this, args);
+                    window.__recordOp('render:unchanged', performance.now() - start);
+                    if (window.__stats) {
+                        window.__stats.unchanged++;
+                        if (result) window.__stats.same++;
+                    }
+                    return result;
+                };
                 window.__wrapOwn(renderer, 'isBehind', 'render:isBehind');
                 window.__wrapOwn(renderer, 'submit', 'render:submit');
                 window.__wrapOwn(renderer.costumes, 'nextPass', 'render:costumeNextPass');
@@ -129,6 +167,7 @@ const fastEngine = port => async () => {
             window.reset = () => {
                 window.frameRows = [];
                 window.t0 = performance.now();
+                window.__stats = {hostDraw: 0, renderDraw: 0, drew: 0, unchanged: 0, same: 0, penHeld: 0};
             };
             vm.runtime._step = function () {
                 const session = vm.blood.session();
@@ -151,6 +190,8 @@ const fastEngine = port => async () => {
                         script: +script.toFixed(4),
                         total: +total.toFixed(4),
                         readback: +readback.toFixed(4),
+                        threads: session.twin.threads.length,
+                        passes: session.twin.scheduler.passes,
                         ops
                     });
                     window.size = [gl.drawingBufferWidth, gl.drawingBufferHeight];
@@ -207,6 +248,9 @@ for (const name of ORDER) {
             worst: total.length ? +Math.max(...total).toFixed(1) : null,
             cpu: Math.round(after.cpu - before.cpu),
             mb: after.mb,
+            stats: await page.evaluate(() => window.__stats),
+            threads: +mean(frames.map(f => f.threads || 0)).toFixed(2),
+            passes: +mean(frames.map(f => f.passes || 0)).toFixed(2),
             parts: aggregate(frames)
         }));
     } catch (error) {
