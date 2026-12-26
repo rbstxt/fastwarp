@@ -405,6 +405,7 @@ for (let round = 0; round < ROUNDS; round++) {
         const total = frames.map(f => f.total);
         const script = frames.map(f => f.script);
         const readback = frames.map(f => f.readback);
+        const core = frames.map(f => f.total - f.readback);
         const sorted = [...total].sort((a, b) => a - b);
         const row = {
             id, name, round, mode: lightMeasure ? 'light' : 'detail', size: size?.join('x'), load, monitorInfo,
@@ -415,6 +416,8 @@ for (let round = 0; round < ROUNDS; round++) {
             median: +med(total).toFixed(3),
             readback: +mean(readback).toFixed(3),
             readbackMedian: +med(readback).toFixed(3),
+            core: +mean(core).toFixed(3),
+            coreMedian: +med(core).toFixed(3),
             p95: +sorted[Math.floor(sorted.length * .95)]?.toFixed(2),
             worst: total.length ? +Math.max(...total).toFixed(1) : null,
             cpu: Math.round(after.cpu - before.cpu),
@@ -442,6 +445,8 @@ for (const row of measuredRows) {
     group.script.push(row.script);
     group.scriptMedian.push(row.scriptMedian);
     group.readbackMedian.push(row.readbackMedian);
+    (group.core ||= []).push(row.core);
+    (group.coreMedian ||= []).push(row.coreMedian);
     group.cpu += row.cpu;
 }
 for (const group of Object.values(summaryGroups)) {
@@ -450,6 +455,8 @@ for (const group of Object.values(summaryGroups)) {
     group.script = +mean(group.script).toFixed(3);
     group.scriptMedian = +med(group.scriptMedian).toFixed(3);
     group.readbackMedian = +med(group.readbackMedian).toFixed(3);
+    group.core = +mean(group.core).toFixed(3);
+    group.coreMedian = +med(group.coreMedian).toFixed(3);
 }
 console.log('SUMMARY', JSON.stringify({id, groups: summaryGroups}));
 process.exit(0);
