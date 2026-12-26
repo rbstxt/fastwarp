@@ -134,6 +134,11 @@ const spy = () => {
         wrap(proto, 'clientWaitSync');
         wrap(proto, 'flush');
         wrap(proto, 'finish');
+        // Everything else too: the first use of a texture, a uniform or an attachment can hide
+        // the driver work that the list above does not name. These get no detail, only the time.
+        for (const key of Object.getOwnPropertyNames(proto)) {
+            if (key !== 'canvas' && key !== 'drawingBufferWidth' && key !== 'drawingBufferHeight') wrap(proto, key);
+        }
         wrap(proto, 'clear');
     }
 
