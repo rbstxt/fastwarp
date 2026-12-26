@@ -217,6 +217,32 @@ const engines = {
     branch: fastEngine(8125)
 };
 
+
+const profilePage = async page => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Profiler.enable');
+    await cdp.send('Profiler.setSamplingInterval', {interval: 100});
+    await cdp.send('Profiler.start');
+    await page.waitForTimeout(3000);
+    const {profile} = await cdp.send('Profiler.stop');
+    await cdp.detach();
+    const nodes = new Map((profile.nodes || []).map(node => [node.id, node]));
+    const self = new Map();
+    const samples = profile.samples || [];
+    const deltas = profile.timeDeltas || [];
+    for (let i = 0; i < samples.length; i++) self.set(samples[i], (self.get(samples[i]) || 0) + (deltas[i] || 0));
+    const rows = [...self].map(([id, us]) => {
+        const node = nodes.get(id), call = node?.callFrame || {};
+        const url = (call.url || '').replace(/^https?:\/\/[^/]+/, '').replace(/\?.*$/, '');
+        return {
+            ms: +(us / 1000).toFixed(2),
+            fn: call.functionName || '(anonymous)',
+            at: `${url}:${call.lineNumber + 1}:${call.columnNumber + 1}`
+        };
+    }).filter(row => row.ms > 0.5).sort((a, b) => b.ms - a.ms).slice(0, 24);
+    return rows;
+};
+
 const aggregate = frames => {
     const keys = new Set();
     for (const frame of frames) for (const key of Object.keys(frame.ops || {})) keys.add(key);
@@ -241,6 +267,8 @@ for (const name of ORDER) {
         await page.waitForTimeout(MEASURE_MS);
         const {frames, size} = await page.evaluate(() => ({frames: (window.frameRows || []).slice(0, 300), size: window.size}));
         const after = await usage();
+        const profile = await profilePage(page);
+        console.log('PROFILE', JSON.stringify({id, name, profile}));
         const total = frames.map(f => f.total);
         const script = frames.map(f => f.script);
         const readback = frames.map(f => f.readback);
