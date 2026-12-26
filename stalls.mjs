@@ -475,7 +475,11 @@ for (const name of ORDER) {
                 for (const [k, v] of Object.entries(agg)) if (v.ms > 20 || v.px > 100000 || v.bytes > 500000) out[k] = {ms: +v.ms.toFixed(1), n: v.n, px: v.px || undefined, bytes: v.bytes || undefined, items: v.items || undefined};
                 return {frames: rows.length, worst: +worst.toFixed(1), ops: out};
             });
-            console.log('PRE', JSON.stringify({id, name, run, ...pre}));
+            if (run === 1) {
+                const init = await page.evaluate(() => window.initState).catch(() => null);
+                if (init) console.log('INIT', JSON.stringify({id, name, ...init}));
+            }
+                        console.log('PRE', JSON.stringify({id, name, run, ...pre}));
             console.log('ROW', JSON.stringify({
                 id, name, run, mode: name === 'fast' && +process.env.QUERYTEST ? 'noquery' : undefined, size: size?.join('x'), gl: glInfo, load,
                 first: frames.length ? +(frames[0].at + frames[0].total).toFixed(1) : null,
@@ -520,7 +524,11 @@ for (const name of ORDER) {
                 for (const [k, v] of Object.entries(agg)) if (v.ms > 20 || v.px > 100000 || v.bytes > 500000) out[k] = {ms: +v.ms.toFixed(1), n: v.n, px: v.px || undefined, bytes: v.bytes || undefined, items: v.items || undefined};
                 return {frames: rows.length, worst: +worst.toFixed(1), ops: out};
             });
-            console.log('PRE', JSON.stringify({id, name, run, ...pre}));
+            if (run === 1) {
+                const init = await page.evaluate(() => window.initState).catch(() => null);
+                if (init) console.log('INIT', JSON.stringify({id, name, ...init}));
+            }
+                        console.log('PRE', JSON.stringify({id, name, run, ...pre}));
             console.log('ROW', JSON.stringify({id, name, error: String(e).slice(0, 300)}));
     }
     await browser?.close();
