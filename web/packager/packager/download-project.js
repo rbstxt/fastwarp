@@ -59,12 +59,13 @@ export const analyzeScratch3 = (projectData) => {
   // The min scaffolding leaves out large extensions that an exported project cannot add after
   // packaging. Pen and music stay because they are small or share the embedded sample pack.
   const omitted = new Set(['wedo2', 'microbit', 'ev3', 'makeymakey', 'boost', 'gdxfor', 'text2speech', 'translate', 'videoSensing']);
+  const omittedOpcode = opcode => {
+    opcode = String(opcode || '');
+    return omitted.has(opcode.slice(0, opcode.indexOf('_')));
+  };
   const usesOmittedExtensions = projectData.extensions.some(extension => omitted.has(extension)) ||
-    projectData.targets.some(target => Object.values(target.blocks || {}).some(block => {
-      const opcode = String(block && block.opcode || '');
-      const prefix = opcode.slice(0, opcode.indexOf('_'));
-      return omitted.has(prefix);
-    }));
+    (projectData.monitors || []).some(monitor => omittedOpcode(monitor && monitor.opcode)) ||
+    projectData.targets.some(target => Object.values(target.blocks || {}).some(block => omittedOpcode(block && block.opcode)));
   return {
     ...unknownAnalysis(),
     stageVariables,
