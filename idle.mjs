@@ -141,6 +141,16 @@ const fastEngine = port => async () => {
                 window.__wrapOwn(renderer, 'isBehind', 'render:isBehind');
                 window.__wrapOwn(renderer, 'submit', 'render:submit');
                 window.__wrapOwn(renderer.costumes, 'nextPass', 'render:costumeNextPass');
+                try {
+                    const penPlan = twin.rt.rt_pen_plan;
+                    twin.rt.rt_pen_plan = function (...args) {
+                        const start = performance.now();
+                        const result = penPlan.apply(this, args);
+                        window.__recordOp('engine:penPlan', performance.now() - start);
+                        window.__recordOp(`engine:penPlan:${result}`, 0);
+                        return result;
+                    };
+                } catch (_) {}
                 window.__wrapOwn(vm.runtime, 'updateThreadMap', 'iface:updateThreadMap');
                 const runtimeEmit = vm.runtime.emit;
                 vm.runtime.emit = function (event, ...args) {
