@@ -600,6 +600,7 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         twin.miscLimits = next.miscLimits;
         twin.listLimit = next.listLimit;
         twin.config.maxClones = next.maxClones;
+        twin.config.hq = next.hq;
         twin.config.framerate = next.framerate;
         twin.currentStepTime = 1000 / (next.framerate || 60);
         if (first || last.hq !== next.hq) renderer.setHQ(next.hq);

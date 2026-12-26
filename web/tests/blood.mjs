@@ -212,6 +212,22 @@ try {
         await wait(150);
         assert.equal((await state()).last, 'click');
     });
+    await section('high quality pen, switched while the project runs, decides how thin a pen can be', async () => {
+        const thin = async hq => {
+            await vm(on => window.vm.renderer.setUseHighQualityRender(on), hq);
+            await wait(150);
+            return vm(() => {
+                const {twin} = window.vm.blood.session(), {ptr} = twin.originalTargets[1];
+                twin.rt.rt_pen_size(ptr, 0.25);
+                const size = new DataView(twin.memory.buffer).getFloat64(ptr + 128, true);
+                twin.rt.rt_pen_size(ptr, 1);
+                return size;
+            });
+        };
+        assert.equal(await thin(false), 1);
+        assert.equal(await thin(true), 0.25);
+        assert.equal(await thin(false), 1);
+    });
     await section('keys', async () => {
         await vm(() => {
             window.vm.postIOData('keyboard', {key: ' ', isDown: true});
