@@ -339,7 +339,15 @@ export class CostumeStore {
     }
 
     /** Opens every costume there is. */
-    openAll () { return Promise.all([...this.unready].map(costume => this.open(costume))); }
+    async openAll () {
+        try {
+            await Promise.all([...this.unready].map(costume => this.open(costume)));
+        } finally {
+            // Sharing one normalization is for the parallel opening burst. The full drawings are
+            // large, especially with photographs inside, so do not keep a second copy after it.
+            this.normalizedSvgs.clear();
+        }
+    }
 
     async _addBitmap (bytes, cx, cy, res) {
         const known = imageHeader(bytes), image = known ? null : await decodeImage(bytes);
