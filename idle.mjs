@@ -43,6 +43,25 @@ const spy = () => {
         if (ms > op.max) op.max = ms;
     };
     window.__recordOp = record;
+    window.__webgpu = {getCurrentTexture: 0, submit: 0, submits: 0};
+    try {
+        const gpuContext = navigator.gpu?.wslsGetPreferredCanvasFormat && GPUCanvasContext?.prototype;
+        if (gpuContext?.getCurrentTexture) {
+            const getTexture = gpuContext.getCurrentTexture;
+            gpuContext.getCurrentTexture = function (...args) {
+                window.__webgpu.getCurrentTexture++;
+                return getTexture.apply(this, args);
+            };
+        }
+        if (GPUQueue?.prototype?.submit) {
+            const submit = GPUQueue.prototype.submit;
+            GPUQueue.prototype.submit = function (...args) {
+                window.__webgpu.submit++;
+                window.__webgpu.submits += args[0]?.length || 0;
+                return submit.apply(this, args);
+            };
+        }
+    } catch (_) {}
     window.__wrapOwn = (object, name, label) => {
         try {
             const original = object && object[name];
@@ -339,6 +358,7 @@ for (const name of ORDER) {
             cpu: Math.round(after.cpu - before.cpu),
             mb: after.mb,
             stats: await page.evaluate(() => window.__stats),
+            webgpu: await page.evaluate(() => window.__webgpu),
             threads: +mean(frames.map(f => f.threads || 0)).toFixed(2),
             passes: +mean(frames.map(f => f.passes || 0)).toFixed(2),
             parts: aggregate(frames)
