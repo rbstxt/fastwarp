@@ -115,14 +115,16 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund && npx playwright-core install --with-deps --only-shell chromium
       - name: Fetch the renderer copies
         run: |
-          git fetch -q --depth 1 origin perf/render-extreme:refs/remotes/origin/perf/render-extreme perf/asset-prep:refs/remotes/origin/perf/asset-prep
+          git fetch -q --depth 100 origin main:refs/remotes/origin/main perf/asset-prep:refs/remotes/origin/perf/asset-prep
           mkdir -p engine/base-web engine/opt-web
-          git rev-parse origin/perf/render-extreme > engine/base-web.sha
+          BASE_SHA=$(git merge-base origin/main origin/perf/asset-prep)
+          echo "$BASE_SHA" > engine/base-web.sha
           git rev-parse origin/perf/asset-prep > engine/opt-web.sha
-          git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/base-web --strip-components=2
+          echo "base $BASE_SHA opt $(cat engine/opt-web.sha)"
+          git archive "$BASE_SHA" engine/web/render | tar -x -C engine/base-web --strip-components=2
           git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/opt-web --strip-components=2
           case "${{ inputs.patch }}" in
-            base-base) git archive origin/perf/render-extreme engine/web/render | tar -x -C engine/opt-web --strip-components=2 ;;
+            base-base) git archive "$BASE_SHA" engine/web/render | tar -x -C engine/opt-web --strip-components=2 ;;
             opt-opt) git archive origin/perf/asset-prep engine/web/render | tar -x -C engine/base-web --strip-components=2 ;;
             no-simple) sed -i 's/let simple = simpleNormalizedSvg(svgText)/let simple = null/' engine/opt-web/render/costumes.js ;;
             no-blob) sed -i "s/if (blobSafe \&\& typeof Blob === 'function'/if (false \&\& typeof Blob === 'function'/" engine/opt-web/render/costumes.js ;;
