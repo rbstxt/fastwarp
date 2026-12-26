@@ -662,9 +662,9 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
         setPaintEyedropper,
         sampleColor,
         setInputBlocked,
-        updateMonitors(records) {
+        updateMonitors(records, changed = null) {
             monitorRecords = records;
-            if (rect) monitors.update(records);
+            if (rect) monitors.update(records, changed);
         },
         finishPress: () => {
             finishPress(press?.point, true);

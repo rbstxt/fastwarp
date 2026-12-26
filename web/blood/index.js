@@ -13,6 +13,8 @@
 
 import {perfDuration, perfMark, perfSpan} from '../perf-marks.js';
 import {retryImport} from '../retry-import.js';
+import {sameMonitorText} from '../monitor-format.js';
+import {monitorStructureVersion} from '../monitor-structure.js';
 
 const HAT_OPCODES = {
     event_whenflagclicked: 'flag',
@@ -591,10 +593,25 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
     // Settings may change while the project runs.
     function follow(current, first = false) {
         const {twin} = current;
-        const next = settings();
         const last = current.settings;
+        const framerate = runtime.frameLoop.framerate;
+        const turbo = Boolean(runtime.turboMode);
+        const hq = Boolean(vm.renderer.useHighQualityRender);
+        const interpolation = Boolean(runtime.interpolationEnabled);
+        const maxClones = runtime.runtimeOptions.maxClones;
+        const fencing = runtime.runtimeOptions.fencing !== false;
+        const miscLimits = runtime.runtimeOptions.miscLimits !== false;
+        const listLimit = runtime.runtimeOptions.listLimit === true;
+        const width = runtime.stageWidth;
+        const height = runtime.stageHeight;
+        if (!first && last && framerate === last.framerate && turbo === last.turbo && hq === last.hq &&
+            interpolation === last.interpolation && maxClones === last.maxClones && fencing === last.fencing &&
+            miscLimits === last.miscLimits && listLimit === last.listLimit && width === last.width && height === last.height) return;
+        const next = {
+            framerate, turbo, hq, interpolation, maxClones, fencing, miscLimits, listLimit,
+            quickWaits: true, width, height,
+        };
         current.settings = next;
-        if (!first && last && Object.keys(next).every(key => next[key] === last[key])) return;
         if (twin.turboMode !== next.turbo) twin.setTurboMode(next.turbo);
         twin.fencing = next.fencing;
         twin.miscLimits = next.miscLimits;
@@ -648,14 +665,14 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             const target = record.targetId ? runtime.getTargetById(record.targetId) : runtime.getTargetForStage();
             return current.pairs.find(pair => pair.target === target)?.twin;
         };
-        const read = (record, owner) => {
+        const read = (record, owner, entry = null) => {
             const {values, ioPtr: io} = twin;
             switch (record.opcode) {
             case 'data_variable': {
-                const variable = owner.variableById(record.id);
+                const variable = entry ? entry.variable : owner.variableById(record.id);
                 return variable ? owner.readVariable(variable) : undefined;
             }
-            case 'data_listcontents': return readList(record, owner);
+            case 'data_listcontents': return readList(record, owner, entry);
             case 'sensing_answer': return values.readValue(io + 72);
             case 'sensing_timer': return values.readF64(io + 24);
             case 'sensing_username': return values.readValue(io + 64);
@@ -672,8 +689,8 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             default: return undefined;
             }
         };
-        const readList = (record, owner) => {
-            const list = owner.listById(record.id);
+        const readList = (record, owner, entry = null) => {
+            const list = entry ? entry.list : owner.listById(record.id);
             if (!list) return undefined;
             const length = owner.listLength(list), old = current.shown.get(record.id);
             if (old && old.length === length && length > LONG_LIST && current.frame % 15) return old;
@@ -682,13 +699,40 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
             current.shown.set(record.id, items);
             return items;
         };
+        let visibleEntries = null;
+        let visibleState = null;
+        let visibleVersion = -1;
+        let visibleSize = -1;
+        const entries = () => {
+            const state = runtime._monitorState;
+            const version = monitorStructureVersion(state);
+            const size = state.map.size;
+            if (visibleEntries && visibleState === state && visibleVersion === version && visibleSize === size) return visibleEntries;
+            visibleState = state;
+            visibleVersion = version;
+            visibleSize = size;
+            visibleEntries = [];
+            for (const record of state.map.values()) {
+                if (!record.visible) continue;
+                const owner = find(record);
+                visibleEntries.push({
+                    record,
+                    owner,
+                    variable: owner && record.opcode === 'data_variable' ? owner.variableById(record.id) : null,
+                    list: owner && record.opcode === 'data_listcontents' ? owner.listById(record.id) : null,
+                });
+            }
+            return visibleEntries;
+        };
         return {
             update() {
-                for (const record of runtime._monitorState.map.values()) {
-                    if (!record.visible) continue;
-                    const owner = find(record);
-                    const value = owner && read(record, owner);
-                    if (value !== undefined && !Object.is(value, record.value)) runtime.requestUpdateMonitor({id: record.id, value});
+                for (const entry of entries()) {
+                    const {record, owner} = entry;
+                    const value = owner && read(record, owner, entry);
+                    if (value !== undefined && !Object.is(value, record.value)) {
+                        if (record.mode !== 'slider' && sameMonitorText(value, record.value)) record.value = value;
+                        else runtime.requestUpdateMonitor({id: record.id, value});
+                    }
                 }
             },
             setVisible(id, visible) {
@@ -779,8 +823,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
         const current = session, {twin, interpolator} = current;
         // Wait for the GPU instead of running ahead of it, so that what is shown stays current.
         if (twin.held || ((!interpolator || interpolator.behind) && renderer.isBehind())) return;
-        runtime.threads = runtime.threads.filter(thread => !thread.isKilled);
-        runtime.updateThreadMap();
+        if (guests || runtime.threadMap.size) {
+            runtime.threads = runtime.threads.filter(thread => !thread.isKilled);
+            runtime.updateThreadMap();
+        }
         runtime.emit('BEFORE_EXECUTE');
         const guestsDone = guests ? runGuests() : [];
         if (interpolator) interpolator.remember();
@@ -811,8 +857,10 @@ export function connectBlood(vm, canvas, {inEditor = () => true, onCompileSettle
 
         runtime._cloneCounter = twin.cloneCounter;
         if (guests || runtime._scriptGlowsPreviousFrame.length) runtime._updateGlows(guestsDone);
-        const asked = scripts => scripts.reduce((count, script) => count + (script.hat === 'greater' ? 0 : 1), 0);
-        runtime._emitProjectRunStatus(asked(twin.threads.map(({script}) => script)) + asked(done) + runtime.threads.length + guestsDone.length);
+        let runningScripts = runtime.threads.length + guestsDone.length;
+        for (const {script} of twin.threads) if (script.hat !== 'greater') runningScripts++;
+        for (const script of done) if (script.hat !== 'greater') runningScripts++;
+        runtime._emitProjectRunStatus(runningScripts);
         for (const [variable, last] of current.cloud) {
             const value = current.pairs[0].twin.readVariable(variable);
             if (Object.is(value, last)) continue;
