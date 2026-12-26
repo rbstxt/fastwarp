@@ -1,6 +1,8 @@
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 // Synthetic scanner: a 2x2 target moving along x over a few static pictures, asking touching color.
-const [oldDir, newDir] = process.argv.slice(2);
-const {run, set, add, get, repeat} = await import('../engine/tests/host/project.mjs');
+const [oldDir, newDir] = process.argv.slice(2).map(d => pathToFileURL(resolve(d)).href);
+const {run, set, add, get, repeat} = await import(pathToFileURL(resolve('engine/tests/host/project.mjs')).href);
 globalThis.window ??= {devicePixelRatio: 1};
 globalThis.document ??= {createElement: () => ({getContext: () => gl, style: {}, width: 0, height: 0}), fonts: new Set()};
 const gl = new Proxy({}, {get: (o, k) => o[k] ??= typeof k === 'string' && /^[A-Z0-9_]+$/.test(k) ? 1 : () => (/^(create|get)/.test(String(k)) ? {} : undefined)});

@@ -1,5 +1,7 @@
+import {resolve} from 'node:path';
+import {pathToFileURL} from 'node:url';
 // Synthetic "turned small sprite against a large straight sprite": old vs new planes.js.
-const [oldDir, newDir] = process.argv.slice(2);
+const [oldDir, newDir] = process.argv.slice(2).map(d => pathToFileURL(resolve(d)).href);
 const {Silhouette} = await import(newDir + '/silhouette.js');
 const OLD = await import(oldDir + '/planes.js');
 const NEW = await import(newDir + '/planes.js');
