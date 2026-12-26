@@ -8,14 +8,42 @@ pub fn ws(c: C, p: u64) -> u64 {
 }
 
 /// 開き引用符の位置から、閉じ引用符の位置を返す
-pub fn strend(c: C, p: u64) -> u64 {
-    let i = p + 1
-    while c.src[i] != '"' {
-        if c.src[i] == '\\' { i += 1 }
-        i += 1
+@overflow(wrap)
+fn byte_mask(x: u64, b: u64) -> u64 {
+    let z = x ^ (b * 0x0101_0101_0101_0101)
+    (z - 0x0101_0101_0101_0101) & ~z & 0x8080_8080_8080_8080
+}
+
+@overflow(wrap)
+fn small_mask(x: u64) -> u64 { (x - 0x2121_2121_2121_2121) & ~x & 0x8080_8080_8080_8080 }
+
+@overflow(wrap)
+fn item_end(c: C, p: u64, end: u64) -> u64 {
+    let i = p
+    while i + 8 <= end {
+        let x = std.bytes.load_u64_le(c.src, i)
+        let m = byte_mask(x, 44) | small_mask(x)
+        if m != 0 { return i + std.u64.trailing_zeros(m) / 8 }
+        i += 8
     }
+    while i < end && c.src[i] != ',' && c.src[i] > ' ' { i += 1 }
     i
 }
+
+fn strend_esc(c: C, p: u64) -> (u64, bool) {
+    let i = p + 1
+    let esc = false
+    while c.src[i] != '"' {
+        if c.src[i] == '\\' {
+            esc = true
+            i += 1
+        }
+        i += 1
+    }
+    (i, esc)
+}
+
+pub fn strend(c: C, p: u64) -> u64 { strend_esc(c, p).0 }
 
 /// 値を1つ読み、次の位置を返す。depth: 入れ子。raw: 1=lists本体 2=[名前, 中身] 3=中身(読み飛ばす)
 pub fn value(mut c: C, p0: u64, depth: u64, raw: u64) -> u64 {
@@ -23,51 +51,78 @@ pub fn value(mut c: C, p0: u64, depth: u64, raw: u64) -> u64 {
     let ch = c.src[p]
     let me = c.js.len()
     if ch == '"' {
-        let e = strend(c, p)
-        c.js.push(J { k: 4, s: p + 1, e: e, nx: me + 1 })
-        return e + 1
+        let x = strend_esc(c, p)
+        c.js.push(J { k: if x.1 { 12u32 } else { 4u32 }, s: (p + 1).to_u32(), e: x.0.to_u32(), nx: (me + 1).to_u32() })
+        return x.0 + 1
     }
     if ch == '{' {
-        c.js.push(J { k: 6, s: p, e: 0, nx: 0 })
+        c.js.push(J { k: 6u32, s: p.to_u32(), e: 0u32, nx: 0u32 })
         let i = ws(c, p + 1)
         while c.src[i] != '}' {
             if c.src[i] == ',' { i = ws(c, i + 1) }
-            let e = strend(c, i)
+            let x = strend_esc(c, i)
+            let e = x.0
             let isl = depth == 2 && eqs(c, R { s: i + 1, e: e }, "lists")
-            c.js.push(J { k: 4, s: i + 1, e: e, nx: c.js.len() + 1 })
+            c.js.push(J { k: if x.1 { 12u32 } else { 4u32 }, s: (i + 1).to_u32(), e: e.to_u32(), nx: (c.js.len() + 1).to_u32() })
             i = ws(c, e + 1)
             i = value(mut c, i + 1, depth + 1, if isl { 1 } else { if raw == 1 { 2 } else { 0 } })
             i = ws(c, i)
         }
-        c.js[me].e = i + 1
-        c.js[me].nx = c.js.len()
+        c.js[me].e = (i + 1).to_u32()
+        c.js[me].nx = c.js.len().to_u32()
         return i + 1
     }
     if ch == '[' {
         if raw == 3 {
-            let i = p + 1
-            while c.src[i] != ']' {
-                while i + 8 <= c.src.len() && std.bytes.load_u64_le(c.src, i) == 0x2C30_2C30_2C30_2C30 { i += 8 }
-                if c.src[i] == '"' { i = strend(c, i) }
-                if c.src[i] != ']' { i += 1 }
+            // 先頭から "0," の繰り返しなら32バイトずつ進む。違う値が出たら、
+            // 残りは項目が密なので、引用符だけを気にする単純な走査に切り替える。
+            let first = p + 1
+            let i = first
+            while i + 32 <= c.src.len()
+                && std.bytes.load_u64_le(c.src, i) == 0x2C30_2C30_2C30_2C30
+                && std.bytes.load_u64_le(c.src, i + 8) == 0x2C30_2C30_2C30_2C30
+                && std.bytes.load_u64_le(c.src, i + 16) == 0x2C30_2C30_2C30_2C30
+                && std.bytes.load_u64_le(c.src, i + 24) == 0x2C30_2C30_2C30_2C30 {
+                i += 32
             }
-            c.js.push(J { k: 7, s: p + 1, e: i, nx: me + 1 })
+            let commas = (i - first) / 2
+            let zok = true
+            while zok && i < c.src.len() && c.src[i] != ']' {
+                let want = if (i - first) % 2 == 0 { '0' } else { ',' }
+                if c.src[i] != want {
+                    zok = false
+                } else {
+                    if c.src[i] == ',' { commas += 1 }
+                    i += 1
+                }
+            }
+            while i < c.src.len() && c.src[i] != ']' {
+                if c.src[i] == '"' {
+                    i = strend(c, i) + 1
+                } else {
+                    if c.src[i] == ',' { commas += 1 }
+                    i += 1
+                }
+            }
+            let len = i - first
+            let zn = if zok && len >= 2048 && len % 2 == 1 { (len + 1) / 2 } else { 0 }
+            c.js.push(J { k: if zn == 0 { 7u32 } else { 15u32 }, s: (p + 1).to_u32(), e: i.to_u32(), nx: (commas + 1).to_u32() })
             return i + 1
         }
-        c.js.push(J { k: 5, s: p, e: 0, nx: 0 })
+        c.js.push(J { k: 5u32, s: p.to_u32(), e: 0u32, nx: 0u32 })
         let i = ws(c, p + 1)
         while c.src[i] != ']' {
             if c.src[i] == ',' { i += 1 }
             i = ws(c, value(mut c, i, depth + 1, if raw == 2 { 3 } else { 0 }))
         }
-        c.js[me].e = i + 1
-        c.js[me].nx = c.js.len()
+        c.js[me].e = (i + 1).to_u32()
+        c.js[me].nx = c.js.len().to_u32()
         return i + 1
     }
     let i = p
     while c.src[i] != ',' && c.src[i] != '}' && c.src[i] != ']' && c.src[i] > ' ' { i += 1 }
     let k: u64 = if ch == 'n' { 0 } else { if ch == 't' { 1 } else { if ch == 'f' { 2 } else { 3 } } }
-    c.js.push(J { k: k, s: p, e: i, nx: me + 1 })
+    c.js.push(J { k: k.to_u32(), s: p.to_u32(), e: i.to_u32(), nx: (me + 1).to_u32() })
     i
 }
 
@@ -78,13 +133,22 @@ pub fn eqs(c: C, r: R, k: str) -> bool {
 }
 
 pub fn eqr(c: C, a: R, b: R) -> bool {
-    if a.e - a.s != b.e - b.s { return false }
+    let n = a.e - a.s
+    if n != b.e - b.s { return false }
     if a.s == b.s { return true }
-    for i in 0..(a.e - a.s) { if c.src[a.s + i] != c.src[b.s + i] { return false } }
+    let i: u64 = 0
+    while i + 8 <= n {
+        if std.bytes.load_u64_le(c.src, a.s + i) != std.bytes.load_u64_le(c.src, b.s + i) { return false }
+        i += 8
+    }
+    while i < n {
+        if c.src[a.s + i] != c.src[b.s + i] { return false }
+        i += 1
+    }
     true
 }
 
-pub fn C.r(c: C, n: u64) -> R { R { s: c.js[n].s, e: c.js[n].e } }
+pub fn C.r(c: C, n: u64) -> R { R { s: c.js[n].s.to_u64(), e: c.js[n].e.to_u64() } }
 
 /// オブジェクトの項目。無ければ0
 pub fn C.get(c: C, o: u64, k: str) -> u64 {
@@ -94,7 +158,7 @@ pub fn C.get(c: C, o: u64, k: str) -> u64 {
     let end = c.js[o].nx
     while i < end {
         if eqs(c, c.r(i), k) { return i + 1 }
-        i = c.js[i + 1].nx
+        i = c.js[i + 1].nx.to_u64()
     }
     0
 }
@@ -108,7 +172,7 @@ pub fn C.at(c: C, o: u64, i: u64) -> u64 {
     while n < end {
         if left == 0 { return n }
         left -= 1
-        n = c.js[n].nx
+        n = c.js[n].nx.to_u64()
     }
     0
 }
@@ -119,7 +183,7 @@ pub fn C.count(c: C, o: u64) -> u64 {
     let k: u64 = 0
     while n < c.js[o].nx {
         k += 1
-        n = c.js[n].nx
+        n = c.js[n].nx.to_u64()
     }
     k
 }
@@ -183,6 +247,13 @@ pub fn text(mut c: C, r: R) -> R {
         }
     }
     add(mut c, o)
+}
+
+/// JSONの文字列ノードを展開した範囲。走査時にエスケープが無いと分かっていればそのまま
+pub fn text_node(mut c: C, n: u64) -> R {
+    let r = c.r(n)
+    if c.js[n].k == 4 { return r }
+    text(mut c, r)
 }
 
 /// srcの末尾にバイト列を足し、その範囲を返す
@@ -282,8 +353,24 @@ pub fn trim_js(c: C, r: R) -> R {
     R { s: rs, e: re }
 }
 
-pub fn number(c: C, r: R) -> Num {
-    let inner = trim_js(c, r)
+fn digit_run(c: C, i0: u64, n: u64, started0: bool, sig0: u64) -> (u64, bool, u64) {
+    let i = i0
+    let started = started0
+    let sig = sig0
+    while i < n && c.src[i] >= '0' && c.src[i] <= '9' {
+        if started {
+            sig += 1
+        } else if c.src[i] != '0' {
+            started = true
+            sig = 1
+        }
+        i += 1
+    }
+    (i, started, sig)
+}
+
+fn number_inner(c: C, r: R, needcanon: bool, trim: bool) -> Num {
+    let inner = if trim { trim_js(c, r) } else { r }
     let rs = inner.s
     let re = inner.e
     let trimmed = rs != r.s || re != r.e
@@ -300,22 +387,40 @@ pub fn number(c: C, r: R) -> Num {
     let first = i
     let m: u64 = 0
     let sig: u64 = 0
-    while i < n && c.src[i] >= '0' && c.src[i] <= '9' {
-        if sig < 18 { m = m * 10 + (c.src[i] - '0').to_u64() }
-        if m > 0 { sig += 1 }
-        i += 1
-    }
-    let ints = i - first
-    let canon = !trimmed && (ints == 1 || (ints > 1 && c.src[first] != '0'))
-    let whole = m > 0
-    let frac: u64 = 0
-    if i < n && c.src[i] == '.' {
-        i += 1
-        let f0 = i
+    let nonzero = false
+    let havem = n - rs < 12
+    if havem {
         while i < n && c.src[i] >= '0' && c.src[i] <= '9' {
             if sig < 18 { m = m * 10 + (c.src[i] - '0').to_u64() }
             if m > 0 { sig += 1 }
             i += 1
+        }
+        nonzero = m > 0
+    } else {
+        let di = digit_run(c, i, n, nonzero, sig)
+        i = di.0
+        nonzero = di.1
+        sig = di.2
+    }
+    let ints = i - first
+    let canon = !trimmed && (ints == 1 || (ints > 1 && c.src[first] != '0'))
+    let whole = nonzero
+    let frac: u64 = 0
+    if i < n && c.src[i] == '.' {
+        i += 1
+        let f0 = i
+        if havem {
+            while i < n && c.src[i] >= '0' && c.src[i] <= '9' {
+                if sig < 18 { m = m * 10 + (c.src[i] - '0').to_u64() }
+                if m > 0 { sig += 1 }
+                i += 1
+            }
+            nonzero = m > 0
+        } else {
+            let di = digit_run(c, i, n, nonzero, sig)
+            i = di.0
+            nonzero = di.1
+            sig = di.2
         }
         frac = i - f0
         if frac == 0 || c.src[i - 1] == '0' { canon = false }
@@ -333,6 +438,21 @@ pub fn number(c: C, r: R) -> Num {
     }
     if i != n { return BAD }
     if !exp && sig <= 15 && frac <= 22 {
+        if !havem {
+            m = 0
+            let left = sig
+            let k = first
+            while k < n && left != 0 {
+                let d = c.src[k]
+                if d >= '0' && d <= '9' {
+                    if m != 0 || d != '0' {
+                        m = m * 10 + (d - '0').to_u64()
+                        left -= 1
+                    }
+                }
+                k += 1
+            }
+        }
         let v = m.to_f64() / pow10(frac)
         if v == 0.0 {
             if neg { return Num { ok: true, canon: false, v: -0.0 } }
@@ -340,20 +460,28 @@ pub fn number(c: C, r: R) -> Num {
         }
         return Num { ok: true, canon: canon && (whole || v >= 0.000001), v: if neg { -v } else { v } }
     }
-    let o: Vec<u8> = []
-    for k in rs..re { o.push(c.src[k]) }
-    let s = o.to_str() ?? "0"
-    let v = std.num.parse_f64(s) ?? 0.0
+    let v = std.num.parse_f64_bytes(c.src[rs..re]) ?? 0.0
     let a = v.abs()
     if exp && a >= 0.000001 { canon = false }
     // 2^53以上の整数は表示の桁の丸め方がJSと違うので、文字列のまま残す
     if !exp && (a < 0.000001 || a >= 9007199254740992.0) { canon = false }
-    if canon {
+    if needcanon && canon {
         let shown = "$v"
-        canon = shown.eq(s) || (shown.len() == s.len() + 2 && shown.starts_with(s) && shown.ends_with(".0"))
+        canon = eqs(c, R { s: rs, e: re }, shown)
+        if !canon && shown.len() == re - rs + 2 && shown.ends_with(".0") {
+            canon = true
+            for k in 0..(re - rs) {
+                if c.src[rs + k] != shown.byte(k) { canon = false }
+            }
+        }
     }
-    Num { ok: true, canon: canon, v: v }
+    Num { ok: true, canon: if needcanon { canon } else { false }, v: v }
 }
+
+pub fn number(c: C, r: R) -> Num { number_inner(c, r, true, true) }
+
+/// 数値そのものだけを使う場所の読み。canonは使えない
+pub fn number_value(c: C, r: R) -> Num { number_inner(c, r, false, false) }
 
 fn pow10(n: u64) -> f64 {
     let r: f64 = 1.0
