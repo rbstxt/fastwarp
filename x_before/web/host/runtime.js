@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 import Values from './values.js';
 import HostTarget, {
     TargetOffset, BODY_BYTES, B_TARGET, B_VARS, B_SPRITE, B_FLAGS, B_PREV, B_NEXT,
@@ -66,7 +67,7 @@ export class HostRuntime {
         this.config = Object.assign({
             framerate: 30, turbo: false, hq: false, interpolation: false,
             maxClones: 300, fencing: true, miscLimits: true,
-            listLimit: false, width: 480, height: 360
+            listLimit: false, quickWaits: false, width: 480, height: 360
         }, info.config || {});
         if (this.config.framerate > 250) this.config.framerate = 250;
         if (this.config.framerate < 0) this.config.framerate = 1;
@@ -77,7 +78,10 @@ export class HostRuntime {
         this.fencing = this.config.fencing !== false;
         this.miscLimits = this.config.miscLimits !== false;
         this.listLimit = this.config.listLimit === true;
+        // Whether a wait that cannot end in this step ends the step at once, without the half second Scratch spins there.
+        this.quickWaits = this.config.quickWaits === true;
         this.errors = [];
+        this.targetsClean = false;
         this.pictureChanged = true;
 
         this.ioPtr = rt.rt_io() >>> 0;
@@ -400,6 +404,7 @@ export class HostRuntime {
             node = i32[n + B_NEXT] >>> 0;
         }
         this.executableTargets = nextExec;
+        this.targetsClean = false;
         i32[s + S_UNMAT] = 0;
         this._pointers = null;
     }
@@ -460,6 +465,7 @@ export class HostRuntime {
 
     // A sprite came, went or moved in front of another.
     layersChanged () {
+        this.targetsClean = false;
         this._pointers = null;
         if (this.scheduler) this.scheduler.layoutChanged();
         if (this.renderer && this.renderer.forgetLook) this.renderer.forgetLook();
@@ -675,7 +681,11 @@ export class HostRuntime {
             !n.getInt32(at + 28, true) && !n.getInt32(at + 36, true)) return;
         // Emptying the buffer would hide these pen changes from syncVisualRedraw.
         this.requestRedraw();
-        if (this.renderer && this.renderer.flushPen) this.renderer.flushPen(this.memory, this.cmdPtr);
+        if (this.renderer && this.renderer.flushPen && this.renderer.flushPen(this.memory, this.cmdPtr) === false) {
+            // A picture the pen needs is still opening: keep the commands for the frame that will draw them.
+            this.renderer.stale = true;
+            return;
+        }
         if (this.rt.rt_cmd_reset) this.rt.rt_cmd_reset();
     }
 
@@ -699,6 +709,7 @@ export class HostRuntime {
     }
 
     _syncTargets (i32, cmd) {
+        this.targetsClean = false;
         this.syncClones();
         i32 = this.values.i32;
         i32[cmd + 11] = 0;
@@ -722,13 +733,17 @@ export class HostRuntime {
         const values = this.values;
         values.refresh();
         const i32 = values.i32;
+        // Every rt mutation sets anyDirty. A draw can also happen before it is consumed.
+        if (this.targetsClean && !i32[(this.cmdPtr >>> 2) + 11]) return;
         for (const target of this.targets) i32[target.dirtyWord] = 0;
+        this.targetsClean = true;
     }
 
     // Movies often hold a picture for many frames; drawing it again would only cost GPU time.
     needsDraw () {
         this.syncVisualRedraw();
         if (this.pictureChanged || !this.renderer || this.renderer.stale !== false) return true;
+        if (this.targetsClean) return false;
         // syncVisualRedraw refreshed the views and no wasm ran since.
         const i32 = this.values.i32;
         for (const target of this.targets) if (i32[target.dirtyWord]) return true;
@@ -748,11 +763,18 @@ export class HostRuntime {
             return;
         }
         this.pictureChanged = false;
+        let held = false;
         // With interpolation the picture is drawn between steps; only the pen has to keep up here.
         if (this.deferDraw) {
-            this.renderer.flushPen(this.memory, this.cmdPtr);
-            this.undrawn = true;
-        } else if (this.renderer.drawFrame) this.renderer.drawFrame(this.memory, this.cmdPtr, targets);
+            if (this.renderer.flushPen(this.memory, this.cmdPtr) === false) held = true;
+            else this.undrawn = true;
+        } else if (this.renderer.drawFrame) held = this.renderer.drawFrame(this.memory, this.cmdPtr, targets) === false;
+        if (held) {
+            // A picture is still opening: the commands and the frame stay for the draw that follows.
+            this.renderer.stale = true;
+            this.pictureChanged = true;
+            return;
+        }
         if (this.rt.rt_cmd_reset) this.rt.rt_cmd_reset();
         this.clearTargetDirty();
     }
@@ -763,9 +785,10 @@ export class HostRuntime {
         this.updateFrameIO();
         if (this.videoSensing) this.videoSensing.step();
         if (this.waits.length || this.unsays.length) this._keepPromises();
+        this.syncClones();
         // Edge-activated hats are evaluated before every execution pass.
-        this.startHats('touching', null, null, true);
-        this.startHats('greater', null, null, true);
+        if (this.scriptsByHat.has('touching')) this.startHats('touching', null, null, true);
+        if (this.scriptsByHat.has('greater')) this.startHats('greater', null, null, true);
         // What changed before the scripts run, such as effects cleared by the green flag, is drawn but
         // does not end their first pass.
         if (this.needsDraw()) {

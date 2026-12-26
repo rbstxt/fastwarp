@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // MPL-2.0. Camera frames for the video sensing extension, following TurboWarp's
 // scratch-gui src/lib/video/video-provider.js and camera.js. The stream never leaves
 // the device: frames are drawn to a 2D canvas and read back locally.

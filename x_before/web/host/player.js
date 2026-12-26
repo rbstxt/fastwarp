@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 import {loadProject, loadSB3File} from './loader.js';
 import HostAudio from './audio.js';
 import {pageRandom} from './runtime.js';

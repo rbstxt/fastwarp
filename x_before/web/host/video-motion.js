@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // MPL-2.0. Video motion sensing primitives ported from TurboWarp/scratch-vm
 // src/extensions/scratch3_video_sensing/{library.js,math.js}. Kept arithmetic- and
 // loop-identical so the motion amount and direction match the reference exactly.

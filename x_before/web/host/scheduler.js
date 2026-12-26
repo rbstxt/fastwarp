@@ -1,3 +1,4 @@
+//# allFunctionsCalledOnLoad
 // This Source Code Form is subject to the terms of the Mozilla Public
 // License, v. 2.0. If a copy of the MPL was not distributed with this file,
 // You can obtain one at https://mozilla.org/MPL/2.0/.
@@ -101,7 +102,7 @@ const T_ENDED = 14;
 const T_BODY = 15;
 const T_BYTES = 64;
 
-const IO_BUDGET = 104, IO_GIVEN = 105;
+const IO_BUDGET = 104, IO_GIVEN = 105, IO_SPENT = 107;
 
 /** The place of a script in one sprite or clone. */
 class Place {
@@ -769,10 +770,11 @@ export class Scheduler {
             this._clean(place);
             this._release(place);
         }
-        this.i32[this.s + S_DETACHED] = 0;
+        const {i32, s} = this;
+        i32[s + S_DETACHED] = 0;
         // One that was stopped after its turn stays until the next pass finds it, as in scratch-vm: whoever waits
         // for it can tell.
-        if (this.i32[this.s + S_STOPPED] & 1) this._sweep();
+        if (i32[s + S_STOPPED] & 1) this._sweep();
     }
 
     /** Between two frames: forgets the threads that were stopped. */
@@ -923,9 +925,12 @@ export class Scheduler {
         }
         // Measurements that count the passes replace timeElapsed, and see every one.
         const until = limit ? -limit : this.inRealTime && !runtime.turboMode ? this.timer.startTime + WORK_TIME : 0;
+        // A wait inside a block without screen refresh cannot end in this step. Scratch turns in circles for half a second
+        // and then ends the step. With quickWaits, the script says so at once (2), and the step ends without the half second.
+        this.i32[this.io + IO_SPENT] = runtime.quickWaits && !limit && this.inRealTime ? 1 : 0;
         const {threads} = runtime.projectExports;
         let active = Infinity;
-        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 &&
+        while (this.i32[s + S_COUNT] > 0 && active > 0 && this.i32[s + S_LEFT] !== -1 && this.i32[this.io + IO_SPENT] !== 2 &&
                (limit ? this.i32[s + S_PASSES] < limit : this.timer.timeElapsed() < WORK_TIME &&
                (runtime.turboMode || !runtime.redrawRequested))) {
             let failed = false;
@@ -958,7 +963,7 @@ export class Scheduler {
         }
         this.passes = this.i32[s + S_PASSES];
         runtime.syncClones();
-        this.loose = this.loose.filter(place => {
+        if (this.loose.length) this.loose = this.loose.filter(place => {
             if (this.i32[place.at + T_PLACE] !== NOWHERE) return true;
             this._release(place);
             return false;
