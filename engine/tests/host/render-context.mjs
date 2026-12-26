@@ -151,6 +151,8 @@ function openRuntime () {
 function tellSizes (e, renderer) {
     const {costumes} = renderer.costumes, at = e.rt_metrics(costumes.length) >>> 3, d = new Float64Array(e.memory.buffer);
     costumes.forEach((c, i) => d.set([c.width, c.height, c.centerX, c.centerY], at + (i * 4)));
+    // The store tells the batch about what it opens itself.
+    costumes.forEach((c, id) => { c.id = id; if (renderer._batch) renderer._batch.costume(c); });
 }
 
 // A sprite as the compiler lays it out: at (x, y), facing 90, size 100, visible, wearing costume `costume`.

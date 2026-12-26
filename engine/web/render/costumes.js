@@ -217,7 +217,7 @@ export class CostumeStore {
         this.atlasCtx = null;
         this.normalizedSvgs = new Map();
         this.onSpare = null;
-        this.onDeleteTexture = null;
+        this.batch = null; // told about every costume and texture; see batch.js
         this.disposed = false;
         this.lost = false;
     }
@@ -238,6 +238,7 @@ export class CostumeStore {
     // dropped. The pictures in memory stay; variants are made again from them when next drawn.
     forgetGL () {
         this.lost = true;
+        if (this.batch) for (const holder of this.holders) this.batch.drop(holder);
         this.holders.clear();
         this.atlas.pages.length = 0;
         this.bytes = 0;
@@ -306,6 +307,7 @@ export class CostumeStore {
             u0: (x + 0.5) / w, v0: (y + 0.5) / h, u1: (x + width - 0.5) / w, v1: (y + height - 0.5) / h
         };
         holder.variants.push(variant);
+        if (this.batch) this.batch.variant(variant);
         holder.lastUse = this.time;
         costume.variants.set(level, variant);
         if (costume.varArr && level >= 0 && level < 16) costume.varArr[level] = variant;
@@ -326,10 +328,11 @@ export class CostumeStore {
     }
 
     _evict () {
+        if (this.batch) this.batch.tellUse();
         const old = [...this.holders].filter(holder => holder.lastUse < this.time).sort((a, b) => a.lastUse - b.lastUse);
         for (const holder of old) {
             if (this.bytes <= TEXTURE_BUDGET * 0.8) break;
-            if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
+            if (this.batch) this.batch.drop(holder);
             this.gl.deleteTexture(holder.texture);
             for (const variant of holder.variants) {
                 if (variant._solidQuery) {
@@ -365,6 +368,7 @@ export class CostumeStore {
         costume.worn = worn;
         costume.script = script;
         this.costumes[globalId] = costume;
+        if (this.batch) this.batch.costume(costume);
         if (costume.imageLoaded) return this._metrics(costume);
         this.unready.add(costume);
         if (this.lazy) this.closed.add(costume);
@@ -603,10 +607,16 @@ export class CostumeStore {
         // Finding the part that shows draws the drawing a second time. While there is room, a texture
         // of at most a megapixel is cheaper to keep whole than to measure first.
         if (!costume.cover && width * height <= 1048576 && this.bytes < TEXTURE_BUDGET / 2) return null;
-        const {box} = costume.cover ||= findCover(costume);
+        const {box} = costume.cover || this._cover(costume);
         if (!box.length) return [0, 0, width, height, 1, 1];
         const left = Math.floor(box[0] * width), top = Math.floor(box[1] * height);
         return [left, top, width, height, Math.ceil(box[2] * width) - left, Math.ceil(box[3] * height) - top];
+    }
+
+    _cover (costume) {
+        costume.cover = findCover(costume);
+        if (this.batch) this.batch.cover(costume);
+        return costume.cover;
     }
 
     // Reading an outline waits for everything the GPU was given before, which is least before the start.
@@ -642,7 +652,7 @@ export class CostumeStore {
             this.prepared++;
             if (!costume || costume.type === 'bitmap' || costume.cover || !costume.imageLoaded) continue;
             if (costume.width * costume.height < 50000 || costume.source.naturalWidth <= 0 || costume.source.naturalHeight <= 0) continue;
-            costume.cover = findCover(costume);
+            this._cover(costume);
             return true;
         }
         return false;
@@ -805,7 +815,7 @@ export class CostumeStore {
         this.disposed = true;
         this.dropQueries();
         for (const holder of this.holders) {
-            if (this.onDeleteTexture) this.onDeleteTexture(holder.texture);
+            if (this.batch) this.batch.drop(holder);
             this.gl.deleteTexture(holder.texture);
         }
         this.holders.clear();

@@ -4936,61 +4936,127 @@ pub fn rt_pen_plan() -> u32 {
     }
 }
 
-/// Leaves out the pen lines that cannot be seen: transparent ones and those beyond one side of the stage.
-/// Nothing is copied before the first of them. Result: (kept << 1) | (1 if they are at `out_ptr`, else 0).
+/// 見えない線を除いて `out` に詰める: 透明なもの、ステージのどれか一辺の外にあるもの。戻り値: 残った数
 @overflow(wrap)
-@export("rt_pen_scan_lines")
-pub fn rt_pen_scan_lines(lines_ptr: u32, first: u32, count: u32, half_w: f64, half_h: f64, out_ptr: u32) -> u32 {
-    provide { std.Unsafe, Heap } {
-        let hw: f32 = half_w.to_f32()
-        let hh: f32 = half_h.to_f32()
-        let nhw: f32 = -hw
-        let nhh: f32 = -hh
-        let base: u64 = lines_ptr.to_u64() + first.to_u64() * 40u64
-        let out: u64 = out_ptr.to_u64()
-        let i: u32 = 0u32
-        let kept: u32 = 0u32
-        let compacting: bool = false
-        while i < count {
-            let pu: u64 = base + i.to_u64() * 40u64
-            let a: f32 = rdf32(pu + 12u64)
-            let visible: bool = if !(a > 0.0f32) {
-                false
-            } else {
-                let x0: f32 = rdf32(pu + 24u64)
-                let y0: f32 = rdf32(pu + 28u64)
-                if x0 > nhw && x0 < hw && y0 > nhh && y0 < hh {
-                    true
-                } else {
-                    let r: f32 = rdf32(pu + 16u64) * 0.5f32 + 1.5f32
-                    let x1: f32 = x0 + rdf32(pu + 32u64)
-                    let y1: f32 = y0 + rdf32(pu + 36u64)
-                    let lo_x: f32 = nhw - r
-                    let hi_x: f32 = hw + r
-                    let lo_y: f32 = nhh - r
-                    let hi_y: f32 = hh + r
-                    !((x0 < lo_x && x1 < lo_x) || (x0 > hi_x && x1 > hi_x) ||
-                      (y0 < lo_y && y1 < lo_y) || (y0 > hi_y && y1 > hi_y))
-                }
-            }
+priv fn keep_lines(base: u64, count: u32, hw: f32, hh: f32, out: u64) -> u32 needs { std.Unsafe, Heap } {
+    let kept: u32 = 0u32
+    for i in 0u32..count {
+        let p: u64 = base + i.to_u64() * 40u64
+        if rdf32(p + 12u64) > 0.0f32 {
+            let x0: f32 = rdf32(p + 24u64)
+            let y0: f32 = rdf32(p + 28u64)
+            let visible: bool = x0 > -hw && x0 < hw && y0 > -hh && y0 < hh
             if !visible {
-                if !compacting {
-                    compacting = true
-                    copy_bytes(out, base, i.to_u64() * 40u64)
-                    kept = i
-                }
-            } else if compacting {
-                let qu: u64 = out + kept.to_u64() * 40u64
-                wr64(qu, rd64(pu))
-                wr64(qu + 8u64, rd64(pu + 8u64))
-                wr64(qu + 16u64, rd64(pu + 16u64))
-                wr64(qu + 24u64, rd64(pu + 24u64))
-                wr64(qu + 32u64, rd64(pu + 32u64))
+                let r: f32 = rdf32(p + 16u64) * 0.5f32 + 1.5f32
+                let x1: f32 = x0 + rdf32(p + 32u64)
+                let y1: f32 = y0 + rdf32(p + 36u64)
+                visible = !((x0 < -hw - r && x1 < -hw - r) || (x0 > hw + r && x1 > hw + r) ||
+                    (y0 < -hh - r && y1 < -hh - r) || (y0 > hh + r && y1 > hh + r))
+            }
+            if visible {
+                let q: u64 = out + kept.to_u64() * 40u64
+                for k in 0u64..5u64 { wr64(q + k * 8u64, rd64(p + k * 8u64)) }
                 kept += 1u32
             }
-            i += 1u32
         }
-        if compacting { (kept << 1u32) | 1u32 } else { count << 1u32 }
+    }
+    kept
+}
+
+// 1コマのペンの命令を、線を1回で送れる形にまとめたもの(rt_pen_gather)
+const G_RUN: u64 = 0            // 次に見る区間
+const G_SKIP: u64 = 4           // その区間のうち済んだ数
+const G_LINES: u64 = 8          // 送る線の番地
+const G_LINE_COUNT: u64 = 12
+const G_RUNS: u64 = 16
+const G_PACK: u64 = 20
+const G_PACK_ROOM: u64 = 24     // 線の数
+const G_LIST: u64 = 32          // 種類, 最初, 数。線の「最初」は送る線の中の番号
+const GATHER_RUNS: u32 = 1024u32
+
+/// Goes through the waiting pen commands from G_RUN and G_SKIP on: lines that show go side by side to G_LINES, at most
+/// `limit` of them, so that a frame sends its lines once; runs with nothing between them become one.
+/// `at`: 32 + 1024 * 12 bytes that start as zeros. Result: 1 if there is more to draw after these.
+@overflow(wrap)
+@export("rt_pen_gather")
+pub fn rt_pen_gather(at: u32, half_w: f64, half_h: f64, limit: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let g: u64 = at.to_u64()
+        let most: u32 = limit
+        let lines: u64 = rd32(CMD).to_u64()
+        let total: u32 = rd32(CMD + 4u64)
+        let run_count: u32 = rd32(CMD + 28u64)
+        // 数えてあるのは既定の大きさのステージに対してだけ
+        let outside: u32 = if half_w == 240.0 && half_h == 180.0 { rd32(CMD_OUTSIDE_COUNT) } else { total }
+        let sift: bool = total != 0u32 && outside * 2u32 >= total
+        if sift {
+            let want: u32 = if total < most { total } else { most }
+            if rd32(g + G_PACK_ROOM) < want {
+                fixed_free_inner(rd32(g + G_PACK))
+                let room: u32 = if want < 1024u32 { 1024u32 } else { want + want / 4u32 }
+                if room > most { room = most }
+                let p: u32 = fixed_alloc_inner(room * 40u32)
+                wr32(g + G_PACK, p)
+                wr32(g + G_PACK_ROOM, if p != 0u32 { room } else { 0u32 })
+            }
+            sift = rd32(g + G_PACK) != 0u32
+            if sift && rd32(g + G_PACK_ROOM) < most { most = rd32(g + G_PACK_ROOM) }
+        }
+        let pack: u64 = rd32(g + G_PACK).to_u64()
+        let r: u32 = rd32(g + G_RUN)
+        let skip: u32 = rd32(g + G_SKIP)
+        let n: u32 = 0u32
+        let made: u32 = 0u32
+        let begin: u32 = 0u32
+        let last_kind: u32 = 2u32
+        let last_end: u32 = 0u32
+        while r < run_count && made < GATHER_RUNS {
+            // 命令の列を大きくすると番地が変わるので、毎回読む
+            let run: u64 = rd32(CMD + 24u64).to_u64() + r.to_u64() * 12u64
+            let kind: u32 = rd32(run)
+            let first: u32 = rd32(run + 4u64) + skip
+            let count: u32 = if rd32(run + 8u64) > skip { rd32(run + 8u64) - skip } else { 0u32 }
+            let done: u32 = count
+            if kind == 0u32 {
+                if done > most - n { done = most - n }
+                if count != 0u32 && done == 0u32 { break }
+                if sift {
+                    first = n
+                    n += keep_lines(lines + (rd32(run + 4u64) + skip).to_u64() * 40u64, done, half_w.to_f32(), half_h.to_f32(), pack + n.to_u64() * 40u64)
+                } else {
+                    if n == 0u32 { begin = first }
+                    first = n
+                    n += done
+                }
+            }
+            let shown: u32 = if kind == 0u32 { n - first } else { done }
+            if shown != 0u32 {
+                if kind == last_kind && first == last_end {
+                    let e: u64 = g + G_LIST + (made - 1u32).to_u64() * 12u64
+                    wr32(e + 8u64, rd32(e + 8u64) + shown)
+                } else {
+                    let e: u64 = g + G_LIST + made.to_u64() * 12u64
+                    wr32(e, kind)
+                    wr32(e + 4u64, first)
+                    wr32(e + 8u64, shown)
+                    made += 1u32
+                }
+                last_kind = kind
+                last_end = first + shown
+            }
+            if done < count {
+                skip += done
+                break
+            }
+            skip = 0u32
+            r += 1u32
+        }
+        wr32(g + G_RUN, r)
+        wr32(g + G_SKIP, skip)
+        wr32(g + G_LINES, if sift { rd32(g + G_PACK) } else { (lines + begin.to_u64() * 40u64).to_u32() })
+        wr32(g + G_LINE_COUNT, n)
+        wr32(g + G_RUNS, made)
+        if r < run_count { 1u32 } else { 0u32 }
     }
 }
 
@@ -5485,6 +5551,935 @@ pub fn rt_pen_prep_stamps(stamps_ptr: u32, first: u32, count: u32, half_w: f64, 
             i += 1u32
         }
         kept
+    }
+}
+
+// ---- 描画のまとめ ----
+// スプライトとスタンプの記録(rt_sprites_prep, rt_pen_prep_stamps)から、GPUに渡す絵の列と、短い命令の列を作る。
+// 表の持ち主は web/render/batch.js。場所と意味はそこと同じにする。
+const B_COUNT: u64 = 0          // 溜まっている絵の数
+const B_SEG: u64 = 4            // まだ命令になっていない最初の絵
+const B_FEATURES: u64 = 8       // その絵たちのプログラム
+const B_UNITS: u64 = 12         // 使っているテクスチャの数(0, 1, 2 = もっと)
+const B_UNIT0: u64 = 16
+const B_SPLITS: u64 = 20
+const B_CMDS: u64 = 24
+const B_SOLIDS: u64 = 28
+const B_AREA: u64 = 32          // f64
+const B_COVERED: u64 = 40
+const B_EXAMINED: u64 = 44
+const B_GEN: u64 = 48
+const B_TICK: u64 = 52
+const B_TIME: u64 = 56
+const B_FRAME: u64 = 60
+const B_LINES: u64 = 64
+const B_RESUME: u64 = 68
+const B_VARIANT: u64 = 72       // ホストの答え: 絵の番号+1、SKIP = 描けない
+const B_NO_COVER: u64 = 76      // この記録(番号+1)では調べない
+const B_PROVE: u64 = 80
+const B_HIDING: u64 = 84
+const B_MOST: u64 = 88
+const B_COSTUMES: u64 = 92
+const B_COSTUME_COUNT: u64 = 96
+const B_VARIANTS: u64 = 100
+const B_HOLDERS: u64 = 104
+const B_INSTANCES: u64 = 108
+const B_SOLID: u64 = 112
+const B_LIST: u64 = 116
+const B_STAGE: u64 = 120        // f64 ステージの面積
+const B_WHOLE: u64 = 128        // f32×4 = 0, 0, 1, 1
+const B_UNIT: u64 = 144         // 14個×16: 絵の持ち主(NONE = 空), 補間するか, 世代, 使った順
+const B_READY: u64 = 368        // u8×64 使えるプログラム
+const B_WANT: u64 = 432         // u8×64 欲しいプログラム
+const B_ANY_WANTED: u64 = 508
+const BATCH_UNITS: u64 = 14
+const BATCH_LIST: u32 = 1024u32
+const BATCH_SOLIDS: u32 = 4096u32
+const NONE: u32 = 0xffff_ffffu32
+const NEED_FLUSH: u32 = 1u32
+const NEED_VARIANT: u32 = 2u32
+const NEED_COVER: u32 = 3u32
+const TINT: u32 = 256u32
+
+// 見える所の表(1着に1つ)
+const V_BOXES: u64 = 0          // 0 か 1
+const V_ONE_COLOR: u64 = 4
+const V_COLOR: u64 = 8          // f64×3
+const V_BOX: u64 = 32           // f64×4
+const V_CELLS: u64 = 64
+const V_SOLIDS: u64 = 68
+const V_UNPROVEN: u64 = 72
+const V_WANTED: u64 = 76
+const V_FISHEYE: u64 = 80
+const V_WHIRL: u64 = 88
+const V_SAME: u64 = 96
+const V_MOVEDS: u64 = 100
+const V_GRIDS: u64 = 104        // NONE = まだ、NONE - 1 = 分けても得がない
+const V_GRID_SOLIDS: u64 = 108
+const V_MOVED: u64 = 112        // f64×4
+const V_FILLED: u64 = 144       // u32×16 1行1語
+const V_OPAQUE: u64 = 208
+const V_BOX_F: u64 = 272        // f32×4
+const V_MOVED_F: u64 = 288
+const V_GRID: u64 = 304
+const V_GRID_SOLID: u64 = 308
+const V_SOLID: u64 = 312
+const V_CELL: u64 = 320         // f32×4×12
+
+/// 0 < x < 1 の x^p。描く範囲を絞るだけなので、最後の桁までは合わせない。
+@overflow(wrap)
+priv fn near_pow(x: f64, p: f64) -> f64 {
+    let bits: u64 = x.to_bits()
+    let e: f64 = (bits >> 52u64).to_i64().to_f64() - 1023.0
+    let m: f64 = std.f64.from_bits((bits & 0x000f_ffff_ffff_ffffu64) | 0x3ff0_0000_0000_0000u64)
+    if m > 1.4142135623730951 {
+        m = m * 0.5
+        e = e + 1.0
+    }
+    let s: f64 = (m - 1.0) / (m + 1.0)
+    let z: f64 = s * s
+    let sum: f64 = 0.0
+    let k: f64 = 21.0
+    while k > 0.0 {
+        sum = sum * z + 1.0 / k
+        k = k - 2.0
+    }
+    let y: f64 = (2.0 * s * sum + e * 0.6931471805599453) * p
+    if !(y > -700.0) { return 0.0 }
+    if y > 700.0 { return 1.0e300 }
+    let n: f64 = (y * 1.4426950408889634 + 0.5).floor()
+    let r: f64 = y - n * 0.6931471805599453
+    let t: f64 = 1.0
+    let j: f64 = 14.0
+    while j > 0.0 {
+        t = 1.0 + t * r / j
+        j = j - 1.0
+    }
+    t * std.f64.from_bits(((n.to_i64() + 1023i64).to_u64()) << 52u64)
+}
+
+/// n×n の印(1行1語)を長方形にまとめる: 横へ、次に行全体が揃う間は下へ。印は消える。
+/// `frame` と `limits`: f64×4。`out` に f32×4 ずつ、面積の合計を `area` に。戻り値: 数
+@overflow(wrap)
+priv fn merge_cells(marks: u64, n: u32, frame: u64, limits: u64, out: u64, area: u64) -> u32 needs { std.Unsafe, Heap } {
+    let f0: f64 = rdf64(frame)
+    let f1: f64 = rdf64(frame + 8u64)
+    let width: f64 = (rdf64(frame + 16u64) - f0) / n.to_f64()
+    let height: f64 = (rdf64(frame + 24u64) - f1) / n.to_f64()
+    let l0: f64 = rdf64(limits)
+    let l1: f64 = rdf64(limits + 8u64)
+    let l2: f64 = rdf64(limits + 16u64)
+    let l3: f64 = rdf64(limits + 24u64)
+    let count: u32 = 0u32
+    let sum: f64 = 0.0
+    for y in 0u32..n {
+        let x: u32 = 0u32
+        while x < n {
+            let row: u32 = rd32(marks + y.to_u64() * 4u64)
+            if ((row >> x) & 1u32) != 0u32 {
+                let x1: u32 = x
+                while x1 < n && ((row >> x1) & 1u32) != 0u32 { x1 += 1u32 }
+                let m: u32 = ((1u32 << (x1 - x)) - 1u32) << x
+                let y1: u32 = y + 1u32
+                while y1 < n && (rd32(marks + y1.to_u64() * 4u64) & m) == m { y1 += 1u32 }
+                for j in y..y1 {
+                    let at: u64 = marks + j.to_u64() * 4u64
+                    wr32(at, rd32(at) & (m ^ 0xffff_ffffu32))
+                }
+                let a: f64 = f0 + x.to_f64() * width
+                let b: f64 = f1 + y.to_f64() * height
+                let c: f64 = f0 + x1.to_f64() * width
+                let d: f64 = f1 + y1.to_f64() * height
+                if a < l0 { a = l0 }
+                if b < l1 { b = l1 }
+                if c > l2 { c = l2 }
+                if d > l3 { d = l3 }
+                if c > a && d > b {
+                    let o: u64 = out + count.to_u64() * 16u64
+                    wrf32(o, a.to_f32())
+                    wrf32(o + 4u64, b.to_f32())
+                    wrf32(o + 8u64, c.to_f32())
+                    wrf32(o + 12u64, d.to_f32())
+                    count += 1u32
+                    sum = sum + (c - a) * (d - b)
+                }
+                x = x1
+            } else {
+                x += 1u32
+            }
+        }
+    }
+    wrf64(area, sum)
+    count
+}
+
+@overflow(wrap)
+priv fn put_box_f(to: u64, from: u64) needs { std.Unsafe, Heap } {
+    for k in 0u64..4u64 { wrf32(to + k * 4u64, rdf64(from + k * 8u64).to_f32()) }
+}
+
+/// Works out `V_SOLID` from `V_OPAQUE`: the rectangles that hide everything below them.
+@overflow(wrap)
+@export("rt_cover_solid")
+pub fn rt_cover_solid(cover: u32) {
+    provide { std.Unsafe, Heap } {
+        let v: u64 = cover.to_u64()
+        wr32(v + V_UNPROVEN, 0u32)
+        let any: u32 = 0u32
+        for k in 0u64..16u64 { any |= rd32(v + V_OPAQUE + k * 4u64) }
+        if any == 0u32 { return }
+        // 印 64、枠 32、端 32、面積 8(16)、長方形は多くて 128
+        let w: u32 = fixed_alloc_inner(2192u32)
+        if w == 0u32 { return }
+        let s: u64 = w.to_u64()
+        copy_bytes(s, v + V_OPAQUE, 64u64)
+        wrf64(s + 80u64, 1.0)
+        wrf64(s + 88u64, 1.0)
+        // 端数のある大きさの絵は、いちばん外の点が半分透ける
+        wrf64(s + 96u64, 0.01)
+        wrf64(s + 104u64, 0.01)
+        wrf64(s + 112u64, 0.99)
+        wrf64(s + 120u64, 0.99)
+        let n: u32 = merge_cells(s, 16u32, s + 64u64, s + 96u64, s + 144u64, s + 128u64)
+        if n != 0u32 {
+            let p: u32 = fixed_alloc_inner(n * 16u32)
+            if p != 0u32 {
+                copy_bytes(p.to_u64(), s + 144u64, n.to_u64() * 16u64)
+                if rd32(v + V_SOLID) != 0u32 { fixed_free_inner(rd32(v + V_SOLID)) }
+                wr32(v + V_SOLID, p)
+                wr32(v + V_SOLIDS, n)
+            }
+        }
+        fixed_free_inner(w)
+    }
+}
+
+/// A block for what is known about the visible parts of a costume. The host fills in V_BOXES, V_ONE_COLOR, V_COLOR,
+/// V_BOX, V_FILLED and V_OPAQUE, then calls this. `proven`: the opaque cells are known to be right.
+@overflow(wrap)
+@export("rt_cover_make")
+pub fn rt_cover_make(cover: u32, proven: u32) {
+    provide { std.Unsafe, Heap } {
+        let v: u64 = cover.to_u64()
+        wrf64(v + V_FISHEYE, -1.0)
+        wr32(v + V_GRIDS, NONE)
+        wr32(v + V_GRID_SOLIDS, NONE)
+        if rd32(v + V_BOXES) == 0u32 { return }
+        put_box_f(v + V_BOX_F, v + V_BOX)
+        put_box_f(v + V_CELL, v + V_BOX)
+        wr32(v + V_CELLS, 1u32)
+        let w: u32 = fixed_alloc_inner(2192u32)
+        if w != 0u32 {
+            let s: u64 = w.to_u64()
+            copy_bytes(s, v + V_FILLED, 64u64)
+            wrf64(s + 80u64, 1.0)
+            wrf64(s + 88u64, 1.0)
+            let n: u32 = merge_cells(s, 16u32, s + 64u64, v + V_BOX, s + 144u64, s + 128u64)
+            // これより多いか、ほとんど減らないなら、囲む箱のほうが安い
+            let box_area: f64 = (rdf64(v + V_BOX + 16u64) - rdf64(v + V_BOX)) * (rdf64(v + V_BOX + 24u64) - rdf64(v + V_BOX + 8u64))
+            if n <= 12u32 && rdf64(s + 128u64) < box_area * 0.8 {
+                copy_bytes(v + V_CELL, s + 144u64, n.to_u64() * 16u64)
+                wr32(v + V_CELLS, n)
+            }
+            fixed_free_inner(w)
+        }
+        if proven != 0u32 {
+            rt_cover_solid(cover)
+        } else {
+            let any: u32 = 0u32
+            for k in 0u64..16u64 { any |= rd32(v + V_OPAQUE + k * 4u64) }
+            if any != 0u32 { wr32(v + V_UNPROVEN, 1u32) }
+        }
+    }
+}
+
+@export("rt_cover_free")
+pub fn rt_cover_free(cover: u32) {
+    provide { std.Unsafe, Heap } {
+        let v: u64 = cover.to_u64()
+        for at in [V_GRID, V_GRID_SOLID, V_SOLID] {
+            if rd32(v + at) != 0u32 { fixed_free_inner(rd32(v + at)) }
+        }
+        fixed_free_inner(cover)
+    }
+}
+
+@overflow(wrap)
+priv fn fisheye_edge(fixed: f64, lo: f64, hi: f64, q: f64, minimum: bool) -> f64 {
+    if fixed == 0.0 { return 0.0 }
+    let lo2: f64 = lo * lo
+    let hi2: f64 = hi * hi
+    let near2: f64 = if lo <= 0.0 && hi >= 0.0 { 0.0 } else if lo2 < hi2 { lo2 } else { hi2 }
+    let far2: f64 = if lo2 > hi2 { lo2 } else { hi2 }
+    let use_near: bool = ((fixed > 0.0) == minimum) == (q > 0.0)
+    let length2: f64 = fixed * fixed + (if use_near { near2 } else { far2 })
+    fixed * (if length2 < 1.0 { near_pow(length2, q) } else { 1.0 })
+}
+
+@overflow(wrap)
+priv fn place_moved(v: f64) -> f64 {
+    let x: f64 = (v + 1.0) / 2.0
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+/// 見える箱が魚眼と渦で動いたあとに収まる箱(f64×4)。シェーダーは画面の場所から絵の場所を求めるので、箱の縁を逆にたどる。
+@overflow(wrap)
+priv fn move_box(from: u64, to: u64, fisheye: f64, whirled: bool) needs { std.Unsafe, Heap } {
+    let l: f64 = rdf64(from) * 2.0 - 1.0
+    let t: f64 = rdf64(from + 8u64) * 2.0 - 1.0
+    let r: f64 = rdf64(from + 16u64) * 2.0 - 1.0
+    let b: f64 = rdf64(from + 24u64) * 2.0 - 1.0
+    let x0: f64 = l
+    let x1: f64 = r
+    let y0: f64 = t
+    let y1: f64 = b
+    if fisheye != 1.0 {
+        let q: f64 = (1.0 / fisheye - 1.0) * 0.5
+        x0 = fisheye_edge(l, t, b, q, true)
+        x1 = fisheye_edge(r, t, b, q, false)
+        y0 = fisheye_edge(t, l, r, q, true)
+        y1 = fisheye_edge(b, l, r, q, false)
+    }
+    if whirled {
+        let ll: f64 = l * l
+        let rr: f64 = r * r
+        let tt: f64 = t * t
+        let bb: f64 = b * b
+        let far2: f64 = (if ll > rr { ll } else { rr }) + (if tt > bb { tt } else { bb })
+        if fisheye != 1.0 && far2 > 0.0 && far2 < 1.0 { far2 = near_pow(far2, 1.0 / fisheye) }
+        let far: f64 = std.f64.sqrt(far2)
+        if -far < x0 { x0 = -far }
+        if far > x1 { x1 = far }
+        if -far < y0 { y0 = -far }
+        if far > y1 { y1 = far }
+    }
+    wrf64(to, place_moved(x0 - 0.01))
+    wrf64(to + 8u64, place_moved(y0 - 0.01))
+    wrf64(to + 16u64, place_moved(x1 + 0.01))
+    wrf64(to + 24u64, place_moved(y1 + 0.01))
+}
+
+/// Test door: `at` holds the box and gets the moved one, both f64×4.
+@export("rt_cover_move")
+pub fn rt_cover_move(at: u32, fisheye: f64, whirled: u32) {
+    provide { std.Unsafe, Heap } { move_box(at.to_u64(), at.to_u64(), fisheye, whirled != 0u32) }
+}
+
+@overflow(wrap)
+priv fn cell_of(v: f64) -> u32 {
+    let x: f64 = v * 16.0
+    if !(x > 0.0) { 0u32 } else if x >= 15.0 { 15u32 } else { x.to_u32() }
+}
+
+/// 箱を n×n に分けた (i, j) の升が見せうる絵の升: x0 | y0 << 8 | x1 << 16 | y1 << 24
+@overflow(wrap)
+priv fn piece(at: u64, n: u32, i: u32, j: u32, fisheye: f64) -> u32 needs { std.Unsafe, Heap } {
+    let b0: f64 = rdf64(at)
+    let b1: f64 = rdf64(at + 8u64)
+    let w: f64 = rdf64(at + 16u64) - b0
+    let h: f64 = rdf64(at + 24u64) - b1
+    let left: f64 = b0 + w * i.to_f64() / n.to_f64()
+    let right: f64 = b0 + w * (i + 1u32).to_f64() / n.to_f64()
+    let top: f64 = b1 + h * j.to_f64() / n.to_f64()
+    let bottom: f64 = b1 + h * (j + 1u32).to_f64() / n.to_f64()
+    let x0: f64 = left
+    let x1: f64 = right
+    let y0: f64 = top
+    let y1: f64 = bottom
+    if fisheye != 1.0 {
+        let power: f64 = (fisheye - 1.0) * 0.5
+        x0 = 1.0e9
+        y0 = 1.0e9
+        x1 = -1.0e9
+        y1 = -1.0e9
+        let gap2: f64 = 0.0
+        let last_x: f64 = 0.0
+        let last_y: f64 = 0.0
+        for k in 0u32..17u32 {
+            // 縁を17点で一周する
+            let side: u32 = if k >= 16u32 { 3u32 } else { k >> 2u32 }
+            let t: f64 = k.to_f64() / 4.0 - side.to_f64()
+            let px: f64 = if side == 0u32 { left + (right - left) * t } else if side == 1u32 { right } else if side == 2u32 { right - (right - left) * t } else { left }
+            let py: f64 = if side == 0u32 { top } else if side == 1u32 { top + (bottom - top) * t } else if side == 2u32 { bottom } else { bottom - (bottom - top) * t }
+            let x: f64 = px * 2.0 - 1.0
+            let y: f64 = py * 2.0 - 1.0
+            let length2: f64 = x * x + y * y
+            let scale: f64 = if length2 > 0.0 && length2 < 1.0 { near_pow(length2, power) } else { 1.0 }
+            let ax: f64 = (x * scale + 1.0) / 2.0
+            let ay: f64 = (y * scale + 1.0) / 2.0
+            if k != 0u32 {
+                let step2: f64 = (ax - last_x) * (ax - last_x) + (ay - last_y) * (ay - last_y)
+                if step2 > gap2 { gap2 = step2 }
+            }
+            last_x = ax
+            last_y = ay
+            if ax < x0 { x0 = ax }
+            if ax > x1 { x1 = ax }
+            if ay < y0 { y0 = ay }
+            if ay > y1 { y1 = ay }
+        }
+        let gap: f64 = std.f64.sqrt(gap2) / 2.0
+        x0 = x0 - gap
+        x1 = x1 + gap
+        y0 = y0 - gap
+        y1 = y1 + gap
+    }
+    cell_of(x0) | (cell_of(y0) << 8u32) | (cell_of(x1) << 16u32) | (cell_of(y1) << 24u32)
+}
+
+/// 魚眼で動いた箱を6×6に分け、何か見える升だけを残す。隣どうしは角を正確に共有するので、回しても隙間ができない。
+@overflow(wrap)
+priv fn make_grid(v: u64) needs { std.Unsafe, Heap } {
+    wr32(v + V_GRIDS, NONE - 1u32)
+    if rd32(v + V_MOVEDS) == 0u32 { return }
+    if rd32(v + V_GRID) == 0u32 { wr32(v + V_GRID, fixed_alloc_inner(576u32)) }
+    let out: u64 = rd32(v + V_GRID).to_u64()
+    if out == 0u64 { return }
+    let at: u64 = v + V_MOVED
+    let fisheye: f64 = rdf64(v + V_FISHEYE)
+    let b0: f64 = rdf64(at)
+    let b1: f64 = rdf64(at + 8u64)
+    let w: f64 = rdf64(at + 16u64) - b0
+    let h: f64 = rdf64(at + 24u64) - b1
+    let count: u32 = 0u32
+    for j in 0u32..6u32 {
+        for i in 0u32..6u32 {
+            let p: u32 = piece(at, 6u32, i, j, fisheye)
+            let x0: u32 = p & 255u32
+            let columns: u32 = ((2u32 << (((p >> 16u32) & 255u32) - x0)) - 1u32) << x0
+            let any: u32 = 0u32
+            for y in ((p >> 8u32) & 255u32)..((p >> 24u32) + 1u32) { any |= rd32(v + V_FILLED + y.to_u64() * 4u64) & columns }
+            if any != 0u32 {
+                let o: u64 = out + count.to_u64() * 16u64
+                wrf32(o, (b0 + w * i.to_f64() / 6.0).to_f32())
+                wrf32(o + 4u64, (b1 + h * j.to_f64() / 6.0).to_f32())
+                wrf32(o + 8u64, (b0 + w * (i + 1u32).to_f64() / 6.0).to_f32())
+                wrf32(o + 12u64, (b1 + h * (j + 1u32).to_f64() / 6.0).to_f32())
+                count += 1u32
+            }
+        }
+    }
+    if count <= 25u32 { wr32(v + V_GRIDS, count) }
+}
+
+/// 魚眼で動いた絵のうち、下にあるものを必ず隠す所
+@overflow(wrap)
+priv fn make_grid_solid(v: u64) needs { std.Unsafe, Heap } {
+    wr32(v + V_GRID_SOLIDS, 0u32)
+    if rd32(v + V_MOVEDS) == 0u32 || rd32(v + V_SOLIDS) == 0u32 { return }
+    if rd32(v + V_GRID_SOLID) == 0u32 { wr32(v + V_GRID_SOLID, fixed_alloc_inner(1648u32)) }
+    let s: u64 = rd32(v + V_GRID_SOLID).to_u64()
+    if s == 0u64 { return }
+    // 長方形は多くて98。そのあとに印と面積
+    let marks: u64 = s + 1568u64
+    let fisheye: f64 = rdf64(v + V_FISHEYE)
+    for j in 0u32..14u32 {
+        let row: u32 = 0u32
+        for i in 0u32..14u32 {
+            let p: u32 = piece(v + V_MOVED, 14u32, i, j, fisheye)
+            let x0: u32 = p & 255u32
+            let y0: u32 = (p >> 8u32) & 255u32
+            let x1: u32 = (p >> 16u32) & 255u32
+            let y1: u32 = p >> 24u32
+            if x0 != 0u32 && y0 != 0u32 && x1 != 15u32 && y1 != 15u32 {
+                let columns: u32 = ((2u32 << (x1 - x0)) - 1u32) << x0
+                let all: u32 = columns
+                for y in y0..(y1 + 1u32) { all &= rd32(v + V_OPAQUE + y.to_u64() * 4u64) }
+                if all == columns { row |= 1u32 << i }
+            }
+        }
+        wr32(marks + j.to_u64() * 4u64, row)
+    }
+    wr32(v + V_GRID_SOLIDS, merge_cells(marks, 14u32, v + V_MOVED, v + V_MOVED, s, s + 1632u64))
+}
+
+@overflow(wrap)
+priv fn unit_value(x: f64) -> f64 { if x > 0.0 { if x < 1.0 { x } else { 1.0 } } else { 0.0 } }
+
+/// 1色しかない絵の、色と明るさの効果を掛けたあとの色。シェーダーと同じ式。`to` に f32×3
+@overflow(wrap)
+priv fn tint_color(color: u64, fx0: f64, fx5: f64, mask: u32, to: u64) needs { std.Unsafe, Heap } {
+    let e: f64 = 0.001
+    let r: f64 = rdf64(color) / (1.0 + e)
+    let g: f64 = rdf64(color + 8u64) / (1.0 + e)
+    let b: f64 = rdf64(color + 16u64) / (1.0 + e)
+    if (mask & 1u32) != 0u32 {
+        let blue: bool = b > g
+        let top: f64 = if blue { b } else { g }
+        let second: f64 = if blue { g } else { b }
+        let red: bool = r > top
+        let v0: f64 = if red { r } else { top }
+        let last: f64 = if red { top } else { r }
+        let offset: f64 = if red { if blue { -1.0 } else { 0.0 } } else if blue { 2.0 / 3.0 } else { -1.0 / 3.0 }
+        let c: f64 = v0 - (if second < last { second } else { last })
+        let hue: f64 = std.f64.abs(offset + (last - second) / (6.0 * c + e))
+        let s: f64 = c / (v0 + e)
+        let v: f64 = v0
+        if v < 0.055 {
+            hue = 0.0; s = 1.0; v = 0.055
+        } else if s < 0.09 {
+            hue = 0.0; s = 0.09
+        }
+        hue = hue + fx0
+        hue = hue - hue.floor()
+        let k: f64 = v * s
+        r = unit_value(std.f64.abs(hue * 6.0 - 3.0) - 1.0) * k + v - k
+        g = unit_value(2.0 - std.f64.abs(hue * 6.0 - 2.0)) * k + v - k
+        b = unit_value(2.0 - std.f64.abs(hue * 6.0 - 4.0)) * k + v - k
+    }
+    if (mask & 32u32) != 0u32 {
+        r = unit_value(r + fx5)
+        g = unit_value(g + fx5)
+        b = unit_value(b + fx5)
+    }
+    wrf32(to, (r * (1.0 + e)).to_f32())
+    wrf32(to + 4u64, (g * (1.0 + e)).to_f32())
+    wrf32(to + 8u64, (b * (1.0 + e)).to_f32())
+}
+
+@overflow(wrap)
+priv fn batch_command(b: u64, w0: u32, w1: u32, w2: u32) needs { std.Unsafe, Heap } {
+    let n: u32 = rd32(b + B_CMDS)
+    let at: u64 = rd32(b + B_LIST).to_u64() + n.to_u64() * 12u64
+    wr32(at, w0)
+    wr32(at + 4u64, w1)
+    wr32(at + 8u64, w2)
+    wr32(b + B_CMDS, n + 1u32)
+}
+
+/// 同じプログラムとテクスチャで描ける絵の並びを、1つの命令にする。
+@overflow(wrap)
+priv fn end_segment(b: u64) needs { std.Unsafe, Heap } {
+    let first: u32 = rd32(b + B_SEG)
+    let count: u32 = rd32(b + B_COUNT) - first
+    if count == 0u32 { return }
+    let features: u32 = rd32(b + B_FEATURES)
+    let one: u32 = 0u32
+    if rd32(b + B_UNITS) == 1u32 {
+        let single: u32 = features | 32u32
+        if rd8(b + B_READY + single.to_u64()) != 0u8 {
+            features = single
+            one = rd32(b + B_UNIT0)
+        } else {
+            wr8(b + B_WANT + single.to_u64(), 1u8)
+            wr32(b + B_ANY_WANTED, 1u32)
+        }
+    }
+    batch_command(b, 1u32 | (features << 8u32) | (one << 16u32), first, count)
+    wr32(b + B_UNITS, 0u32)
+    wr32(b + B_SEG, first + count)
+    wr32(b + B_GEN, rd32(b + B_GEN) + 1u32)
+}
+
+/// ちょうどのプログラムが使えればそれ、まだなら何でもできるもの。欲しい印はホストが読む。
+@overflow(wrap)
+priv fn program_for(b: u64, features: u32) -> u32 needs { std.Unsafe, Heap } {
+    if rd8(b + B_READY + features.to_u64()) != 0u8 { return features }
+    wr8(b + B_WANT + features.to_u64(), 1u8)
+    wr32(b + B_ANY_WANTED, 1u32)
+    31u32
+}
+
+@overflow(wrap)
+priv fn select_program(b: u64, features: u32) needs { std.Unsafe, Heap } {
+    let now: u32 = rd32(b + B_FEATURES)
+    if rd32(b + B_COUNT) == rd32(b + B_SEG) {
+        if features != now { wr32(b + B_FEATURES, program_for(b, features)) }
+        return
+    }
+    // 効果は絵ごとの印で切り替わるので、減らすためだけに分けない
+    if (features & (now ^ 31u32)) == 0u32 { return }
+    let splits: u32 = rd32(b + B_SPLITS)
+    let wanted: u32 = program_for(b, if splits < 2u32 { features } else { now | features })
+    if wanted != now {
+        end_segment(b)
+        wr32(b + B_SPLITS, splits + 1u32)
+        wr32(b + B_FEATURES, wanted)
+    }
+}
+
+/// 持ち主の絵が載っているユニット。なければいちばん長く使っていない所に載せる命令を出す。
+@overflow(wrap)
+priv fn acquire_unit(b: u64, holder: u32, linear: u32) -> u32 needs { std.Unsafe, Heap } {
+    let units: u64 = b + B_UNIT
+    let known: u64 = rd32(b + B_HOLDERS).to_u64() + holder.to_u64() * 12u64 + 4u64 + linear.to_u64() * 4u64
+    let u: u32 = rd32(known)
+    let tick: u32 = rd32(b + B_TICK) + 1u32
+    wr32(b + B_TICK, tick)
+    let hit: bool = false
+    if u < 14u32 {
+        let e: u64 = units + u.to_u64() * 16u64
+        hit = rd32(e) == holder && rd32(e + 4u64) == linear
+    }
+    if !hit {
+        let gen: u32 = rd32(b + B_GEN)
+        let best: u32 = NONE
+        for turn in 0u32..2u32 {
+            let oldest: u32 = NONE
+            if best == NONE {
+                for i in 0u32..14u32 {
+                    let e: u64 = units + i.to_u64() * 16u64
+                    let used: u32 = if rd32(e) == NONE { 0u32 } else { rd32(e + 12u64) }
+                    if rd32(e + 8u64) != gen && used < oldest {
+                        oldest = used
+                        best = i
+                    }
+                }
+                if best == NONE {
+                    // 14枚とも、まだ命令になっていない絵が使っている
+                    end_segment(b)
+                    gen = rd32(b + B_GEN)
+                }
+            }
+        }
+        u = best
+        let e: u64 = units + u.to_u64() * 16u64
+        wr32(e, holder)
+        wr32(e + 4u64, linear)
+        wr32(known, u)
+        batch_command(b, 2u32 | (u << 8u32) | (linear << 16u32), holder, 0u32)
+    }
+    let e: u64 = units + u.to_u64() * 16u64
+    wr32(e + 8u64, rd32(b + B_GEN))
+    wr32(e + 12u64, tick)
+    let used: u32 = rd32(b + B_UNITS)
+    if used == 0u32 {
+        wr32(b + B_UNITS, 1u32)
+        wr32(b + B_UNIT0, u)
+    } else if used == 1u32 && rd32(b + B_UNIT0) != u {
+        wr32(b + B_UNITS, 2u32)
+    }
+    u
+}
+
+/// SVGの大きさの段。costumes.js の _levelFor と同じ。
+@overflow(wrap)
+priv fn mip_level(ax: f64, ay: f64, most: u32) -> u32 {
+    let s: f64 = if ax > ay { ax } else { ay }
+    let level: u32 = 0u32
+    if s <= 100.0 {
+        let limit: f64 = 50.0
+        level = 8u32
+        while level > 0u32 && s <= limit {
+            level -= 1u32
+            limit = limit * 0.5
+        }
+    } else {
+        let limit: f64 = 200.0
+        level = 9u32
+        while level < most && s > limit {
+            level += 1u32
+            limit = limit * 2.0
+        }
+    }
+    if level < most { level } else { most }
+}
+
+/// Puts records `from` to `to` (`stride` bytes each: 80 a stamp, 96 a sprite) into the batch. 0: done.
+/// Otherwise the host has something to do, and calls again from B_RESUME: 1 draw what is waiting, 2 make the picture of
+/// this record's costume (answer in B_VARIANT), 3 look at which parts of the costume show (or answer in B_NO_COVER).
+@overflow(wrap)
+@export("rt_batch")
+pub fn rt_batch(batch: u32, records: u32, from: u32, to: u32, stride: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let b: u64 = batch.to_u64()
+        let costumes: u64 = rd32(b + B_COSTUMES).to_u64()
+        let costume_count: u32 = rd32(b + B_COSTUME_COUNT)
+        let variants: u64 = rd32(b + B_VARIANTS).to_u64()
+        let holders: u64 = rd32(b + B_HOLDERS).to_u64()
+        let instances: u64 = rd32(b + B_INSTANCES).to_u64()
+        let metrics: u64 = rd32(ctrl(C_METRICS)).to_u64()
+        let time: u32 = rd32(b + B_TIME)
+        let frame: u32 = rd32(b + B_FRAME)
+        let most: u32 = rd32(b + B_MOST)
+        let stage: f64 = rdf64(b + B_STAGE)
+        let i: u32 = from
+        while i < to {
+            let o: u64 = records.to_u64() + i.to_u64() * stride.to_u64()
+            let gid: u32 = rd32(o + 56u64)
+            let answer: u32 = rd32(b + B_VARIANT)
+            wr32(b + B_VARIANT, 0u32)
+            let c: u64 = costumes + gid.to_u64() * 128u64
+            let kind: u32 = if gid < costume_count { rd32(c) } else { 0u32 }
+            if (kind & 1u32) != 0u32 && answer != NONE {
+                let bitmap: bool = (kind & 2u32) != 0u32
+                if answer == 0u32 {
+                    let level: u32 = 0u32
+                    if !bitmap {
+                        let ax: f64 = std.f64.abs(if stride == 96u32 { rdf64(o + 80u64) } else { rdf32(o + 64u64).to_f64() })
+                        let ay: f64 = std.f64.abs(if stride == 96u32 { rdf64(o + 88u64) } else { rdf32(o + 68u64).to_f64() })
+                        level = mip_level(ax, ay, rd32(c + 4u64))
+                    }
+                    if level < 16u32 { answer = rd32(c + 64u64 + level.to_u64() * 4u64) }
+                    if answer == 0u32 {
+                        wr32(b + B_RESUME, i)
+                        return NEED_VARIANT
+                    }
+                }
+                let flags: u32 = rd32(o + 60u64)
+                let mask: u32 = (flags >> 4u32) & 127u32
+                let area: f64 = rdf32(o + 72u64).to_f64()
+                let large: bool = (flags & 2u32) != 0u32
+                let farea: f64 = if rd32(c + 8u64) == frame { rdf64(c + 16u64) + area } else { area }
+                let cover: u64 = rd32(c + 12u64).to_u64()
+                if cover == 0u64 && (kind & 4u32) == 0u32 && (large || (mask & 33u32) != 0u32) && farea > stage * 3.0 &&
+                    rd32(b + B_NO_COVER) != i + 1u32 && ((kind & 8u32) != 0u32 || rd32(b + B_EXAMINED) == 0u32) {
+                    wr32(b + B_VARIANT, answer)
+                    wr32(b + B_RESUME, i)
+                    return NEED_COVER
+                }
+                // 1つの記録から出る絵は多くて25、命令は多くて4
+                if rd32(b + B_COUNT) + 32u32 > most || rd32(b + B_CMDS) + 8u32 > BATCH_LIST {
+                    wr32(b + B_VARIANT, answer)
+                    wr32(b + B_RESUME, i)
+                    return NEED_FLUSH
+                }
+                wr32(c + 8u64, frame)
+                wrf64(c + 16u64, farea)
+                let v: u64 = variants + (answer - 1u32).to_u64() * 48u64
+                let holder: u32 = rd32(v + 32u64)
+                wr32(holders + holder.to_u64() * 12u64, time)
+                let nearest: bool = bitmap || ((flags & 5u32) == 5u32 && (mask & 30u32) == 0u32)
+                let width: f64 = rdf64(metrics + gid.to_u64() * 32u64)
+                let height: f64 = rdf64(metrics + gid.to_u64() * 32u64 + 8u64)
+                let fx1: f32 = rdf32(o + 28u64)
+                let fx2: f32 = rdf32(o + 32u64)
+                let fx3: f64 = rdf32(o + 36u64).to_f64()
+                let fx6: f32 = rdf32(o + 48u64)
+                let draw_mask: u32 = mask
+                let parts: u64 = b + B_WHOLE
+                let count: u32 = 1u32
+                let tint: u64 = 0u64
+                if cover != 0u64 {
+                    if large && (mask & 24u32) == 0u32 {
+                        let moving: bool = (mask & 6u32) != 0u32
+                        if !moving && (flags & 1u32) != 0u32 {
+                            parts = cover + V_CELL
+                            count = rd32(cover + V_CELLS)
+                        } else {
+                            let fisheye: f64 = if moving { fx1.to_f64() } else { 1.0 }
+                            let whirl: f64 = if moving { fx2.to_f64() } else { 0.0 }
+                            if !(fisheye < 0.05) {
+                                if rdf64(cover + V_FISHEYE) != fisheye || rdf64(cover + V_WHIRL) != whirl {
+                                    wrf64(cover + V_FISHEYE, fisheye)
+                                    wrf64(cover + V_WHIRL, whirl)
+                                    let boxes: u32 = rd32(cover + V_BOXES)
+                                    wr32(cover + V_MOVEDS, boxes)
+                                    let x: u64 = cover + V_BOX
+                                    if boxes != 0u32 {
+                                        if !moving || (whirl == 0.0 && fisheye <= 1.0 && rdf64(x) <= 0.5 && rdf64(x + 16u64) >= 0.5 && rdf64(x + 8u64) <= 0.5 && rdf64(x + 24u64) >= 0.5) {
+                                            copy_bytes(cover + V_MOVED, x, 32u64)
+                                        } else {
+                                            move_box(x, cover + V_MOVED, fisheye, whirl != 0.0)
+                                        }
+                                        put_box_f(cover + V_MOVED_F, cover + V_MOVED)
+                                    }
+                                    wr32(cover + V_GRIDS, NONE)
+                                    wr32(cover + V_GRID_SOLIDS, NONE)
+                                    wr32(cover + V_SAME, 0u32)
+                                }
+                                let same: u32 = rd32(cover + V_SAME) + 1u32
+                                if same != 0u32 { wr32(cover + V_SAME, same) }
+                                parts = cover + V_MOVED_F
+                                count = rd32(cover + V_MOVEDS)
+                                // 細かく分けるのは、大きくて、効果が毎回変わらないものだけ
+                                if whirl == 0.0 && area > stage * 0.25 && same >= 4u32 {
+                                    if rd32(cover + V_GRIDS) == NONE { make_grid(cover) }
+                                    if rd32(cover + V_GRIDS) < NONE - 1u32 {
+                                        parts = rd32(cover + V_GRID).to_u64()
+                                        count = rd32(cover + V_GRIDS)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if rd32(cover + V_ONE_COLOR) != 0u32 && (mask & 33u32) != 0u32 {
+                        tint = b + 496u64
+                        tint_color(cover + V_COLOR, rdf32(o + 24u64).to_f64(), rdf32(o + 44u64).to_f64(), mask, tint)
+                        draw_mask = (mask & 94u32) | TINT
+                    }
+                }
+                // とても強いピクセル化は、1色の長方形いくつかと同じ
+                let across: f64 = 0.0
+                let down: f64 = 0.0
+                if (mask & 31u32) == 8u32 || (draw_mask & 31u32) == 8u32 {
+                    if width / fx3 <= 3.0 && height / fx3 <= 3.0 {
+                        across = width / fx3
+                        down = height / fx3
+                        draw_mask &= 0x1f7u32
+                        parts = b + B_WHOLE
+                        count = 0u32
+                    }
+                }
+                let features: u32 = draw_mask & 31u32
+                select_program(b, features)
+                if across == 0.0 { wrf64(b + B_AREA, rdf64(b + B_AREA) + area) }
+                if count != 0u32 || across > 0.0 {
+                    let slot: u32 = acquire_unit(b, holder, if nearest { 0u32 } else { 1u32 })
+                    let order: u32 = rd32(b + B_COUNT)
+                    let made: u32 = order
+                    let columns: u32 = if across > 0.0 { across.ceil().to_u32() } else { count }
+                    let rows: u32 = if across > 0.0 { down.ceil().to_u32() } else { 1u32 }
+                    for y in 0u32..rows {
+                        for x in 0u32..columns {
+                            let d: u64 = instances + made.to_u64() * 128u64
+                            made += 1u32
+                            wr64(d, rd64(o))
+                            wr64(d + 8u64, rd64(o + 8u64))
+                            wr64(d + 16u64, rd64(o + 16u64))
+                            wr64(d + 24u64, rd64(v))
+                            wr64(d + 32u64, rd64(v + 8u64))
+                            wr64(d + 40u64, rd64(o + 24u64))
+                            wr64(d + 48u64, rd64(o + 32u64))
+                            wr64(d + 56u64, rd64(o + 40u64))
+                            wrf32(d + 64u64, fx6)
+                            wrf32(d + 68u64, draw_mask.to_f32())
+                            wrf32(d + 72u64, width.to_f32())
+                            wrf32(d + 76u64, height.to_f32())
+                            wrf32(d + 80u64, slot.to_f32())
+                            wrf32(d + 84u64, 0.0f32)
+                            wrf32(d + 88u64, made.to_f32())
+                            wr32(d + 92u64, if nearest { rd32(v + 36u64) } else { 0u32 })
+                            if tint != 0u64 {
+                                wr32(d + 40u64, rd32(tint))
+                                wr32(d + 84u64, rd32(tint + 4u64))
+                                wr32(d + 60u64, rd32(tint + 8u64))
+                            }
+                            if across > 0.0 {
+                                let fx: f64 = x.to_f64()
+                                let fy: f64 = y.to_f64()
+                                let right: f64 = (fx + 1.0) / across
+                                let bottom: f64 = (fy + 1.0) / down
+                                wrf32(d + 96u64, (fx / across).to_f32())
+                                wrf32(d + 100u64, (fy / down).to_f32())
+                                wrf32(d + 104u64, (if right < 1.0 { right } else { 1.0 }).to_f32())
+                                wrf32(d + 108u64, (if bottom < 1.0 { bottom } else { 1.0 }).to_f32())
+                                // シェーダーと同じく、絵の中に収める
+                                let u: f64 = rdf32(v).to_f64() + (fx + 0.5) / across * rdf32(v + 8u64).to_f64()
+                                let w: f64 = rdf32(v + 4u64).to_f64() + (fy + 0.5) / down * rdf32(v + 12u64).to_f64()
+                                let u0: f64 = rdf32(v + 16u64).to_f64()
+                                let v0: f64 = rdf32(v + 20u64).to_f64()
+                                let u1: f64 = rdf32(v + 24u64).to_f64()
+                                let v1: f64 = rdf32(v + 28u64).to_f64()
+                                if u < u0 { u = u0 }
+                                if u > u1 { u = u1 }
+                                if w < v0 { w = v0 }
+                                if w > v1 { w = v1 }
+                                wrf32(d + 24u64, u.to_f32())
+                                wrf32(d + 28u64, w.to_f32())
+                                wr64(d + 32u64, 0u64)
+                                wr32(d + 92u64, 0u32)
+                            } else {
+                                let p: u64 = parts + x.to_u64() * 16u64
+                                wr64(d + 96u64, rd64(p))
+                                wr64(d + 104u64, rd64(p + 8u64))
+                            }
+                            wr64(d + 112u64, rd64(v + 16u64))
+                            wr64(d + 120u64, rd64(v + 24u64))
+                        }
+                    }
+                    wr32(b + B_COUNT, made)
+                    // 隠す所の縁には1点ぶんの余裕しかないので、小さく作った絵では使わない
+                    if across == 0.0 && large && cover != 0u64 && fx6 == 1.0f32 && (draw_mask & 28u32) == 0u32 && rd32(b + B_COVERED) != 0u32 &&
+                        rd32(b + B_SOLID) != 0u32 {
+                        if rd32(cover + V_UNPROVEN) != 0u32 && farea > stage * 6.0 {
+                            let wanted: u32 = rd32(cover + V_WANTED) + 1u32
+                            wr32(cover + V_WANTED, wanted)
+                            if wanted > 24u32 && rd32(b + B_EXAMINED) == 0u32 && rd32(b + B_LINES) < 2000u32 {
+                                wr32(b + B_EXAMINED, 1u32)
+                                wr32(b + B_PROVE, gid + 1u32)
+                            }
+                        }
+                        if rd32(cover + V_SOLIDS) != 0u32 && (bitmap || rdf32(v + 40u64) >= 250.0f32) {
+                            let from_rects: u64 = rd32(cover + V_SOLID).to_u64()
+                            let solids: u32 = rd32(cover + V_SOLIDS)
+                            if (draw_mask & 2u32) != 0u32 {
+                                solids = 0u32
+                                if rdf64(cover + V_FISHEYE) == fx1.to_f64() && rdf64(cover + V_WHIRL) == fx2.to_f64() && rd32(cover + V_SAME) >= 12u32 {
+                                    if rd32(cover + V_GRID_SOLIDS) == NONE { make_grid_solid(cover) }
+                                    from_rects = rd32(cover + V_GRID_SOLID).to_u64()
+                                    solids = rd32(cover + V_GRID_SOLIDS)
+                                }
+                            }
+                            let n: u32 = rd32(b + B_SOLIDS)
+                            for k in 0u32..solids {
+                                if n < BATCH_SOLIDS {
+                                    let d: u64 = rd32(b + B_SOLID).to_u64() + n.to_u64() * 48u64
+                                    n += 1u32
+                                    wr64(d, rd64(o))
+                                    wr64(d + 8u64, rd64(o + 8u64))
+                                    wr64(d + 16u64, rd64(o + 16u64))
+                                    // 絵の最初の部分の、半歩うしろ
+                                    wrf32(d + 24u64, order.to_f32() - 0.5f32)
+                                    wrf32(d + 28u64, 0.0f32)
+                                    let p: u64 = from_rects + k.to_u64() * 16u64
+                                    wr64(d + 32u64, rd64(p))
+                                    wr64(d + 40u64, rd64(p + 8u64))
+                                }
+                            }
+                            wr32(b + B_SOLIDS, n)
+                        }
+                    }
+                }
+            }
+            i += 1u32
+        }
+        0u32
+    }
+}
+
+/// Puts the pen layer (holder 0) into the batch, `w` by `h` steps of the stage. 1: draw what is waiting first.
+@overflow(wrap)
+@export("rt_batch_layer")
+pub fn rt_batch_layer(batch: u32, w: f64, h: f64, hu: f64, hv: f64, nearest: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let b: u64 = batch.to_u64()
+        let at: u32 = rd32(b + B_COUNT)
+        if at + 32u32 > rd32(b + B_MOST) || rd32(b + B_CMDS) + 8u32 > BATCH_LIST { return NEED_FLUSH }
+        select_program(b, 0u32)
+        let slot: u32 = acquire_unit(b, 0u32, if nearest != 0u32 { 0u32 } else { 1u32 })
+        let d: u64 = rd32(b + B_INSTANCES).to_u64() + at.to_u64() * 128u64
+        zero_bytes(d, 128u64)
+        wrf32(d, (-w).to_f32())
+        wrf32(d + 12u64, (-h).to_f32())
+        for k in [32u64, 36u64, 44u64, 56u64, 64u64, 104u64, 108u64] { wrf32(d + k, 1.0f32) }
+        wrf32(d + 72u64, w.to_f32())
+        wrf32(d + 76u64, h.to_f32())
+        wrf32(d + 80u64, slot.to_f32())
+        wrf32(d + 88u64, (at + 1u32).to_f32())
+        wrf32(d + 112u64, hu.to_f32())
+        wrf32(d + 116u64, hv.to_f32())
+        wrf32(d + 120u64, (1.0 - hu).to_f32())
+        wrf32(d + 124u64, (1.0 - hv).to_f32())
+        wr32(b + B_COUNT, at + 1u32)
+        wrf64(b + B_AREA, rdf64(b + B_AREA) + w * h)
+        0u32
+    }
+}
+
+/// Closes the batch: the host walks the commands, then calls `rt_batch_next`. Result: how many pictures wait.
+@overflow(wrap)
+@export("rt_batch_end")
+pub fn rt_batch_end(batch: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let b: u64 = batch.to_u64()
+        end_segment(b)
+        // 奥行きの検査が得になるのは、絵がステージを何重にも覆うとき
+        let much: bool = rdf64(b + B_AREA) > rdf64(b + B_STAGE) * 3.0
+        let hiding: bool = much && rd32(b + B_SOLIDS) != 0u32
+        wr32(b + B_HIDING, if hiding { 1u32 } else { 0u32 })
+        if much && !hiding { wr32(b + B_COVERED, 1u32) }
+        rd32(b + B_COUNT)
+    }
+}
+
+@overflow(wrap)
+@export("rt_batch_next")
+pub fn rt_batch_next(batch: u32) {
+    provide { std.Unsafe, Heap } {
+        let b: u64 = batch.to_u64()
+        for at in [B_COUNT, B_SEG, B_FEATURES, B_UNITS, B_CMDS, B_SOLIDS] { wr32(b + at, 0u32) }
+        wrf64(b + B_AREA, 0.0)
     }
 }
 
@@ -7851,10 +8846,18 @@ pub fn root(flag: u32) -> u32 {
         rt_pen_clear()
         let _ = rt_pen_repeats()
         let _ = rt_pen_plan()
-        let _ = rt_pen_scan_lines(0u32, 0u32, 0u32, 0.0, 0.0, 0u32)
+        let _ = rt_pen_gather(0u32, 0.0, 0.0, 0u32)
         let _ = rt_pen_prep_stamps(0u32, 0u32, 0u32, 0.0, 0.0, 0.0, 0u32, 0u32)
         let _ = rt_sprites_same(0u32, 0u32, 0u32)
         let _ = rt_sprites_prep(0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0u32, 0u32)
+        let _ = rt_batch(0u32, 0u32, 0u32, 0u32, 0u32)
+        let _ = rt_batch_layer(0u32, 0.0, 0.0, 0.0, 0.0, 0u32)
+        let _ = rt_batch_end(0u32)
+        rt_batch_next(0u32)
+        rt_cover_make(0u32, 0u32)
+        rt_cover_solid(0u32)
+        rt_cover_free(0u32)
+        rt_cover_move(0u32, 0.0, 0u32)
         rt_pen_down(0u32)
         rt_pen_up(0u32)
         rt_pen_size(0u32, 1.0)
