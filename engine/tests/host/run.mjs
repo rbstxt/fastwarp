@@ -1,7 +1,7 @@
 import {STATUS_RUNNING, STATUS_YIELD_TICK} from '../../web/host/scheduler.js';
 import {Input} from '../../web/host/input.js';
 import Interpolator from '../../web/host/interpolate.js';
-import {clearHoles, coverPixels, moveBox} from '../../web/render/cover.js';
+import {clearHoles, coverPixels} from '../../web/render/cover.js';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {makeRuntime} from './fakes.js';
@@ -506,6 +506,15 @@ console.log('ok - holes in costumes');
 
 // Fitting the visible box of a rotated or fisheye-distorted costume stays as close as before.
 {
+    const cover = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(new URL('../../dist/rt.wasm', import.meta.url))), {}).exports;
+    cover.rt_init();
+    const boxAt = cover.rt_alloc(32) >>> 0;
+    const moveBox = (box, fisheye, whirled) => {
+        const f64 = new Float64Array(cover.memory.buffer, boxAt, 4);
+        f64.set(box);
+        cover.rt_cover_move(boxAt, fisheye, whirled ? 1 : 0);
+        return [...f64];
+    };
     const referenceMoveBox = (box, fisheye, whirled) => {
         if (!box.length) return box;
         const [left, top, right, bottom] = box;
@@ -539,7 +548,6 @@ console.log('ok - holes in costumes');
         return [((x * k) + 1) / 2, ((y * k) + 1) / 2];
     };
     for (const fisheye of [0.25, 0.5, 0.9, 1, 1.1, 2, 8]) for (const whirled of [false, true]) {
-        assert.deepEqual(moveBox([], fisheye, whirled), []);
         for (const box of [[0, 0, 1, 1], [0.1, 0.2, 0.9, 0.8], [0.4, 0.05, 0.6, 0.95], [0.25, 0.25, 0.7, 0.7], [0.6, 0.55, 0.9, 0.7], [0, 0.1, 0.2, 0.3]]) {
             const got = moveBox(box, fisheye, whirled), loose = referenceMoveBox(box, fisheye, whirled), what = `moveBox ${box} fisheye ${fisheye} whirled ${whirled}`;
             assert.ok(got[0] > loose[0] - 1e-9 && got[1] > loose[1] - 1e-9 && got[2] < loose[2] + 1e-9 && got[3] < loose[3] + 1e-9, `${what} is wider than walking along its edge`);

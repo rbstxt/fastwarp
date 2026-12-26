@@ -33,10 +33,10 @@ for (let i = 0; i < 60; i++) {
         b.setVar('input', 1.0000000000000002), call(i + 1), call(i + 1)]);
     const bytes = Buffer.from(JSON.stringify(b.json()));
     const off = await run(bytes, {random: () => 0.25});
-    // The two more imports move every function: the branch hints must move with them.
+    // The three more imports move every function: the branch hints must move with them.
     check((await compileProjectArtifacts({projectBytes: bytes, rtBytes, bwcBytes, featureFlags: 3})).output.wasm);
     for (const mode of ['reuse', 'checkReuse']) {
-        const result = await run(bytes, {[mode]: true, random: () => 0.25});
+        const result = await run(bytes, {[mode]: mode === 'reuse' ? 'all' : true, random: () => 0.25});
         assert.deepEqual(result.vars, off.vars);
         assert.equal(result.hits, impure ? undefined : 2n);
     }
@@ -52,7 +52,7 @@ for (const mode of ['reuse', 'checkReuse']) {
         b.changeVar('total', b.variableExpr('n'))
     ], {warp: true});
     b.flag([b.stmt('control_repeat', {TIMES: 3, SUBSTACK: b.callProc(p, [])})]);
-    const {runtime} = await compileProject({projectBytes: Buffer.from(JSON.stringify(b.json())), rtBytes, bwcBytes, env: {[mode]: true}});
+    const {runtime} = await compileProject({projectBytes: Buffer.from(JSON.stringify(b.json())), rtBytes, bwcBytes, env: {[mode]: mode === 'reuse' ? 'all' : true}});
     runtime.greenFlag();
     for (let i = 0; i < 10; i++) runtime.step();
     const t = runtime.targets.find(t => !t.isStage);
@@ -72,7 +72,7 @@ for (const mode of ['reuse', 'checkReuse']) {
         b.insertList('data', 1, 4), call(), b.setVar('afterInsert', b.variableExpr('value')),
         b.deleteList('data', 1), call(), b.setVar('afterDelete', b.variableExpr('value')),
         b.clearList('data'), b.addList('data', 5), call(), call()]);
-    const result = await run(Buffer.from(JSON.stringify(b.json())), {[mode]: true});
+    const result = await run(Buffer.from(JSON.stringify(b.json())), {[mode]: mode === 'reuse' ? 'all' : true});
     assert.deepEqual(result.vars, [1500, 900, 1200, 900]);
     assert.equal(result.hits, 2n);
 }
@@ -95,7 +95,7 @@ for (let i = 0; i < 40; i++) {
     b.flag([b.callProc(p, [pick([1, 2, 3])])]);
     const projectBytes = Buffer.from(JSON.stringify(b.json()));
     const runs = [];
-    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+    for (const env of [{}, {reuse: 'all'}, {checkReuse: true}]) {
         const {runtime} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
         const t = runtime.targets.find(t => !t.isStage);
         runs.push({runtime, t, entry: name => t.info.variables.find(v => v.name === name)});
@@ -147,7 +147,7 @@ for (const unsafe of [false, true]) {
     json.targets.push(other);
     const projectBytes = Buffer.from(JSON.stringify(json));
     const runs = [];
-    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+    for (const env of [{}, {reuse: 'all'}, {checkReuse: true}]) {
         const {runtime, info} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
         // compileProject skips loadProjectData's root registration.
         for (const target of info.targets) {
@@ -199,7 +199,7 @@ console.log('stamp sets and call positions passed');
     ])})]);
     const projectBytes = Buffer.from(JSON.stringify(b.json()));
     const runs = [];
-    for (const env of [{}, {reuse: true}, {checkReuse: true}]) {
+    for (const env of [{}, {reuse: 'all'}, {checkReuse: true}]) {
         const {runtime: r} = await compileProject({projectBytes, rtBytes, bwcBytes, env});
         const frames = [];
         const draw = r.drawFrame.bind(r);
@@ -233,7 +233,7 @@ for (const mode of ['reuse', 'checkReuse']) {
     for (let k = 0; k < 6; k++) body.push(b.callProc(start, []), b.setVar('total', 0), b.callProc(p, []), b.setVar(`out${k}`, b.variableExpr('text')), grow('text', 3, 'z'), b.setVar(`more${k}`, b.variableExpr('text')));
     b.flag(body);
     const bytes = Buffer.from(JSON.stringify(b.json()));
-    const off = await run(bytes, {}), on = await run(bytes, {[mode]: true});
+    const off = await run(bytes, {}), on = await run(bytes, {[mode]: mode === 'reuse' ? 'all' : true});
     assert.deepEqual(on.vars, off.vars);
     assert.ok(on.hits > 0n, 'the growing text is used again');
 }

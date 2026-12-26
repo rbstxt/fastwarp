@@ -1,5 +1,5 @@
 // Runs another test with the results of procedures used again, each time compared with a real run (a trap if they differ).
-// usage: node --import ./tests/host/reuse.mjs tests/host/random.mjs     REUSE=2: used again without the comparison
+// usage: node --import ./tests/host/reuse.mjs tests/host/random.mjs     REUSE=10: used again without the comparison, 2: only where it takes less time
 const instantiate = WebAssembly.instantiate, mode = Number(process.env.REUSE) || 4;
 WebAssembly.instantiate = async (...args) => {
     const result = await instantiate(...args), {exports} = result.instance ?? result;

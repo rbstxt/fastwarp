@@ -988,7 +988,7 @@ pub fn one_stmt_inner(mut c: C, i: u64) {
     let defer_stores = c.sm && c.warp && !c.deferred && (!s.y || only_watched(c, s)) && (s.op is .Repeat | .Until | .While | .Forever | .For)
     let record = if c.replay && defer_stores && s.op == Sp.Repeat && !s.y {
         replay_begin(mut c, i, true)
-    } else { Replay { base: 0 } }
+    } else { Replay { base: 0, clock: 0 } }
     if defer_stores { c.deferred = true }
     match s.op {
         .Set => {

@@ -1,7 +1,7 @@
 /// 手続きの入出力表。値とペンの命令列はrtが保持する。
 namespace bwc
 
-pub struct Replay { base: u64 }
+pub struct Replay { base: u64, clock: u64 }
 struct Scan { visited: Vec<bool>, drawing: bool, clears: bool, keys: bool, depth: u64, loops: bool, mouse: bool, lists: Vec<bool>, other: Vec<bool>, pair: Vec<u64>, compared: Vec<bool>, marked: Vec<bool> }
 
 /// 比較と書き込みの相手が一つに決まらない場合は普通の入力として残す。
@@ -128,7 +128,7 @@ pub fn discover(mut c: C, head: u64) {
 }
 
 pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
-    let skip = Replay { base: 0 }
+    let skip = Replay { base: 0, clock: 0 }
     if !c.replay || c.p == NONE || !c.units[c.p] || c.sm != single || !c.warp || c.retv || c.tailrec[c.p] || c.carried[c.p].len() != 0 { return skip }
     let p = c.ps[c.p]
     let a = Scan { visited: Vec.filled<bool>(c.ps.len(), false), drawing: false, clears: false, keys: false, depth: 0, loops: single, mouse: false, lists: Vec.filled<bool>(c.vs.len(), false), other: Vec.filled<bool>(c.vs.len(), false), pair: Vec.filled<u64>(c.vs.len(), NONE), compared: Vec.filled<bool>(c.vs.len(), false), marked: Vec.filled<bool>(c.vs.len(), false) }
@@ -158,12 +158,12 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
     }
     let n = p.an
     for v in 0..c.vs.len() { if m[v] != 0 || a.lists[v] { n += 1 } }
-    let bytes = 784 + 64 * n + (if a.keys { 256 } else { 0 })
+    let bytes = 864 + 64 * n + (if a.keys { 256 } else { 0 })
     if c.record_slots + bytes > 524288 { return skip }
     let base = c.records + c.record_slots
     c.record_slots += bytes
     put32(mut c, base, n)
-    put32(mut c, base + 4, if c.verify_replay { 1 } else { 0 })
+    put32(mut c, base + 4, if c.verify_replay { 3 } else if c.measured_replay { 0 } else { 2 })
     put32(mut c, base + 8, (if a.drawing { 1 } else { 0 }) + (if a.mouse { 2 } else { 0 }) + (if a.clears { 4 } else { 0 }) + (if a.keys { 8 } else { 0 }))
     put32(mut c, base + 28, c.p)
     putrel(mut c, base + 32, c.records)
@@ -205,11 +205,14 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
         } else { putrel(mut c, at, c.ts[x.t].vars + x.off) }
         at += 64
     }
+    let r = Replay { base: base, clock: base + 768 + 64 * n }
+    stamp(mut c, r, 16)
     c.addr(base)
     c.get_(0)
     c.b(0x10)
     c.u(IMPORTS)
     if_(mut c)
+    stamp(mut c, r, 24)
     c.b(0x23)
     c.u(3)
     c.i64(1)
@@ -220,12 +223,37 @@ pub fn replay_begin(mut c: C, first: u64, single: bool) -> Replay {
         c.b(0x0F)
         end(mut c)
     }
-    Replay { base: base }
+    stamp(mut c, r, 24)
+    stamp(mut c, r, 0)
+    r
+}
+
+/// 時間を測っている間だけ、表に時刻を書く。0と8: 普通の実行の前後、16と24: 照合と書き戻しの前後
+fn stamp(mut c: C, r: Replay, off: u64) {
+    if !c.measured_replay { return }
+    // 40と48は記録の前後
+    if off < 16 {
+        c.addr(r.base + 44)
+        c.mem(I32LD, 0)
+        c.i32(1)
+        c.b(0x46)
+    } else {
+        c.addr(r.clock + 32)
+        c.mem(I32LD, 0)
+    }
+    if_(mut c)
+    c.addr(r.clock + off)
+    c.b(0x10)
+    c.u(IMPORTS + 2)
+    c.mem(F64ST, 0)
+    end(mut c)
 }
 
 pub fn replay_end(mut c: C, r: Replay) {
     if r.base == 0 { return }
     flush(mut c)
+    stamp(mut c, r, 8)
+    stamp(mut c, r, 40)
     c.addr(r.base)
     c.get_(0)
     c.b(0x10)
@@ -233,6 +261,7 @@ pub fn replay_end(mut c: C, r: Replay) {
     if_(mut c)
     c.b(0x00)
     end(mut c)
+    stamp(mut c, r, 48)
     if c.sm && !c.verify_replay {
         end(mut c)
         forget_all(mut c)
