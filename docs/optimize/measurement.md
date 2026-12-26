@@ -6,7 +6,7 @@
 
 - `?perf=1` を付けると `web/perf-marks.js` の `perfMark` / `perfSpan` / `perfDuration` が有効になり、`performance.mark` と `performance.measure` を記録します。`?perf=1` が無いページでは何もしません。
 - `web/main.js` は `?perf=1` のとき起動マークと `console.table` の要約を出します。`?perf=1&split=1` はコンパイルとインスタンス化を分けて計測します。
-- `web/blood/index.js` は `blood-tojson`、`blood-assets-map`、`blood-bwc-compile`、`blood-wasm-instantiate`、`blood-renderer-costumes`、`blood-load-data`、`blood-open-all` などのスパンを記録します。エンジンのコンパイラ自身の段階時間も `perfDuration` で載せます。
+- `web/blood/index.js` は `blood-tojson`、`blood-assets-map`、`blood-bwc-compile`、`blood-wasm-instantiate`、`blood-renderer-costumes`、`blood-load-data`、`blood-open-needed` などのスパンを記録します。エンジンのコンパイラ自身の段階時間も `perfDuration` で載せます。
 - `?pixeltest=1` は撮影ツール向けにスプラッシュや先読みを変えるフラグです。計測値を取るときは使いません。
 - `tools/perf/startup-server.mjs` が `web/dist` を本番ヘッダ・圧縮付きでループバックに配信します。
 

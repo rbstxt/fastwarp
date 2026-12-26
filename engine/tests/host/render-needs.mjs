@@ -4,7 +4,11 @@
 // usage: node tests/host/render-needs.mjs
 import assert from 'node:assert/strict';
 import {createRenderer} from '../../web/render/index.js';
-import {projectNeeds} from '../../web/host/loader.js';
+import {CostumeStore} from '../../web/render/costumes.js';
+import {readFileSync} from 'node:fs';
+import {projectNeeds, pictureAccess, loadProjectData, PICTURE_SIZE, PICTURE_OUTLINE, PICTURE_COLORS} from '../../web/host/loader.js';
+import HostAudio from '../../web/host/audio.js';
+import createFallbackRenderer from '../../web/host/fallback-renderer.js';
 
 // A WebGL2 context that remembers the sources of the programs it links and every object it makes.
 function createGL () {
@@ -96,6 +100,130 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     console.log('needs: effects, pen and pictures read from the blocks');
 }
 
+
+// 1b. Which sprites' pictures the same blocks can read. A closed menu names its target; a reporter in
+// the menu can produce any sprite name and keeps the conservative all-sprites answer.
+{
+    const json = project => new TextEncoder().encode(JSON.stringify(project));
+    const costume = name => ({name, dataFormat: 'svg', assetId: name, md5ext: `${name}.svg`, rotationCenterX: 0, rotationCenterY: 0, bitmapResolution: 1});
+    const target = (name, blocks = {}, isStage = name === 'Stage', visible = isStage) => ({
+        isStage, name, variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0,
+        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible
+    });
+    const analyze = (ownerBlocks, extraTargets = []) => pictureAccess(json({
+        targets: [target('Stage'), target('One', ownerBlocks), target('Two'), target('Three'), ...extraTargets]
+    }));
+    const closed = object => ({a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [1, [10, object]]}, fields: {}}});
+    const shadowed = object => ({
+        m: {opcode: 'sensing_touchingobjectmenu', inputs: {}, fields: {TOUCHINGOBJECTMENU: [object, null]}, shadow: true},
+        a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'm']}, fields: {}}
+    });
+    const size = PICTURE_SIZE, outline = PICTURE_SIZE | PICTURE_OUTLINE, colors = PICTURE_SIZE | PICTURE_COLORS | PICTURE_OUTLINE;
+
+    assert.equal(pictureAccess(json({targets: [target('Stage'), target('One', {a: {opcode: 'motion_movesteps', inputs: {}, fields: {}}})]})).looks, false, 'a project that never asks keeps its pictures shut');
+
+    let access = analyze(closed('_mouse_'));
+    assert.deepEqual(access.targets, [size, outline, size, size], 'touching mouse reads only the asking sprite');
+    access = analyze(closed('_edge_'));
+    assert.deepEqual(access.targets, [size, outline, size, size], 'touching edge reads only the asking sprite');
+    access = analyze(shadowed('Two'));
+    assert.deepEqual(access.targets, [size, outline, outline, size], 'touching a named sprite reads asker and target');
+    access = analyze(closed('missing'));
+    assert.deepEqual(access.targets, [size, size, size, size], 'a constant missing sprite answers false without reading a picture');
+    assert.equal(access.looks, false, 'no target means the start does not wait for pictures');
+
+    access = analyze({v: {opcode: 'data_variable', inputs: {}, fields: {VAR: ['choice', 'v_choice']}}, a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'v']}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, outline, outline], 'a reporter in the touching menu can name every sprite, but not the stage');
+    access = analyze({a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [1, [12, 'choice', 'v_choice']]}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, outline, outline], 'a variable primitive in the touching menu is dynamic too');
+    access = analyze({a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [1, [13, 'choices', 'l_choices']]}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, outline, outline], 'a list primitive in the touching menu is dynamic too');
+    access = analyze({r: {opcode: 'argument_reporter_string_number', inputs: {}, fields: {VALUE: ['choice', null]}}, a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'r']}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, outline, outline], 'a custom-block argument in the touching menu is dynamic too');
+    access = analyze({m: {opcode: 'sensing_touchingobjectmenu', inputs: {}, fields: {TOUCHINGOBJECTMENU: ['Two', null]}, shadow: true}, a: {opcode: 'event_whentouchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'm']}, fields: {}, topLevel: true}});
+    assert.deepEqual(access.targets, [size, outline, outline, size], 'the touching-event hat reads the same sprites as the reporter');
+
+    access = analyze({a: {opcode: 'sensing_touchingcolor', inputs: {COLOR: [1, [9, '#000000']]}, fields: {}}});
+    assert.deepEqual(access.targets, [colors, colors, colors, colors], 'touching color can read the stage and every sprite');
+    access = analyze({a: {opcode: 'sensing_coloristouchingcolor', inputs: {COLOR: [1, [9, '#000000']], COLOR2: [1, [9, '#ffffff']]}, fields: {}}});
+    assert.deepEqual(access.targets, [colors, colors, colors, colors], 'color touching color can read the stage and every sprite');
+    access = analyze({a: {opcode: 'motion_ifonedgebounce', inputs: {}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, size, size], 'if on edge bounce reads only its own outline');
+    access = analyze({a: {opcode: 'videoSensing_whenMotionGreaterThan', inputs: {REFERENCE: [1, [4, '10']]}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, size, size], 'local video motion reads only its own sprite');
+    access = analyze({a: {opcode: 'videoSensing_videoOn', inputs: {ATTRIBUTE: [1, [10, 'motion']], SUBJECT: [1, [10, 'this sprite']]}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, size, size], 'video motion of this sprite reads only its own sprite');
+    access = analyze({a: {opcode: 'videoSensing_videoOn', inputs: {ATTRIBUTE: [1, [10, 'motion']], SUBJECT: [1, [10, 'Stage']]}, fields: {}}});
+    assert.deepEqual(access.targets, [size, size, size, size], 'video motion of the stage reads no costume');
+    assert.equal(access.looks, false, 'stage-wide video motion does not wait for pictures');
+    access = analyze({m: {opcode: 'videoSensing_menu_SUBJECT', inputs: {}, fields: {SUBJECT: ['Stage', null]}, shadow: true}, a: {opcode: 'videoSensing_videoOn', inputs: {ATTRIBUTE: [1, [10, 'motion']], SUBJECT: [2, 'm']}, fields: {}}});
+    assert.deepEqual(access.targets, [size, size, size, size], 'the video subject shadow menu is constant even though its opcode does not end in menu');
+    access = analyze({r: {opcode: 'data_variable', inputs: {}, fields: {VAR: ['choice', 'v_choice']}}, a: {opcode: 'videoSensing_videoOn', inputs: {ATTRIBUTE: [1, [10, 'motion']], SUBJECT: [2, 'r']}, fields: {}}});
+    assert.deepEqual(access.targets, [size, outline, size, size], 'a dynamic video subject can be this sprite');
+
+    console.log('needs: the sprites whose pictures a script can read');
+}
+
+
+// 1d. The loader follows project target order when it marks costumes, not names or layer order.
+{
+    const costume = name => ({name, dataFormat: 'svg', assetId: name, md5ext: `${name}.svg`, rotationCenterX: 0, rotationCenterY: 0, bitmapResolution: 1});
+    const target = (name, blocks = {}, isStage = name === 'Stage', visible = isStage) => ({
+        isStage, name, variables: {}, lists: {}, broadcasts: {}, blocks, comments: {}, currentCostume: 0,
+        costumes: [costume(name)], sounds: [], volume: 100, layerOrder: 0, visible
+    });
+    const project = {
+        targets: [
+            target('Stage'),
+            target('One', {
+                m: {opcode: 'sensing_touchingobjectmenu', inputs: {}, fields: {TOUCHINGOBJECTMENU: ['Two', null]}, shadow: true},
+                a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [2, 'm']}, fields: {}, topLevel: true}
+            }),
+            target('Two'),
+            target('Three'),
+            target('Four', {}, false, true)
+        ],
+        monitors: [], extensions: [], meta: {semver: '3.0.0'}
+    };
+    const renderer = createFallbackRenderer(null), specs = [];
+    const addCostume = renderer.addCostume.bind(renderer);
+    renderer.addCostume = async (id, spec) => (specs[id] = spec.script, addCostume(id, spec));
+    const wasm = name => new Uint8Array(readFileSync(new URL(`../../dist/${name}.wasm`, import.meta.url)));
+    const result = await loadProjectData({
+        projectBytes: new TextEncoder().encode(JSON.stringify(project)), assetBytes: async () => null,
+        rtBytes: wasm('rt'), bwcBytes: wasm('bwc'), renderer, audio: new HostAudio({headless: true}), env: {}
+    });
+    assert.deepEqual(specs, [true, true, true, false, true], 'script costumes and the first visible costumes open, a hidden unread costume does not');
+    assert.deepEqual(result.pictureAccess.targets, [PICTURE_SIZE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE | PICTURE_OUTLINE, PICTURE_SIZE, PICTURE_SIZE]);
+    result.runtime.dispose();
+
+    // Visibility opening is only for projects the project-wide check already treats as picture
+    // readers. Even when the one constant touching question can never read a picture, the first
+    // visible costume follows the old path; a project without those blocks stays fully lazy.
+    const loadSpecs = async project => {
+        const renderer = createFallbackRenderer(null), specs = [];
+        const addCostume = renderer.addCostume.bind(renderer);
+        renderer.addCostume = async (id, spec) => (specs[id] = spec.script, addCostume(id, spec));
+        const result = await loadProjectData({
+            projectBytes: new TextEncoder().encode(JSON.stringify(project)), assetBytes: async () => null,
+            rtBytes: wasm('rt'), bwcBytes: wasm('bwc'), renderer, audio: new HostAudio({headless: true}), env: {}
+        });
+        result.runtime.dispose();
+        return {specs, result};
+    };
+    const plainProject = {targets: [target('Stage'), target('One', {}, false, true)], monitors: [], extensions: [], meta: {semver: '3.0.0'}};
+    const plain = await loadSpecs(plainProject);
+    assert.deepEqual(plain.specs, [false, false], 'a project with no picture-reading block opens no costume ahead');
+    const missingProject = {
+        targets: [target('Stage'), target('One', {a: {opcode: 'sensing_touchingobject', inputs: {TOUCHINGOBJECTMENU: [1, [10, 'missing']]}, fields: {}}}, false, true)],
+        monitors: [], extensions: [], meta: {semver: '3.0.0'}
+    };
+    const missing = await loadSpecs(missingProject);
+    assert.equal(missing.result.pictureAccess.looks, false, 'the constant missing object itself reads no picture');
+    assert.deepEqual(missing.specs, [true, true], 'the first visible pictures still open where the project-wide path used to open everything');
+    console.log('needs: the loader marks costumes by project target order');
+}
+
 // 2. A renderer told the project has neither effects nor pen compiles neither shader.
 {
     const fake = createGL(), gl = fake.gl, m = fake.methods;
@@ -139,6 +267,43 @@ const hasSingle = source => /#define SINGLE\b/.test(source);
     renderer.dispose();
     for (const [, set] of fake.live) assert.equal(set.size, 0, 'everything the renderer made is deleted');
     console.log('needs: the shaders a project does not use are not compiled, and are dropped with it');
+}
+
+
+// 2b. Only the costumes marked readable by scripts are parsed and opened before the start; the rest
+// stay closed for the idle loader or the frame that first shows them.
+{
+    const fake = createGL();
+    globalThis.Image ??= class {
+        constructor () { this.naturalWidth = 0; this.naturalHeight = 0; }
+        removeAttribute () {}
+    };
+    const store = new CostumeStore(fake.gl);
+    store.lazy = true;
+    const opened = [];
+    store.open = costume => {
+        store.closed.delete(costume);
+        costume.imageLoaded = true;
+        store.unready.delete(costume);
+        opened.push(costume.id);
+        return Promise.resolve();
+    };
+    let normalized = 0;
+    const normalize = store._normalizeSvg.bind(store);
+    store._normalizeSvg = text => (normalized++, normalize(text));
+    const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>');
+    const spec = script => ({bytes, dataFormat: 'svg', cx: 5, cy: 5, res: 1, worn: false, script});
+    await store.addCostume(0, spec(false));
+    await store.addCostume(1, spec(true));
+    assert.equal(store.costumes[0].script, false);
+    assert.equal(store.costumes[1].script, true);
+    assert.equal(store.closed.has(store.costumes[0]), true, 'an unread costume is left closed');
+    assert.equal(store.closed.has(store.costumes[1]), true, 'a script-readable costume is still opened by the loader, not inside addCostume');
+    assert.equal(normalized, 1, 'only the script-readable SVG was normalized while it was added');
+    await store.openScript();
+    assert.deepEqual(opened, [1], 'the start waits only for the costume scripts can read');
+    store.dispose();
+    console.log('needs: costume opening follows the per-sprite analysis');
 }
 
 // 3. Told nothing, a line still makes its program and an effect mix still makes the fallback.
