@@ -13,6 +13,7 @@ import {pathToFileURL} from 'node:url';
 import {serveDist} from './startup-server.mjs';
 
 const require = createRequire(new URL('../pixeldiff/package.json', import.meta.url));
+const PNG = require('pngjs').PNG;
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const zipRequire = createRequire(new URL('../../web/package.json', import.meta.url));
 const jszipModule = zipRequire('@turbowarp/jszip');
@@ -218,7 +219,38 @@ const unpackZip = async (zipFile, directory) => {
     }
 };
 
-const measureOne = async (browser, url, closeServer) => {
+// The stage as the compositor shows it right after the first frame: what share of its pixels
+// is not the plain white backing. A first frame missing its costumes is nearly all white;
+// the reference packager's first frame of the same scene is the comparison.
+const captureStage = async (page, capturePath) => {
+    const rect = await page.evaluate(() => {
+        let best = null;
+        for (const canvas of document.querySelectorAll('canvas')) {
+            const box = canvas.getBoundingClientRect();
+            const area = box.width * box.height;
+            if (area > 1000 && (!best || area >= best.area)) best = {area, x: box.x, y: box.y, width: box.width, height: box.height};
+        }
+        return best;
+    });
+    if (!rect) return null;
+    const clip = {
+        x: Math.max(0, rect.x), y: Math.max(0, rect.y),
+        width: Math.min(rect.width, 640 - Math.max(0, rect.x)),
+        height: Math.min(rect.height, 480 - Math.max(0, rect.y)),
+    };
+    if (clip.width < 20 || clip.height < 20) return null;
+    const png = PNG.sync.read(await page.screenshot({clip}));
+    let ink = 0;
+    const total = png.width * png.height;
+    for (let at = 0; at < png.data.length; at += 4) {
+        const r = png.data[at], g = png.data[at + 1], b = png.data[at + 2];
+        if (r < 240 || g < 240 || b < 240) ink++;
+    }
+    writeFileSync(capturePath, PNG.sync.write(png));
+    return Math.round(ink / total * 10000) / 10000;
+};
+
+const measureOne = async (browser, url, closeServer, capturePath = null) => {
     const context = await browser.newContext({viewport: {width: 640, height: 480}, locale: 'en-US'});
     try {
         await context.addInitScript(probeSource);
@@ -250,7 +282,15 @@ const measureOne = async (browser, url, closeServer) => {
             })).catch(String)));
             throw error;
         }
-        return await page.evaluate(() => {
+        let firstFrameInk = null;
+        if (capturePath) {
+            try {
+                firstFrameInk = await captureStage(page, capturePath);
+            } catch (error) {
+                console.error(`[capture] ${error.message}`);
+            }
+        }
+        const measured = await page.evaluate(() => {
             const probe = window.__packagedProbe;
             const perf = {};
             for (const entry of performance.getEntriesByType('measure')) {
@@ -265,6 +305,8 @@ const measureOne = async (browser, url, closeServer) => {
                 perf,
             };
         });
+        if (firstFrameInk !== null) measured.firstFrameInk = firstFrameInk;
+        return measured;
     } finally {
         await context.close();
         if (closeServer) await closeServer();
