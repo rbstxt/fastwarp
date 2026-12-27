@@ -22,6 +22,9 @@ const DIRECT_LINE_STREAK = 3; // repeated clear-and-redraw frames before direct 
 const DIRECT_ACCUMULATE_STREAK = 3;
 const DIRECT_ACCUMULATE_MAX_LINES = 2048;
 const DIRECT_ACCUMULATE_COST = 400000;
+const DIRECT_MIXED_STREAK = 3;
+const DIRECT_MIXED_MAX_BATCHES = 8;
+const DIRECT_MIXED_MAX_BYTES = 1024 * 1024;
 const GATHER_BYTES = 32 + (1024 * 12), GATHERED = 8; // as in rt.blood; the words before the list
 const INSTANCE_STRIDE = 32;
 const STAMPS_AT_ONCE = 4096;
@@ -432,6 +435,8 @@ class Renderer {
         this._penDirectStreak = 0;
         this._penOverlayDeferred = null;
         this._penOverlayStreak = 0;
+        this._penMixedDeferred = null;
+        this._penMixedStreak = 0;
         this.penWaiting = false;
         this._calm = null;
         this._clearQuery = null;
@@ -978,6 +983,7 @@ class Renderer {
         this._penDirectStreak = 0;
         this._penOverlayDeferred = null;
         this._penOverlayStreak = 0;
+        this._discardPenMixed();
         if (this._calm && this._calm.tex) {
             if (!this._lost) {
                 gl.deleteTexture(this._calm.tex);
@@ -1012,6 +1018,7 @@ class Renderer {
     _setHQ (hq, initial = false) {
         this.stale = true;
         if (!initial) {
+            this._materializePenMixed();
             this._materializePenDeferred();
             this._materializePenOverlay();
         }
@@ -1053,6 +1060,7 @@ class Renderer {
             this._batch = null;
         }
         if (rt) {
+            this._discardPenMixed();
             if (this._penPackPtr) rt.rt_free(this._penPackPtr);
             if (this._gather) {
                 const pack = this._memoryViews(rt.memory).u32[(this._gather >>> 2) + 5];
@@ -1255,11 +1263,12 @@ class Renderer {
         const runCount = v.u32[ci + 7];
         const cleared = v.i32[ci + 9];
         if (!cleared && !runCount) {
-            this._materializePenDeferred();
-            this._materializePenOverlay();
+            // Keep deferred pen drawing as it is until something really needs a texture or a frame
+            // is drawn. Materializing it while the whole scene is unchanged would be invisible work.
             return true;
         }
         if (cleared && !runCount) {
+            this._discardPenMixed();
             this._penDeferred = null;
             this._penDirectStreak = 0;
             this._penOverlayDeferred = null;
@@ -1290,13 +1299,22 @@ class Renderer {
         else if (this._penSettled) return true;
 
         const lineCount0 = v.u32[ci + 1];
-        const lineOnly = !v.u32[ci + 4] && this._penRunsAreLines(v, ci);
+        const stampCount0 = v.u32[ci + 4];
+        const lineOnly = !stampCount0 && this._penRunsAreLines(v, ci);
         if (cleared) {
             this._penOverlayDeferred = null;
             this._penOverlayStreak = 0;
         } else if (plan !== 0 || !lineOnly) {
             this._materializePenOverlay();
             this._penOverlayStreak = 0;
+        }
+
+        if (plan === 0 && (this._penMixedDeferred || stampCount0)) {
+            this._penMixedStreak++;
+            if ((this._penMixedDeferred || this._penMixedStreak >= DIRECT_MIXED_STREAK) &&
+                this._appendPenMixed(v, ci, !!cleared)) return true;
+        } else {
+            this._penMixedStreak = 0;
         }
 
         let startRun = 0, skipPartial = 0;
@@ -1352,6 +1370,7 @@ class Renderer {
             this.penEmpty = false;
             return true;
         }
+        this._materializePenMixed();
         this._materializePenDeferred();
         this._materializePenOverlay();
 
@@ -1467,6 +1486,192 @@ class Renderer {
         this.forgetLook();
         this.penSilDirty = true;
         this.penEmpty = false;
+    }
+
+    _penMixedCost (v, ci, zoom, fresh) {
+        if (this.penDirect === false || zoom !== 1) return Infinity;
+        const lineCount = v.u32[ci + 1], stampCount = v.u32[ci + 4], runCount = v.u32[ci + 7];
+        if (!runCount || (!lineCount && !stampCount)) return Infinity;
+        if (lineCount && !this._penLinesOpaque(v.f32, v.u32[ci] >>> 2, lineCount)) return Infinity;
+        const f32 = v.f32, scale = (this.penQuality * zoom) ** 2;
+        let at = v.u32[ci + 3] >>> 2, stampArea = 0;
+        for (let i = 0; i < stampCount; i++, at += 16) {
+            // A translucent stamp over another translucent edge rounds differently through RGBA8.
+            // NaN is opaque in convertEffects, so only a positive ghost value is unsafe here.
+            if (f32[at + 12] > 0) return Infinity;
+            const costume = this.costumes.costumes[Math.round(f32[at])];
+            if (!costume) return Infinity;
+            const size = Math.abs(f32[at + 4]) / 100;
+            stampArea += costume.width * costume.height * size * size * scale;
+        }
+        // A clear-and-redraw batch is the whole layer for one frame only: direct drawing it once is
+        // already cheaper than drawing it into a texture and then drawing that texture. Cost limits
+        // matter only when non-clearing commands accumulate and are replayed.
+        if (fresh) return 0;
+        let cost = stampCount * 30000 + stampArea;
+        if (lineCount) {
+            const lines = this._penOverlayCost(v, ci, zoom);
+            if (!isFinite(lines)) return Infinity;
+            cost += lines;
+        }
+        return cost;
+    }
+
+    _copyPenBatch (v, ci, cost) {
+        const lineCount = v.u32[ci + 1], stampCount = v.u32[ci + 4], runCount = v.u32[ci + 7];
+        const lineBytes = lineCount * 32, stampBytes = stampCount * 64, runBytes = runCount * 12;
+        const bytes = lineBytes + stampBytes + runBytes;
+        if (!bytes || bytes > DIRECT_MIXED_MAX_BYTES) return null;
+        const lineSrc = v.u32[ci], stampSrc = v.u32[ci + 3], runSrc = v.u32[ci + 6];
+        const ptr = this.rt.rt_alloc(bytes) >>> 0;
+        if (!ptr) return null;
+        v = this._memoryViews(this.rt.memory);
+        const u8 = v.u8, stampPtr = ptr + lineBytes, runPtr = stampPtr + stampBytes;
+        if (lineBytes) u8.set(u8.subarray(lineSrc, lineSrc + lineBytes), ptr);
+        if (stampBytes) u8.set(u8.subarray(stampSrc, stampSrc + stampBytes), stampPtr);
+        if (runBytes) u8.set(u8.subarray(runSrc, runSrc + runBytes), runPtr);
+        return {ptr, bytes, linePtr: ptr, stampPtr, runPtr, lineCount, stampCount, runCount, lineBase: 0, cost};
+    }
+
+    _appendPenMixed (v, ci, cleared) {
+        const zoom = this._penDirectZoom();
+        if (!cleared && this._penMixedDeferred && this._penMixedDeferred.blank) {
+            // As in ttw, a non-clearing pen command after a clear-and-redraw frame first makes the
+            // full texture; only the small accumulation that follows stays direct.
+            this._materializePenMixed();
+        }
+        const cost = this._penMixedCost(v, ci, zoom, cleared);
+        if (!isFinite(cost)) return false;
+        if (!cleared && !this._penMixedDeferred && cost > DIRECT_ACCUMULATE_COST / 3) return false;
+        const batch = this._copyPenBatch(v, ci, cost);
+        if (!batch) return false;
+        if (cleared) {
+            // The clear erases deferred lines too; drawing them into a texture first would be waste.
+            this._penDeferred = null;
+            this._penDirectStreak = 0;
+            this._penOverlayDeferred = null;
+            this._penOverlayStreak = 0;
+        } else {
+            this._materializePenDeferred();
+            this._materializePenOverlay();
+        }
+        let mixed = this._penMixedDeferred;
+        if (mixed && cleared) {
+            this._freePenMixedBatches(mixed);
+            mixed = null;
+            this._penMixedDeferred = null;
+        }
+        if (!mixed) {
+            mixed = {
+                batches: [], cost: 0, lineCount: 0, stampCount: 0,
+                blank: cleared,
+                baseEmpty: cleared ? true : this.penEmpty
+            };
+            this._penMixedDeferred = mixed;
+        }
+        mixed.batches.push(batch);
+        mixed.cost += cost;
+        mixed.lineCount += batch.lineCount;
+        mixed.stampCount += batch.stampCount;
+        this._penMixedStreak = DIRECT_MIXED_STREAK;
+        this.penChanged = this.drew = true;
+        this.forgetLook();
+        this.penSilDirty = true;
+        this.penEmpty = false;
+        if (mixed.cost > DIRECT_ACCUMULATE_COST || mixed.batches.length > DIRECT_MIXED_MAX_BATCHES) this._materializePenMixed();
+        return true;
+    }
+
+    _freePenMixedBatches (mixed) {
+        if (this.rt) for (const batch of mixed.batches) this.rt.rt_free(batch.ptr);
+        mixed.batches.length = 0;
+    }
+
+    _discardPenMixed () {
+        const mixed = this._penMixedDeferred;
+        if (!mixed) return;
+        this._penMixedDeferred = null;
+        this._penMixedStreak = 0;
+        this._freePenMixedBatches(mixed);
+    }
+
+    _uploadMixedLines (mixed) {
+        if (!mixed.lineCount) return;
+        if (!this.lineDataBuffer) this._initLine();
+        const gl = this.gl;
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineDataBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, mixed.lineCount * LINE_BYTES, gl.STREAM_DRAW);
+        let base = 0;
+        for (const batch of mixed.batches) {
+            batch.lineBase = base;
+            if (batch.lineCount) {
+                const v = this._memoryViews(this.rt.memory);
+                gl.bufferSubData(gl.ARRAY_BUFFER, base * LINE_BYTES, v.f32, batch.linePtr >>> 2, batch.lineCount * FLOATS_PER_LINE);
+                base += batch.lineCount;
+            }
+        }
+    }
+
+    _replayPenMixed (mixed, flipY, directZoom) {
+        this._uploadMixedLines(mixed);
+        let usedStamps = false;
+        for (const batch of mixed.batches) {
+            let v = this._memoryViews(this.rt.memory);
+            for (let r = 0, at = batch.runPtr >>> 2; r < batch.runCount; r++, at += 3) {
+                const first = v.u32[at + 1], count = v.u32[at + 2];
+                if (!count) continue;
+                if (v.u32[at] === 0) {
+                    if (batch.lineCount) this._drawLines(batch.lineBase + first, count, flipY, directZoom);
+                } else {
+                    usedStamps = true;
+                    this._drawStamps(batch.stampPtr, first, count, flipY < 0);
+                    v = this._memoryViews(this.rt.memory);
+                }
+            }
+        }
+        return usedStamps;
+    }
+
+    _drawPenMixedDirect (fbScaleX, fbScaleY) {
+        const mixed = this._penMixedDeferred;
+        if (!mixed) return;
+        this.flush();
+        if (!mixed.blank && !mixed.baseEmpty) {
+            this._drawPenLayer(fbScaleX, fbScaleY);
+            this.flush();
+        }
+        const px = this._placeX, py = this._placeY, ox = this._placeOx, oy = this._placeOy;
+        this._replayPenMixed(mixed, -1, 1);
+        this._placeX = px; this._placeY = py; this._placeOx = ox; this._placeOy = oy;
+    }
+
+    _materializePenMixed () {
+        const mixed = this._penMixedDeferred;
+        if (!mixed) return false;
+        this._penMixedDeferred = null;
+        this._penMixedStreak = 0;
+        if (this._lost || !this.penFramebuffer) {
+            this._freePenMixedBatches(mixed);
+            return true;
+        }
+        const px = this._placeX, py = this._placeY, ox = this._placeOx, oy = this._placeOy;
+        const gl = this.gl;
+        this._unbindPen();
+        this._bindFramebuffer(this.penFramebuffer);
+        this._setViewport(this.penWidth, this.penHeight);
+        if (mixed.blank) {
+            this._setClearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+        const usedStamps = this._replayPenMixed(mixed, 1, 0);
+        if (usedStamps && this.penDepth) gl.invalidateFramebuffer(gl.FRAMEBUFFER, this._depthAttachment);
+        this._bindFramebuffer(null);
+        this._placeX = px; this._placeY = py; this._placeOx = ox; this._placeOy = oy;
+        this._freePenMixedBatches(mixed);
+        this.penSilDirty = true;
+        this.penEmpty = false;
+        this._penSettled = false;
+        return true;
     }
 
     _uploadOverlayLines (overlay) {
@@ -1666,12 +1871,12 @@ class Renderer {
         this.drawStats.drawCalls++;
     }
 
-    _drawStamps (stampsPtr, first, count) {
+    _drawStamps (stampsPtr, first, count, direct = false) {
         const q = this.penQuality, halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         const invPenW = 1 / this.penWidth, invPenH = 1 / this.penHeight;
         // The stamp viewport + ortho projection algebraically cancels to a single per-run clip transform.
         this._placeX = (2 * q) * invPenW;
-        this._placeY = (-2 * q) * invPenH;
+        this._placeY = ((direct ? 2 : -2) * q) * invPenH;
         this._placeOx = ((this.stageWidth * q) * invPenW) - 1;
         this._placeOy = ((this.stageHeight * q) * invPenH) - 1;
         for (let at = first, end = first + count; at < end; at += STAMPS_AT_ONCE) {
@@ -1951,6 +2156,7 @@ class Renderer {
         // Afterwards only: room for the pen commands can make the memory grow, and views of before see nothing.
         // The browser keeps showing the last picture as long as nothing is drawn.
         if (this._unchanged(targetPtrs) && !this.stale && !this.penChanged) return true;
+        const penAdvanced = this.penChanged;
         this.stale = this.penChanged = false;
         this.drew = true;
 
@@ -1995,7 +2201,21 @@ class Renderer {
         if (first < stage || !covered) {
             if (this.video) this.video.draw(fbScaleX, fbScaleY);
             const directZoom = this._penDirectZoom();
-            if (this._penDeferred && directZoom) {
+            if (!penAdvanced && (this._penMixedDeferred || this._penDeferred || this._penOverlayDeferred)) {
+                // The pen did not change in this frame. As in ttw, prefer the reusable texture to
+                // replaying deferred commands; materialize only now that a frame is really drawn.
+                // Finish the backdrop on the canvas first: stamp materialization uses the same batch.
+                this.flush();
+                this._materializePenMixed();
+                this._materializePenDeferred();
+                this._materializePenOverlay();
+                this._setViewport(this.canvas.width, this.canvas.height);
+            }
+            if (this._penMixedDeferred && directZoom === 1) {
+                // Mixed pen commands keep their order behind the sprites too, but stamps are only
+                // exact at the pen layer's own pixel grid.
+                this._drawPenMixedDirect(fbScaleX, fbScaleY);
+            } else if (this._penDeferred && directZoom) {
                 // The batch is ordered. Finish everything below the pen, draw the lines in place,
                 // then let the sprites above it batch as usual.
                 this.flush();
@@ -2008,7 +2228,9 @@ class Renderer {
                 }
                 this._drawPenOverlay(-1, directZoom);
             } else {
-                if (this._penDeferred || this._penOverlayDeferred) {
+                if (this._penMixedDeferred || this._penDeferred || this._penOverlayDeferred) {
+                    this.flush();
+                    this._materializePenMixed();
                     this._materializePenDeferred();
                     this._materializePenOverlay();
                     this._setViewport(this.canvas.width, this.canvas.height);
@@ -2087,6 +2309,7 @@ class Renderer {
 
     _updatePenSilhouette () {
         if (this._lost || !this.penSilDirty) return;
+        this._materializePenMixed();
         this._materializePenDeferred();
         this._materializePenOverlay();
         const gl = this.gl;
@@ -2519,6 +2742,8 @@ class Renderer {
         this._penDirectStreak = 0;
         this._penOverlayDeferred = null;
         this._penOverlayStreak = 0;
+        this._penMixedDeferred = null;
+        this._penMixedStreak = 0;
         this._batch = new Batch(this, rt);
     }
 
@@ -2633,6 +2858,7 @@ class Renderer {
         this._penDirectStreak = 0;
         this._penOverlayDeferred = null;
         this._penOverlayStreak = 0;
+        this._discardPenMixed();
         this.penWaiting = false;
         this._forgetSeen();
         this._queryStates.clear();

@@ -6,7 +6,9 @@ import {createRenderer} from '/web/render/index.js';
 const wait = () => new Promise(resolve => setTimeout(resolve, 0));
 
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80" viewBox="0 0 80 80"><rect width="80" height="80" fill="#2a7"/></svg>';
+const stampSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40" viewBox="0 0 60 40"><rect width="18" height="40" fill="#d21"/><circle cx="45" cy="10" r="9" fill="#14d"/><rect x="24" y="26" width="32" height="10" fill="#dc0"/></svg>';
 const bytes = new TextEncoder().encode(svg);
+const stampBytes = new TextEncoder().encode(stampSvg);
 
 const makeLine = (i, phase) => {
     const x0 = -220 + ((i * 53 + phase * 71) % 440);
@@ -21,6 +23,26 @@ const makeLine = (i, phase) => {
         x1: x0 + Math.cos(angle) * length,
         y1: y0 + Math.sin(angle) * length
     };
+};
+
+const makeStamp = (i, phase) => ({
+    type: 'stamp',
+    costume: 1,
+    x: -170 + ((i * 83 + phase * 29) % 340),
+    y: -130 + ((i * 47 + phase * 37) % 260),
+    direction: 25 + ((i * 41 + phase * 13) % 110),
+    size: 70 + (i % 3) * 25,
+    rotationStyle: 0,
+    effects: [0, 0, 0, 0, 0, 0, 0]
+});
+
+const mixedOps = phase => {
+    const ops = [];
+    for (let i = 0; i < 8; i++) {
+        ops.push(makeLine(i + 3, phase));
+        if (i % 3 === 0) ops.push(makeStamp(i, phase));
+    }
+    return ops;
 };
 
 const moveIntoRuntime = (setup, memory, clear) => {
@@ -51,9 +73,11 @@ const createSide = async (canvas, direct) => {
     const renderer = createRenderer(canvas, {width: 480, height: 360, hq: false});
     if (!direct) renderer.penDirect = false;
     await renderer.addCostume(0, {bytes, dataFormat: 'svg', cx: 40, cy: 40});
-    const costume = renderer.costumes.costumes[0];
-    for (let i = 0; i < 200 && !costume.imageLoaded; i++) await wait();
-    if (!costume.imageLoaded) throw new Error('costume did not load');
+    await renderer.addCostume(1, {bytes: stampBytes, dataFormat: 'svg', cx: 30, cy: 20});
+    for (const costume of [renderer.costumes.costumes[0], renderer.costumes.costumes[1]]) {
+        for (let i = 0; i < 200 && !costume.imageLoaded; i++) await wait();
+        if (!costume.imageLoaded) throw new Error('costume did not load');
+    }
     const targetSpecs = [
         {costume: 0, x: 0, y: 0, direction: 90, size: 100, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true, isStage: true},
         {costume: 0, x: 20, y: -10, direction: 90, size: 170, rotationStyle: 0, effects: [0, 0, 0, 0, 0, 0, 0], visible: true}
@@ -88,7 +112,7 @@ window.penDirectTest = async () => {
             side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
             side.renderer.rt.rt_cmd_reset();
         }
-        frames.push({phase, clear, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+        frames.push({phase, clear, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count, mixed: direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length});
     };
     const drawBoth = phase => drawOps(Array.from({length: 32}, (_, i) => makeLine(i, phase)), true, phase);
 
@@ -123,7 +147,7 @@ window.penDirectTest = async () => {
         side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
         side.renderer.rt.rt_cmd_reset();
     }
-    frames.push({phase: 'accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+    frames.push({phase: 'accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count, mixed: direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length});
     const accumulatedDiff = compareCanvases(normalCanvas, directCanvas);
     const deferredAfterAccumulate = direct.renderer._penDeferred;
 
@@ -141,7 +165,7 @@ window.penDirectTest = async () => {
         side.renderer.drawFrame(side.memory, side.cmd, side.ptrs);
         side.renderer.rt.rt_cmd_reset();
     }
-    frames.push({phase: 'resized-accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count});
+    frames.push({phase: 'resized-accumulate', clear: false, deferred: direct.renderer._penDeferred && direct.renderer._penDeferred.count, overlay: direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count, mixed: direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length});
     const resizedDiff = compareCanvases(normalCanvas, directCanvas);
 
     drawBoth(10);
@@ -166,16 +190,38 @@ window.penDirectTest = async () => {
     drawOps(accumulating(23), false, 'overlay4');
     const overlayMoreDiff = compareCanvases(normalCanvas, directCanvas);
     const overlayAfterAppend = direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count;
+    drawOps([], false, 'overlay-still');
+    const overlayAfterStill = direct.renderer._penOverlayDeferred && direct.renderer._penOverlayDeferred.count;
+    normal.renderer.stale = direct.renderer.stale = true;
     drawOps([], false, 'overlay-quiet');
     const overlayQuietDiff = compareCanvases(normalCanvas, directCanvas);
     const overlayAfterQuiet = direct.renderer._penOverlayDeferred;
+
+    // Lines and stamps in alternating runs defer as one ordered pen queue. The first non-clearing
+    // frame makes the full texture and starts a small accumulation, as ttw does.
+    drawOps(mixedOps(30), true, 'mixed1');
+    drawOps(mixedOps(31), true, 'mixed2');
+    drawOps(mixedOps(32), true, 'mixed3');
+    const mixedDiff = compareCanvases(normalCanvas, directCanvas);
+    const mixedAfterStart = direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length;
+    drawOps(mixedOps(33), false, 'mixed-add1');
+    drawOps(mixedOps(34), false, 'mixed-add2');
+    const mixedMoreDiff = compareCanvases(normalCanvas, directCanvas);
+    const mixedAfterAppend = direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length;
+    drawOps([], false, 'mixed-still');
+    const mixedAfterStill = direct.renderer._penMixedDeferred && direct.renderer._penMixedDeferred.batches.length;
+    normal.renderer.stale = direct.renderer.stale = true;
+    drawOps([], false, 'mixed-quiet');
+    const mixedQuietDiff = compareCanvases(normalCanvas, directCanvas);
+    const mixedAfterQuiet = direct.renderer._penMixedDeferred;
 
     normal.renderer.dispose();
     direct.renderer.dispose();
     return {
         frames, directDiff, readbackDiff, restartedDiff, translucentDiff, accumulatedDiff, repeatDiff, resizedDiff, zoomedDiff, erasedDiff, overlayDiff, overlayMoreDiff, overlayQuietDiff,
+        mixedDiff, mixedMoreDiff, mixedQuietDiff, mixedAfterStart, mixedAfterAppend, mixedAfterStill, mixedAfterQuiet,
         deferredAfterClear, deferredAfterColorRead, deferredAfterRestart, deferredAfterTranslucent,
-        deferredAfterAccumulate, deferredAfterZoomed, deferredAfterErase, overlayAfterStart, overlayAfterAppend, overlayAfterQuiet
+        deferredAfterAccumulate, deferredAfterZoomed, deferredAfterErase, overlayAfterStart, overlayAfterAppend, overlayAfterStill, overlayAfterQuiet
     };
 };
 </script>

@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 
 globalThis.window = globalThis;
 new Function(readFileSync(new URL('../../tools/conform/replay-page.js', import.meta.url), 'utf8'))();
-const { stateHash, stateText, fnv1aBytes } = window.Replay;
+const { stateHash, stateText, fnv1aBytes, bwListView } = window.Replay;
 
 const sprite = (over = {}) => ({
   stage: false, original: true, name: 'Cat', x: 10, y: -5, direction: 90, size: 100, costume: 0,
@@ -39,6 +39,60 @@ assert.ok(stateText([stage(), sprite()]).startsWith('stage\x1fStage\x1f0'));
 const long = Array.from({ length: 10001 }, (_, i) => i);
 const longText = stateText([stage({ lists: [['big', long]] }), sprite()]);
 assert.ok(longText.includes('big#10001#' + Array.from({ length: 1000 }, (_, i) => String(Math.floor(i * (10001 / 1000)))).join('\x1e')));
+
+const virtualList = length => {
+  const entry = { name: 'big' };
+  const reads = [];
+  const target = {
+    listLength: e => {
+      assert.equal(e, entry);
+      return length;
+    },
+    readListItems: (e, first = 0, count = Infinity) => {
+      assert.equal(e, entry);
+      const n = Math.max(0, Math.min(length - first, count));
+      reads.push([first, n]);
+      return Array.from({ length: n }, (_, i) => first + i);
+    },
+  };
+  return { entry, reads, target };
+};
+const sampledText = length => {
+  const count = length <= 10000 ? length : 1000;
+  const step = length / 1000;
+  const values = Array.from({ length: count }, (_, i) => String(length <= 10000 ? i : Math.floor(i * step)));
+  return `big#${length}#${values.join('\x1e')}`;
+};
+const viewState = length => {
+  const v = virtualList(length);
+  const view = bwListView(v.target, v.entry);
+  return { text: stateText([stage({ lists: [['big', view]] }), sprite()]), reads: v.reads };
+};
+for (const length of [9999, 10000, 10001]) {
+  const r = viewState(length);
+  const arrayText = stateText([stage({ lists: [['big', Array.from({ length }, (_, i) => i)]] }), sprite()]);
+  assert.equal(r.text, arrayText, `boundary ${length} matches the copied-array state text`);
+  assert.ok(r.text.includes(sampledText(length)), `boundary ${length} keeps the old state text`);
+  if (length <= 10000) assert.deepEqual(r.reads, [[0, length]], `boundary ${length} reads the whole short list once`);
+  else {
+    const positions = Array.from({ length: 1000 }, (_, i) => [Math.floor(i * (length / 1000)), 1]);
+    assert.deepEqual(r.reads, positions, `boundary ${length} reads only old sample positions`);
+  }
+}
+const hugeLength = 67108864;
+const huge = viewState(hugeLength);
+const hugePositions = Array.from({ length: 1000 }, (_, i) => [Math.floor(i * (hugeLength / 1000)), 1]);
+const hugeBacking = new Proxy({ length: hugeLength }, {
+  get: (target, key) => {
+    if (key === 'length') return hugeLength;
+    if (typeof key === 'string' && /^(0|[1-9]\d*)$/.test(key)) return Number(key);
+    return target[key];
+  },
+});
+assert.equal(huge.text, stateText([stage({ lists: [['big', hugeBacking]] }), sprite()]), 'virtual huge list matches indexed backing state text');
+assert.ok(huge.text.includes(sampledText(hugeLength)), 'virtual huge list keeps the old sampled state text');
+assert.deepEqual(huge.reads, hugePositions, 'virtual huge list reads exactly 1000 sampled items');
+assert.equal(huge.reads.reduce((n, r) => n + r[1], 0), 1000);
 console.log('replay-state: ok, snapshot hash', base);
 // The page's MessageChannel keeps Node alive; nothing else is pending.
 process.exit(0);

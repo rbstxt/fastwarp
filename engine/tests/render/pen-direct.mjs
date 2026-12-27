@@ -29,6 +29,9 @@ try {
         overlay: {max: result.overlayDiff.max, mean: result.overlayDiff.mean, over2: result.overlayDiff.over2, worst: result.overlayDiff.worst},
         overlayMore: {max: result.overlayMoreDiff.max, mean: result.overlayMoreDiff.mean, over2: result.overlayMoreDiff.over2, worst: result.overlayMoreDiff.worst},
         overlayQuiet: {max: result.overlayQuietDiff.max, over2: result.overlayQuietDiff.over2},
+        mixed: {max: result.mixedDiff.max, mean: result.mixedDiff.mean, over2: result.mixedDiff.over2, worst: result.mixedDiff.worst},
+        mixedMore: {max: result.mixedMoreDiff.max, mean: result.mixedMoreDiff.mean, over2: result.mixedMoreDiff.over2, worst: result.mixedMoreDiff.worst},
+        mixedQuiet: {max: result.mixedQuietDiff.max, over2: result.mixedQuietDiff.over2},
         deferred: {
             clear: result.deferredAfterClear,
             colorRead: result.deferredAfterColorRead,
@@ -39,7 +42,12 @@ try {
             erase: result.deferredAfterErase,
             overlayStart: result.overlayAfterStart,
             overlayAppend: result.overlayAfterAppend,
-            overlayQuiet: result.overlayAfterQuiet
+            overlayStill: result.overlayAfterStill,
+            overlayQuiet: result.overlayAfterQuiet,
+            mixedStart: result.mixedAfterStart,
+            mixedAppend: result.mixedAfterAppend,
+            mixedStill: result.mixedAfterStill,
+            mixedQuiet: result.mixedAfterQuiet
         }
     }));
     assert.deepEqual(errors, []);
@@ -52,8 +60,13 @@ try {
     assert.equal(result.deferredAfterErase, null, 'erase discards the deferred lines');
     assert.equal(result.overlayAfterStart, 6, 'small accumulated lines were deferred');
     assert.equal(result.overlayAfterAppend, 12, 'small accumulated lines append while deferred');
-    assert.equal(result.overlayAfterQuiet, null, 'a quiet frame materializes accumulated lines');
-    for (const key of ['directDiff', 'readbackDiff', 'restartedDiff', 'translucentDiff', 'accumulatedDiff', 'repeatDiff', 'resizedDiff', 'zoomedDiff', 'erasedDiff', 'overlayDiff', 'overlayMoreDiff', 'overlayQuietDiff']) {
+    assert.equal(result.overlayAfterStill, 12, 'an unchanged frame does not materialize accumulated lines');
+    assert.equal(result.overlayAfterQuiet, null, 'a drawn quiet frame materializes accumulated lines');
+    assert.equal(result.mixedAfterStart, 1, 'mixed lines and stamps were deferred');
+    assert.equal(result.mixedAfterAppend, 2, 'a small non-clearing mixed accumulation appends while deferred');
+    assert.equal(result.mixedAfterStill, 2, 'an unchanged frame does not materialize mixed pen drawing');
+    assert.equal(result.mixedAfterQuiet, null, 'a drawn quiet frame materializes mixed pen drawing');
+    for (const key of ['directDiff', 'readbackDiff', 'restartedDiff', 'translucentDiff', 'accumulatedDiff', 'repeatDiff', 'resizedDiff', 'zoomedDiff', 'erasedDiff', 'overlayDiff', 'overlayMoreDiff', 'overlayQuietDiff', 'mixedDiff', 'mixedMoreDiff', 'mixedQuietDiff']) {
         assert.ok(result[key].max <= 2, `${key} differs by ${result[key].max}`);
         assert.equal(result[key].over2, 0, `${key} has differences over 2`);
     }

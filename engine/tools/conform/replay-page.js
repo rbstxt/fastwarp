@@ -78,9 +78,13 @@
       : typeof v === 'string' ? (v !== '' && String(Number(v)) === v ? number(Number(v)) : v)
         : String(v);
   const items = list => {
-    if (list.length <= LONG_LIST) return list.map(value);
+    const read = typeof list.readItem === 'function' ? i => list.readItem(i) : i => list[i];
+    if (list.length <= LONG_LIST) {
+      if (Array.isArray(list)) return list.map(value);
+      return Array.from({ length: list.length }, (_, i) => value(read(i)));
+    }
     const step = list.length / LIST_SAMPLES;
-    return Array.from({ length: LIST_SAMPLES }, (_, i) => value(list[Math.floor(i * step)]));
+    return Array.from({ length: LIST_SAMPLES }, (_, i) => value(read(Math.floor(i * step))));
   };
   const byCodePoint = (x, y) => {
     const xi = x[Symbol.iterator](), yi = y[Symbol.iterator]();
@@ -380,12 +384,21 @@
   // ---- FastWarp's host runtime ---------------------------------------------------------------
 
   const ROTATION = ['all around', 'left-right', "don't rotate"];
+  const bwListView = (target, entry) => {
+    const length = target.listLength(entry);
+    if (length <= LONG_LIST) return target.readListItems(entry, 0, length);
+    return {
+      length,
+      readItem: index => target.readListItems(entry, index, 1)[0],
+    };
+  };
+
   const bwTargets = runtime => runtime.targets.map(t => {
     const effects = {};
     for (let i = 0; i < EFFECTS.length; i++) effects[EFFECTS[i]] = t.f64(40 + i * 8);
     const variables = [], lists = [];
     for (const v of t.info.variables || []) variables.push([v.name, t.readVariable(v)]);
-    for (const l of t.info.lists || []) lists.push([l.name, t.readListItems(l, 0, t.listLength(l))]);
+    for (const l of t.info.lists || []) lists.push([l.name, bwListView(t, l)]);
     return {
       stage: t.isStage,
       original: t.isOriginal,
@@ -585,7 +598,7 @@
     },
     seed,
     setTime: t => { virtualNow = t; },
-    stateText, stateHash, fnv1aBytes, line, timers, virtualTimers, runTimers, yieldToEventLoop,
+    stateText, stateHash, fnv1aBytes, line, timers, virtualTimers, runTimers, yieldToEventLoop, bwListView,
     async prepare (kind, recording, options = {}) {
       this.install();
       timers.clear();
