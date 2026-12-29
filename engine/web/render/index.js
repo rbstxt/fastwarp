@@ -17,7 +17,7 @@ const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
 const MOST_LINES = 200000; // sent to the GPU at once
 const GATHER_BYTES = 32 + (1024 * 12), GATHERED = 8; // as in rt.blood; the words before the list
-const INSTANCE_STRIDE = 32;
+const INSTANCE_STRIDE = 29;
 const STAMPS_AT_ONCE = 4096;
 const BG = [1, 1, 1, 1];
 
@@ -102,14 +102,16 @@ void main() {
 const INSTANCED_VERT = `#version 300 es
 precision highp float;
 uniform vec4 u_place;
+uniform highp float u_first;
 in vec2 a_texCoord;
 in vec4 a_modelA;
 in vec2 a_modelB;
 in vec4 a_uvRect;
 in vec4 a_fx0;
-in vec4 a_fx1;
+in vec3 a_fx1;
 in vec2 a_skinSize;
-in vec4 a_texture;
+in float a_tint;
+in uint a_packed;
 in vec4 a_part;
 in vec4 a_limit;
 out highp vec2 v_texCoord;
@@ -125,11 +127,13 @@ void main() {
     vec2 at = vec2(a_texCoord.x < 0.5 ? a_part.x : a_part.z, a_texCoord.y < 0.5 ? a_part.y : a_part.w);
     vec2 corner = vec2(0.5 - at.x, at.y - 0.5);
     vec2 world = a_modelA.xy * corner.x + a_modelA.zw * corner.y + a_modelB;
-    gl_Position = vec4(world * u_place.xy + u_place.zw, 1.0 - a_texture.z / 8192.0, 1.0); // later is nearer
+    int packed = int(a_packed);
+    // The order of the first picture of this draw plus the instance number.
+    gl_Position = vec4(world * u_place.xy + u_place.zw, 1.0 - (u_first + float(gl_InstanceID)) / 8192.0, 1.0); // later is nearer
     v_texCoord = at;
     v_uvRect = a_uvRect;
-    v_fx1 = a_fx1;
-    v_texture = a_texture;
+    v_fx1 = vec4(a_fx1, float((packed >> 4) & 511));
+    v_texture = vec4(float(packed & 15), a_tint, 0.0, float(packed >> 13));
     v_limit = a_limit;
     v_fx0 = a_fx0;
     v_skinSize = a_skinSize;
@@ -170,7 +174,7 @@ uniform highp int u_texelShift;
 in highp vec2 v_texCoord;
 flat in highp vec4 v_uvRect;
 flat in highp vec4 v_limit; // the texels of this costume: left, top, right, bottom
-flat in highp vec4 v_texture; // slot, tint green, order, texels across the page if one texel is taken as it is
+flat in highp vec4 v_texture; // slot, tint green, unused, texels across the page if one texel is taken as it is
 flat in vec4 v_fx1; // mosaic, brightness, ghost, mask
 flat in vec4 v_fx0; // color, fisheye, whirl, pixelate
 flat in vec2 v_skinSize;
@@ -425,12 +429,12 @@ class Renderer {
         gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
         // Shared quad geometry, exactly matching scratch-render's position/texture-coordinate pairs.
+        // Drawn as a triangle strip: the two triangles have the same vertices in the same order as the
+        // six-vertex list (v0,v1,v2 and v2,v1,v3).
         const quad = new Float32Array([
             -0.5, -0.5, 1, 0,
             0.5, -0.5, 0, 0,
             -0.5, 0.5, 1, 1,
-            -0.5, 0.5, 1, 1,
-            0.5, -0.5, 0, 0,
             0.5, 0.5, 0, 1
         ]);
         this.quadBuffer = gl.createBuffer();
@@ -558,8 +562,10 @@ class Renderer {
             for (const entry of entries) {
                 this._useProgram(entry.program);
                 gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
+                gl.uniform1f(entry.firstLoc, 1);
                 entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
-                gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, 1);
+                entry.first = 1;
+                gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, 1);
             }
             this._drawQuad(this._dummyTex, 1, 1, 0, 0, 0, 0, 0, 0);
         }
@@ -767,15 +773,18 @@ class Renderer {
             gl.vertexAttribPointer(location, size, gl.FLOAT, false, stride, start + (offset * 4));
             gl.vertexAttribDivisor(location, 1);
         };
-        attr(2, 4, 0);  // model m0,m1,m4,m5
-        attr(3, 2, 4);  // model m12,m13
-        attr(4, 4, 6);  // uv origin+size
-        attr(5, 4, 10); // color fisheye whirl pixelate
-        attr(6, 4, 14); // mosaic brightness ghost, effect bits, 256: one color
-        attr(7, 2, 18); // logical skin width/height
-        attr(8, 4, 20); // texture slot, tint green, order, texels across the page
-        attr(9, 4, 24); // part of the costume to draw
-        attr(10, 4, 28); // edges of the costume in the texture
+        attr(2, 4, 16); // model m0,m1,m4,m5
+        attr(3, 2, 20); // model m12,m13
+        attr(4, 4, 8);  // uv origin+size
+        attr(5, 4, 12); // color fisheye whirl pixelate
+        attr(6, 3, 24); // mosaic brightness ghost
+        attr(7, 2, 22); // logical skin width/height
+        attr(8, 1, 27); // tint green
+        attr(9, 4, 0);  // part of the costume to draw
+        attr(10, 4, 4); // edges of the costume in the texture
+        gl.enableVertexAttribArray(11);
+        gl.vertexAttribIPointer(11, 1, gl.UNSIGNED_INT, stride, start + (28 * 4)); // slot, mask, texels across the page
+        gl.vertexAttribDivisor(11, 1);
     }
 
     _startProgram (features) {
@@ -788,7 +797,7 @@ class Renderer {
             gl.attachShader(program, shader);
             gl.deleteShader(shader);
         }
-        ['a_texCoord', 'a_modelA', 'a_modelB', 'a_uvRect', 'a_fx0', 'a_fx1', 'a_skinSize', 'a_texture', 'a_part', 'a_limit']
+        ['a_texCoord', 'a_modelA', 'a_modelB', 'a_uvRect', 'a_fx0', 'a_fx1', 'a_skinSize', 'a_tint', 'a_part', 'a_limit', 'a_packed']
             .forEach((name, i) => gl.bindAttribLocation(program, i + 1, name));
         gl.linkProgram(program);
         return program;
@@ -815,8 +824,10 @@ class Renderer {
             program,
             ready: true,
             placeLoc: gl.getUniformLocation(program, 'u_place'),
+            firstLoc: gl.getUniformLocation(program, 'u_first'),
             skinLoc,
             skinUnit: -1,
+            first: NaN,
             px: NaN, py: NaN, ox: NaN, oy: NaN
         };
         if (this._batch) this._batch.programReady(features);
@@ -914,7 +925,7 @@ class Renderer {
         gl.uniformMatrix4fv(locations.u_modelMatrix, false, model);
         gl.uniform2f(locations.u_skinSize, this.penWidth, this.penHeight);
         gl.uniform1i(locations.u_skin, this._bindSpare(oldTexture, this.nearestSampler));
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this._bindFramebuffer(null);
     }
 
@@ -1354,7 +1365,7 @@ class Renderer {
         this._bindVertexArray(this.solidVAO);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.solidBuffer);
         gl.bufferData(gl.ARRAY_BUFFER, data, gl.STREAM_DRAW, from, count * SOLID_STRIDE);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         gl.colorMask(true, true, true, true);
         gl.depthMask(false);
         this.drawStats.drawCalls++;
@@ -1372,12 +1383,16 @@ class Renderer {
             gl.uniform4f(entry.placeLoc, this._placeX, this._placeY, this._placeOx, this._placeOy);
             entry.px = this._placeX; entry.py = this._placeY; entry.ox = this._placeOx; entry.oy = this._placeOy;
         }
+        if (entry.first !== first + 1) {
+            gl.uniform1f(entry.firstLoc, first + 1);
+            entry.first = first + 1;
+        }
         if ((features & SINGLE) !== 0 && entry.skinUnit !== unit) {
             gl.uniform1i(entry.skinLoc, unit);
             entry.skinUnit = unit;
         }
         this._instancesFrom(first);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
         this.drawStats.drawCalls++;
     }
 
@@ -1423,7 +1438,7 @@ class Renderer {
         gl.uniform2f(locations.u_skinSize, width, height);
         gl.uniform1i(locations.u_skin, this._bindSpare(texture, nearest ? this.nearestSampler : this.linearSampler));
         this._bindVertexArray(this.spriteVAO);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         this.drawStats.drawCalls++;
     }
 

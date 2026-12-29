@@ -5593,6 +5593,9 @@ const B_READY: u64 = 368        // u8×64 使えるプログラム
 const B_WANT: u64 = 432         // u8×64 欲しいプログラム
 const B_ANY_WANTED: u64 = 508
 const BATCH_UNITS: u64 = 14
+// 1 instance: 29 floats. part, limit, uvRect, fx0, modelA, modelB, skinSize, fx1 (x,y,z), tint,
+// then the packed texture word (slot: 4 bits, mask: 9 bits, texels across the page: 15 bits).
+const INSTANCE_BYTES: u64 = 116u64
 const BATCH_LIST: u32 = 1024u32
 const BATCH_SOLIDS: u32 = 4096u32
 const NONE: u32 = 0xffff_ffffu32
@@ -6322,38 +6325,34 @@ pub fn rt_batch(batch: u32, records: u32, from: u32, to: u32, stride: u32) -> u3
                     let rows: u32 = if across > 0.0 { down.ceil().to_u32() } else { 1u32 }
                     for y in 0u32..rows {
                         for x in 0u32..columns {
-                            let d: u64 = instances + made.to_u64() * 128u64
+                            let d: u64 = instances + made.to_u64() * INSTANCE_BYTES
                             made += 1u32
-                            wr64(d, rd64(o))
-                            wr64(d + 8u64, rd64(o + 8u64))
-                            wr64(d + 16u64, rd64(o + 16u64))
-                            wr64(d + 24u64, rd64(v))
-                            wr64(d + 32u64, rd64(v + 8u64))
-                            wr64(d + 40u64, rd64(o + 24u64))
-                            wr64(d + 48u64, rd64(o + 32u64))
-                            wr64(d + 56u64, rd64(o + 40u64))
-                            wrf32(d + 64u64, fx6)
-                            wrf32(d + 68u64, draw_mask.to_f32())
-                            wrf32(d + 72u64, width.to_f32())
-                            wrf32(d + 76u64, height.to_f32())
-                            wrf32(d + 80u64, slot.to_f32())
-                            wrf32(d + 84u64, 0.0f32)
-                            wrf32(d + 88u64, made.to_f32())
-                            wr32(d + 92u64, if nearest { rd32(v + 36u64) } else { 0u32 })
+                            wr64(d + 64u64, rd64(o))
+                            wr64(d + 72u64, rd64(o + 8u64))
+                            wr64(d + 80u64, rd64(o + 16u64))
+                            wr64(d + 32u64, rd64(v))
+                            wr64(d + 40u64, rd64(v + 8u64))
+                            wr64(d + 48u64, rd64(o + 24u64))
+                            wr64(d + 56u64, rd64(o + 32u64))
+                            wr64(d + 96u64, rd64(o + 40u64))
+                            wrf32(d + 104u64, fx6)
+                            wrf32(d + 88u64, width.to_f32())
+                            wrf32(d + 92u64, height.to_f32())
+                            wrf32(d + 108u64, 0.0f32)
                             if tint != 0u64 {
-                                wr32(d + 40u64, rd32(tint))
-                                wr32(d + 84u64, rd32(tint + 4u64))
-                                wr32(d + 60u64, rd32(tint + 8u64))
+                                wr32(d + 48u64, rd32(tint))
+                                wr32(d + 108u64, rd32(tint + 4u64))
+                                wr32(d + 100u64, rd32(tint + 8u64))
                             }
                             if across > 0.0 {
                                 let fx: f64 = x.to_f64()
                                 let fy: f64 = y.to_f64()
                                 let right: f64 = (fx + 1.0) / across
                                 let bottom: f64 = (fy + 1.0) / down
-                                wrf32(d + 96u64, (fx / across).to_f32())
-                                wrf32(d + 100u64, (fy / down).to_f32())
-                                wrf32(d + 104u64, (if right < 1.0 { right } else { 1.0 }).to_f32())
-                                wrf32(d + 108u64, (if bottom < 1.0 { bottom } else { 1.0 }).to_f32())
+                                wrf32(d, (fx / across).to_f32())
+                                wrf32(d + 4u64, (fy / down).to_f32())
+                                wrf32(d + 8u64, (if right < 1.0 { right } else { 1.0 }).to_f32())
+                                wrf32(d + 12u64, (if bottom < 1.0 { bottom } else { 1.0 }).to_f32())
                                 // シェーダーと同じく、絵の中に収める
                                 let u: f64 = rdf32(v).to_f64() + (fx + 0.5) / across * rdf32(v + 8u64).to_f64()
                                 let w: f64 = rdf32(v + 4u64).to_f64() + (fy + 0.5) / down * rdf32(v + 12u64).to_f64()
@@ -6365,17 +6364,18 @@ pub fn rt_batch(batch: u32, records: u32, from: u32, to: u32, stride: u32) -> u3
                                 if u > u1 { u = u1 }
                                 if w < v0 { w = v0 }
                                 if w > v1 { w = v1 }
-                                wrf32(d + 24u64, u.to_f32())
-                                wrf32(d + 28u64, w.to_f32())
-                                wr64(d + 32u64, 0u64)
-                                wr32(d + 92u64, 0u32)
+                                wrf32(d + 32u64, u.to_f32())
+                                wrf32(d + 36u64, w.to_f32())
+                                wr64(d + 40u64, 0u64)
                             } else {
                                 let p: u64 = parts + x.to_u64() * 16u64
-                                wr64(d + 96u64, rd64(p))
-                                wr64(d + 104u64, rd64(p + 8u64))
+                                wr64(d, rd64(p))
+                                wr64(d + 8u64, rd64(p + 8u64))
                             }
-                            wr64(d + 112u64, rd64(v + 16u64))
-                            wr64(d + 120u64, rd64(v + 24u64))
+                            wr64(d + 16u64, rd64(v + 16u64))
+                            wr64(d + 24u64, rd64(v + 24u64))
+                            let texels: u32 = if nearest && across == 0.0 { rdf32(v + 36u64).to_u32() } else { 0u32 }
+                            wr32(d + 112u64, slot | (draw_mask << 4u32) | (texels << 13u32))
                         }
                     }
                     wr32(b + B_COUNT, made)
@@ -6438,19 +6438,18 @@ pub fn rt_batch_layer(batch: u32, w: f64, h: f64, hu: f64, hv: f64, nearest: u32
         if at + 32u32 > rd32(b + B_MOST) || rd32(b + B_CMDS) + 8u32 > BATCH_LIST { return NEED_FLUSH }
         select_program(b, 0u32)
         let slot: u32 = acquire_unit(b, 0u32, if nearest != 0u32 { 0u32 } else { 1u32 })
-        let d: u64 = rd32(b + B_INSTANCES).to_u64() + at.to_u64() * 128u64
-        zero_bytes(d, 128u64)
-        wrf32(d, (-w).to_f32())
-        wrf32(d + 12u64, (-h).to_f32())
-        for k in [32u64, 36u64, 44u64, 56u64, 64u64, 104u64, 108u64] { wrf32(d + k, 1.0f32) }
-        wrf32(d + 72u64, w.to_f32())
-        wrf32(d + 76u64, h.to_f32())
-        wrf32(d + 80u64, slot.to_f32())
-        wrf32(d + 88u64, (at + 1u32).to_f32())
-        wrf32(d + 112u64, hu.to_f32())
-        wrf32(d + 116u64, hv.to_f32())
-        wrf32(d + 120u64, (1.0 - hu).to_f32())
-        wrf32(d + 124u64, (1.0 - hv).to_f32())
+        let d: u64 = rd32(b + B_INSTANCES).to_u64() + at.to_u64() * INSTANCE_BYTES
+        zero_bytes(d, INSTANCE_BYTES)
+        for k in [8u64, 12u64, 40u64, 44u64, 52u64, 96u64, 104u64] { wrf32(d + k, 1.0f32) }
+        wrf32(d + 16u64, hu.to_f32())
+        wrf32(d + 20u64, hv.to_f32())
+        wrf32(d + 24u64, (1.0 - hu).to_f32())
+        wrf32(d + 28u64, (1.0 - hv).to_f32())
+        wrf32(d + 64u64, (-w).to_f32())
+        wrf32(d + 76u64, (-h).to_f32())
+        wrf32(d + 88u64, w.to_f32())
+        wrf32(d + 92u64, h.to_f32())
+        wr32(d + 112u64, slot)
         wr32(b + B_COUNT, at + 1u32)
         wrf64(b + B_AREA, rdf64(b + B_AREA) + w * h)
         0u32

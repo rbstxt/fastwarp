@@ -67,7 +67,7 @@ export class VideoLayer {
         gl.uniform1f(l.u_ghost, this.ghost);
         gl.uniform1i(l.u_skin, renderer._bindSpare(this.texture, renderer.nearestSampler));
         renderer._bindVertexArray(renderer.spriteVAO);
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         renderer.drawStats.drawCalls++;
     }
 
