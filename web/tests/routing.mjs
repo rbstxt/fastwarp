@@ -1418,8 +1418,8 @@ async function main() {
                         '/200/editor': ['rgb(76, 151, 255)', 'rgb(255, 255, 255)'],
                         '/fullscreen': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
                         '/200/fullscreen': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
-                        '/embed': ['rgb(255, 76, 76)', 'rgb(255, 255, 255)'],
-                        '/200/embed': ['rgb(255, 76, 76)', 'rgb(255, 255, 255)'],
+                        '/embed': ['rgb(255, 75, 75)', 'rgb(255, 255, 255)'],
+                        '/200/embed': ['rgb(255, 75, 75)', 'rgb(255, 255, 255)'],
                     };
                     await page.addInitScript(() => {
                         const gui = new URLSearchParams(location.search).get('splashTheme');

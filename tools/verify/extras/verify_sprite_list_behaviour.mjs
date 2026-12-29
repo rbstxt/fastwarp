@@ -74,7 +74,7 @@ const TABS_BAR_RECT = { x: 0, y: 48, w: 782, h: 44 };
 
 // Theme tokens (reference/scratch-gui/src/lib/themes/gui/light.js:14-17,
 // lib/themes/accent/red.js:6,16).
-const ACCENT = [255, 76, 76]; //           $looks-secondary
+const ACCENT = [255, 75, 75]; //           $looks-secondary
 const ACCENT_DARK = [183, 78, 78]; //      $looks-secondary-dark (action-menu drawer)
 const UI_WHITE = [255, 255, 255]; //       $ui-white
 const UI_SECONDARY = [233, 241, 252]; //   $ui-secondary (sprite panes)

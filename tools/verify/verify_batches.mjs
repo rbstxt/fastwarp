@@ -515,7 +515,7 @@ async function runBatch1({ baseUrl, editorUrl }, browser) {
             const libPng = await capturePng(page, shot('b1_ext_library_top'));
             const libText = await getTextTelemetry(page);
 
-            // Fullscreen modal header: top 50px across full width (0..1280) is red accent (#ff4c4c)
+            // Fullscreen modal header: top 50px across full width (0..1280) is red accent (#ff4b4b)
             const headerRed = scanRegion(
                 libPng,
                 { x: 100, y: 8, w: 1080, h: 34 },

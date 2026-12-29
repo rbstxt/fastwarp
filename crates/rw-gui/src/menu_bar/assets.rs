@@ -176,10 +176,10 @@ fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
 /// `lib/themes/accent/*.js` の `looks-secondary`。
 pub(crate) fn accent_color(accent: Accent) -> Color32 {
     match accent {
-        Accent::Red => Color32::from_rgb(0xff, 0x4c, 0x4c),
+        Accent::Red => Color32::from_rgb(0xff, 0x4b, 0x4b),
         Accent::Purple => Color32::from_rgb(0x85, 0x5c, 0xd6),
         Accent::Blue => Color32::from_rgb(0x4d, 0x97, 0xff),
-        Accent::Rainbow => Color32::from_rgb(0xff, 0x4c, 0x4c),
+        Accent::Rainbow => Color32::from_rgb(0xff, 0x4b, 0x4b),
     }
 }
 

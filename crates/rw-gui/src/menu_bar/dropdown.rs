@@ -500,7 +500,7 @@ pub(crate) fn show(
                 // 載っているかドラッグ中のときだけ描かれる。menu.css:73 の
                 // `scrollbar-color` は Firefox 用で、リファレンスのスクロールバー列は
                 // ul の背景色のまま（`tools/pixeldiff/reference/menu-settings-language/
-                // reference.png` の x 366..379, y 130 は rgb(255,76,76)）。
+                // reference.png` の x 366..379, y 130 は rgb(255, 75, 75)）。
                 if pointer_inside || sb_resp.dragged() {
                     painter.rect_filled(
                         thumb,

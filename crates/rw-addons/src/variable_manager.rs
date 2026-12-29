@@ -1427,14 +1427,14 @@ mod tests {
 
     /// `.tab img { filter: grayscale(100%) }` over the recoloured `--looks-secondary` fill
     /// (components/gui/gui.css:137-140, addons/api.js:678-697). With the red accent that is
-    /// #FF4C4C → rgb(114,114,114), which is what Reference TurboWarp paints.
+    /// #FF4B4B → rgb(113,113,113).
     #[test]
     fn unselected_tab_icon_is_the_gray_of_the_accent() {
         let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
-        assert_eq!(light.looks_secondary, Color32::from_rgb(255, 76, 76));
+        assert_eq!(light.looks_secondary, Color32::from_rgb(255, 75, 75));
         assert_eq!(
             Theme::css_grayscale(light.looks_secondary),
-            Color32::from_rgb(114, 114, 114)
+            Color32::from_rgb(113, 113, 113)
         );
     }
 

@@ -63,7 +63,7 @@ const ENV_CSS = `
 .rw-webgl-illustration {
     width: 100%;
     height: 208px;
-    background-color: var(--looks-secondary, #ff4c4c);
+    background-color: var(--looks-secondary, #ff4b4b);
     background-size: cover;
     background-position: center;
 }
@@ -84,10 +84,10 @@ const ENV_CSS = `
     justify-content: center;
 }
 .rw-webgl-back {
-    border: 1px solid var(--looks-secondary, #ff4c4c);
+    border: 1px solid var(--looks-secondary, #ff4b4b);
     border-radius: 4px;
     padding: 8px 32px;
-    background: var(--looks-secondary, #ff4c4c);
+    background: var(--looks-secondary, #ff4b4b);
     color: #ffffff;
     font-weight: bold;
     font-size: 14px;
@@ -99,7 +99,7 @@ const ENV_CSS = `
     color: var(--text-primary, #575e75);
 }
 .rw-webgl-link {
-    color: var(--looks-secondary, #ff4c4c);
+    color: var(--looks-secondary, #ff4b4b);
     text-decoration: none;
 }
 .rw-webgl-link:hover {
@@ -113,7 +113,7 @@ const ENV_CSS = `
     position: fixed;
     inset: 0;
     z-index: 10000;
-    background-color: var(--menu-bar-background, #ff4c4c);
+    background-color: var(--menu-bar-background, #ff4b4b);
     width: 100%;
     height: 100%;
     display: flex;
@@ -172,7 +172,7 @@ const ENV_CSS = `
     width: 100%;
     height: 100%;
     overflow: auto;
-    background-color: #ff4c4c;
+    background-color: #ff4b4b;
     color: #ffffff;
     box-sizing: border-box;
     padding: 8px;

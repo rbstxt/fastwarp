@@ -70,7 +70,7 @@ const DISABLED_ADDONS = Object.fromEntries(DEFAULT_ENABLED_ADDONS.map(id => [id,
 
 // Colour tokens (reference/scratch-gui/src/lib/themes/gui/light.js:14-17,
 // reference/scratch-gui/src/lib/themes/gui/dark.js:5-17, lib/themes/accent/red.js:6).
-const ACCENT_RED = [255, 76, 76];
+const ACCENT_RED = [255, 75, 75];
 const UI_WHITE = { light: [255, 255, 255], dark: [17, 17, 17] };
 const UI_SECONDARY = { light: [233, 241, 252], dark: [30, 30, 30] };
 const FIND_FLAG_GREEN = [76, 191, 86]; // addons/find-bar/userstyle.css:108-109 `#4cbf56`
@@ -128,7 +128,7 @@ function countClose(a, b, { abs = 120, rel = 0.45 } = {}) {
 // Menu-bar label measurement (used by check 10)
 // ---------------------------------------------------------------------------
 
-// `.menu-bar` fill: light `var(--looks-secondary)` = theme `looks_secondary` = `#ff4c4c`
+// `.menu-bar` fill: light `var(--looks-secondary)` = theme `looks_secondary` = `#ff4b4b`
 // (lib/themes/gui/light.js:58, lib/themes/accent/red.js:6); dark `#333333` (lib/themes/gui/dark.js:20).
 const MENU_BAR_BACKGROUND = { light: ACCENT_RED, dark: [51, 51, 51] };
 const MENU_BAR_HEIGHT = 48; // css/units.css:8 `$menu-bar-height: 3rem`
@@ -174,7 +174,7 @@ function feedbackButtonRightEdge(png) {
  * button. The span inherits the bar's `color`: `$menu-bar-foreground` `#ffffff` in light
  * (lib/themes/gui/light.js:60) and the same `#ffffff` in dark via `.menu-bar`
  * (components/menu-bar/menu-bar.css:31-33), so a label texel has both a high green and
- * blue channel while the bar fill has at most 76 (light `#ff4c4c`) / 51 (dark `#333333`). `170`
+ * blue channel while the bar fill has at most 76 (light `#ff4b4b`) / 51 (dark `#333333`). `170`
  * is above both fills and below the ~200 a 40% coverage white-on-red edge texel reaches, so it
  * finds the glyph ink and not the `gap: 0.5rem` gutter.
  *
@@ -212,7 +212,7 @@ function labelInkBox(png, xFrom, xTo = png.width, yFrom = 2, yTo = MENU_BAR_HEIG
 /**
  * Text coverage of one pixel: how far it moved from the bar fill toward the label's white, as a
  * fraction of the full fill→foreground distance (max channel delta, which is RGB-value order
- * preserving for `#ffffff` over `#ff4c4c`/`#333333`).
+ * preserving for `#ffffff` over `#ff4b4b`/`#333333`).
  */
 function textCoverage(rgb, background) {
     const span = Math.max(1, 255 - background[0], 255 - background[1], 255 - background[2]);
@@ -2244,7 +2244,7 @@ function padRect(rect, pad) {
 
 // Both sprite tiles in the `sprite_list` region, located from the rendered pixels:
 //
-//   1. The editing target's tile is the pane's only `$looks-secondary` (`#FF4C4C`) card: the
+//   1. The editing target's tile is the pane's only `$looks-secondary` (`#FF4B4B`) card: the
 //      selected tile is filled `$ui-white` with an accent border and an accent `.sprite-info`
 //      footer (`components/sprite-selector-item/sprite-selector-item.css:24-29,63-72`). The
 //      bottom-most run of rows whose accent span is wide (the footer / the 2px border rows) is

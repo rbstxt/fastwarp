@@ -40,7 +40,7 @@ const PRIVACY_POLICY: &str = "https://turbowarp.org/privacy.html";
 const DOCUMENTATION: &str = "https://docs.turbowarp.org/packager";
 
 // Section border-top accents (`src/p4/PackagerOptions.svelte`).
-const ACCENT_INTRO: Color32 = Color32::from_rgb(0xff, 0x4c, 0x4c);
+const ACCENT_INTRO: Color32 = Color32::from_rgb(0xff, 0x4b, 0x4b);
 const ACCENT_SELECT: Color32 = Color32::from_rgb(0x4c, 0x97, 0xff);
 const ACCENT_RUNTIME: Color32 = Color32::from_rgb(0xff, 0xab, 0x19);
 const ACCENT_PLAYER: Color32 = Color32::from_rgb(0x99, 0x66, 0xff);

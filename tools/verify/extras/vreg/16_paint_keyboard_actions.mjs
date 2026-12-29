@@ -29,7 +29,7 @@ const GUIDE_BLUE = [0, 157, 236];
 // Artboard in project space: resizeView(480, 360) (helper/view.js:38-42) makes it 960x720.
 const ART_BOARD = { w: 960, h: 720 };
 
-/** Bounding box + pixel count of the seeded #ff1744 artwork (not the #ff4c4c accent, so g is tight). */
+/** Bounding box + pixel count of the seeded #ff1744 artwork (not the #ff4b4b accent, so g is tight). */
 function seedRedStats(lib, png, rect) {
     const margin = 2;
     const scan = lib.scanRegion(

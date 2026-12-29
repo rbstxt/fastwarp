@@ -257,18 +257,18 @@
             text-align: center;
             font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
             background: white;
-            color: var(--splash-accent, #ff4c4c);
+            color: var(--splash-accent, #ff4b4b);
         }
         html[data-theme="dark"] .splash-screen {
             background: #333;
             color: white;
         }
         html[data-splash-route="editor"]:not([data-theme="dark"]) .splash-screen {
-            background: var(--splash-accent, #ff4c4c);
+            background: var(--splash-accent, #ff4b4b);
             color: white;
         }
         html[data-splash-route="embed"] .splash-screen {
-            background: #ff4c4c;
+            background: #ff4b4b;
             color: white;
             gap: 0;
         }
@@ -413,7 +413,7 @@
             const embedded = segment === 'embed' || (!path && !enabled('fullscreen') && enabled('embed'));
             root.dataset.splashRoute = embedded ? 'embed' : segment;
             if (embedded) return; // playground/embed.ejs:15-16 uses fixed colors.
-            var accent = '#ff4c4c'; // scratch-gui src/playground/index.ejs:101
+            var accent = '#ff4b4b'; // scratch-gui src/playground/index.ejs:101
             var raw;
             try { raw = localStorage.getItem('tw:theme'); } catch {}
             var gui = null;

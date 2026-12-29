@@ -382,7 +382,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
 
     // 1B: light-red & light-purple baselines
     for (const [label, accent, expected] of [
-        ['lightRed', 'red', [255, 76, 76]],
+        ['lightRed', 'red', [255, 75, 75]],
         ['lightPurple', 'purple', [133, 92, 214]],
     ]) {
         const { context, page, pageErrors } = await openEditor(browser, baseUrl, {
@@ -411,7 +411,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
     // 1C: dark-red & dark-purple (dark menu bar #333333, light dashed divider via ui_black_transparent,
     //     dark selected Stage Selector white header text P0-09, dark purple Sprite1 white text P0-08, CSS vars)
     for (const [label, accent, accentRgb] of [
-        ['darkRed', 'red', [255, 76, 76]],
+        ['darkRed', 'red', [255, 75, 75]],
         ['darkPurple', 'purple', [133, 92, 214]],
     ]) {
         const { context, page, pageErrors } = await openEditor(browser, baseUrl, {
@@ -667,9 +667,9 @@ async function check2_TabBarAndStageHeaderPolish(baseUrl, browser) {
             // #ffc1c1 = (255, 193, 193) vs unselected white (255, 255, 255)
             const toggleActiveFillOk = activeBgPx[0] >= 245 && activeBgPx[1] <= 212 && activeBgPx[2] <= 212;
 
-            // (v) Stage Size Toggle :focus ring (accent #ff4c4c border when focused via keyboard Tab)
+            // (v) Stage Size Toggle :focus ring (accent #ff4b4b border when focused via keyboard Tab)
             // Focus canvas, then check if clicking or Tabbing gives focus ring; probe via Tab sweep up to 35 presses
-            // checking if any border pixel of toggle group (x=1167..1234, y=53 or y=86) turns accent red (#ff4c4c)!
+            // checking if any border pixel of toggle group (x=1167..1234, y=53 or y=86) turns accent red (#ff4b4b)!
             const checkToggleFocusBorder = png => {
                 const topRow = scanRegion(png, { x: 1166, y: 52, w: 70, h: 3 }, (r, g, b) => r > 220 && g < 115 && b < 115);
                 const botRow = scanRegion(png, { x: 1166, y: 85, w: 70, h: 3 }, (r, g, b) => r > 220 && g < 115 && b < 115);
@@ -1746,7 +1746,7 @@ async function check6_Dpr2CrispnessAndBaselineParity(baseUrl, browser) {
                 const p10 = getPixel(png2x, x + 1, y);
                 const p01 = getPixel(png2x, x, y + 1);
                 const p11 = getPixel(png2x, x + 1, y + 1);
-                const isAllMenuRed = [p00, p10, p01, p11].every(p => rgbDist(p, [255, 76, 76]) <= 4);
+                const isAllMenuRed = [p00, p10, p01, p11].every(p => rgbDist(p, [255, 75, 75]) <= 4);
                 if (isAllMenuRed) continue;
                 textBlocks++;
                 const maxDiff = Math.max(rgbDist(p00, p10), rgbDist(p00, p01), rgbDist(p00, p11));

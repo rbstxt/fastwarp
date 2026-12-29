@@ -1,7 +1,7 @@
 //! サウンドエディタで使う SVG アイコン。
 //!
 //! TurboWarp は webpack の tw-recolor ローダで `#855cd6` をアクセント色
-//! （既定テーマでは `--looks-secondary` = `#ff4c4c`）に置換する。
+//! （既定テーマでは `--looks-secondary` = `#ff4b4b`）に置換する。
 //! ここでは表示時に同じ置換をしてキャッシュする。
 
 use std::borrow::Cow;
@@ -205,10 +205,10 @@ mod tests {
     #[test]
     fn recolor_is_case_insensitive_and_handles_alpha() {
         let svg = r##"<path fill="#855CD6"/><path style="fill:#855cd6"/><g stroke="#855CD633"/>"##;
-        let out = recolor_svg(svg, Color32::from_rgb(0xff, 0x4c, 0x4c));
+        let out = recolor_svg(svg, Color32::from_rgb(0xff, 0x4b, 0x4b));
         assert_eq!(
             out,
-            r##"<path fill="#ff4c4c"/><path style="fill:#ff4c4c"/><g stroke="#ff4c4c33"/>"##
+            r##"<path fill="#ff4b4b"/><path style="fill:#ff4b4b"/><g stroke="#ff4b4b33"/>"##
         );
     }
 

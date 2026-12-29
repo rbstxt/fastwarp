@@ -1309,7 +1309,7 @@ async function runProjectErrorCase(baseUrl, browser, { projectId, status, bodyOb
             stageHidden: Boolean(document.getElementById('stage')?.hidden),
         }));
 
-        // Check red error surface (#ff4c4c) or modal overlay in stage/center region
+        // Check red error surface (#ff4b4b) or modal overlay in stage/center region
         const redSurface = scanRegion(
             png,
             { x: 400, y: 100, w: 480, h: 360 },
@@ -1475,7 +1475,7 @@ async function check_w4_auto_select_extension_category({ editorUrl }, browser) {
         const beforeMotionFlyout = scanRegion(beforePng, FLYOUT_RECT, isMotionBlue);
 
         // Locate the "Add Extension" button at bottom of category rail (x=30, accent red button at bottom of categories).
-        // Scan x=10..50, y=620..718 for red accent (#ff4c4c) button to be immune to backpack bar height changes.
+        // Scan x=10..50, y=620..718 for red accent (#ff4b4b) button to be immune to backpack bar height changes.
         const addExtBtn = scanRegion(
             beforePng,
             { x: 5, y: 610, w: 52, h: 108 },
