@@ -104,12 +104,7 @@ If you're already serving `web/dist`, run `node tests/blood.mjs` from `web/`. Th
 
 ## Deployment
 
-The [build workflow](.github/workflows/build.yml) uploads `web/dist` as the `web-dist` artifact. From the repository root, download it and deploy to Cloudflare Workers using `wrangler.jsonc`.
-
-```sh
-gh run download --name web-dist --dir web/dist
-npx wrangler deploy
-```
+The [build workflow](.github/workflows/build.yml) publishes every push to `main` to Cloudflare Workers once its tests have passed. See [docs/release.md](docs/release.md) for publishing by hand and going back to an earlier build.
 
 ## License and credits
 

@@ -103,12 +103,7 @@ bash .github/scripts/run-web-smoke.sh 5174 editor.html /tmp/http-blood.log web/t
 
 ## 公開
 
-CI（`.github/workflows/build.yml`）が `web/dist` をビルドし、アーティファクト `web-dist` として保存します。リポジトリルートから取得して Cloudflare Workers（`wrangler.jsonc`）にデプロイします。
-
-```sh
-gh run download --name web-dist --dir web/dist
-npx wrangler deploy
-```
+`main` に入った変更は、CI（`.github/workflows/build.yml`）のテストがすべて通ると Cloudflare Workers に自動で公開されます。手動での公開と以前のビルドへの戻し方は [docs/release.md](docs/release.md) を参照してください。
 
 ## ライセンス
 

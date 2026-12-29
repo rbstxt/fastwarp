@@ -2,8 +2,12 @@
 
 ## Web
 
-`.github/workflows/build.yml` builds `web/dist` and uploads it as the `web-dist` artifact. There is no deploy
-workflow: deployment to Cloudflare Workers (`wrangler.jsonc`) is manual from the repository root.
+Every push to `main` is published to <https://fastwarp.org/>: `.github/workflows/build.yml` builds `web/dist`, uploads
+it as the `web-dist` artifact and, when all of its tests have passed, its `deploy` job runs `deploy/release.sh`. The job
+uses the `CLOUDFLARE_API_TOKEN` secret of the `production` environment, which only `main` can read.
+
+`https://fastwarp.org/release.json` names the run and the commit that are live. To go back to an earlier build, re-run
+the `deploy` job of its run. To publish by hand from the repository root:
 
 ```sh
 gh run download <the run being released> --name web-dist --dir /tmp/new
