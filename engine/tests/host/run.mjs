@@ -17,7 +17,7 @@ import {ProjectBuilder, S} from '../projects/builder.mjs';
     const {runtime, renderer, targets} = makeRuntime({scriptSpecs: [], behaviors: {}});
     renderer.stale = false;
     const hats = [];
-    runtime.startHats = hat => hats.push(hat);
+    runtime.scheduler.startEdgeHats = () => hats.push('edges');
     runtime.step();
     const sprite = targets[1], word = sprite.dirtyWord;
     let reads = 0;
@@ -32,7 +32,7 @@ import {ProjectBuilder, S} from '../projects/builder.mjs';
     i32[(sprite.ptr + TargetOffset.visible) >>> 2] = 0;
     i32[word] = i32[(runtime.cmdPtr >>> 2) + 11] = 1;
     runtime.step();
-    assert.deepEqual(hats, ['touching', 'greater']);
+    assert.deepEqual(hats, ['edges']);
     assert.equal(renderer.drawLog.length, 2);
     assert.equal(i32[word], 0);
 }

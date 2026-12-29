@@ -1650,6 +1650,160 @@ section('hot-path timings', () => {
   check(a200ms <= a100 * 3.0 + 10, 'join5 append scales roughly linearly', `100k ${a100.toFixed(2)} ms, 200k ${a200ms.toFixed(2)} ms`);
 });
 
+
+// Edge-hat startup in rt, compared with a direct transcription of the old scheduler._start(place, false)
+// over random table shapes. The comparison is logical: allocator addresses and the reusable scratch block are host-independent.
+{
+  const rt = new RT();
+  const SB = {
+    table: 0, count: 4, cap: 8, current: 28, gen: 36, layout: 44, detached: 52, left: 64
+  };
+  const TB = { status: 12, watch: 24, place: 40, generation: 44 };
+  const NOWHERE_RT = 0xffffffff, LEFT_BEHIND_RT = 0xfffffffe;
+  const w32 = (a, x) => { rt.u32[a / 4] = x >>> 0; };
+  const r32 = a => rt.u32[a / 4] >>> 0;
+  const shuffled = n => {
+    const a = Array.from({length: n}, (_, i) => i);
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = ri(i + 1), t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  };
+  function oracleEdgeStart(model, id) {
+    const p = model.places[id];
+    const push = () => {
+      if (model.count + 1 > model.cap) model.cap *= 2;
+      model.table[model.count] = id;
+      p.place = model.count;
+      p.status = 0;
+      model.count++;
+      if (model.budget) {
+        model.given = (model.given - model.budget) | 0;
+        model.left = (model.left + model.budget) | 0;
+        model.budget = 0;
+      }
+      model.started.push(id);
+    };
+    let at = p.place >>> 0;
+    if (at === LEFT_BEHIND_RT) {
+      if (model.detached) return;
+      at = NOWHERE_RT;
+    }
+    if (at === NOWHERE_RT) {
+      push();
+      return;
+    }
+    if (p.status !== 4 || model.current === id) return;
+    model.table[at] = -1;
+    p.generation = (p.generation + 1) >>> 0;
+    if (p.watch) {
+      p.watch = 0;
+      model.gen = (model.gen + 1) >>> 0;
+    }
+    push();
+  }
+  let edgeCases = 0, edgeStarts = 0;
+  for (let round = 0; round < 240; round++) {
+    const n = 2 + ri(9), cap = Math.max(4, n - ri(3)), count = ri(cap + 1);
+    const state = rt.e.rt_alloc(128) >>> 0;
+    const tablePtr = rt.e.rt_alloc(cap * 4) >>> 0;
+    rt.e.rt_sched(state);
+    w32(state + SB.table, tablePtr);
+    w32(state + SB.count, count);
+    w32(state + SB.cap, cap);
+    w32(state + SB.layout, 1 + round);
+    w32(state + SB.gen, 1 + ri(20));
+    w32(state + SB.detached, 0);
+    const budget = ri(2) ? ri(6) : 0;
+    rt.u32[(IO + 416) / 4] = budget;
+    rt.u32[(IO + 420) / 4] = 20 + ri(20);
+    w32(state + SB.left, ri(12));
+    const model = {
+      table: Array(count).fill(-1), count, cap,
+      gen: r32(state + SB.gen), layout: 1 + round, detached: 0,
+      current: -1, budget, given: rt.u32[(IO + 420) / 4] >>> 0, left: r32(state + SB.left),
+      places: [], started: []
+    };
+    const ptrs = [], ids = new Map();
+    for (let i = 0; i < n; i++) {
+      const ptr = rt.e.rt_alloc(64) >>> 0;
+      ptrs.push(ptr);
+      ids.set(ptr, i);
+      model.places.push({status: 4, watch: 0, place: NOWHERE_RT, generation: 1 + ri(20)});
+    }
+    const slots = shuffled(count);
+    for (let i = 0; i < n; i++) {
+      const p = model.places[i];
+      if (slots.length && rnd() < 0.7) {
+        const at = slots.pop();
+        p.place = at;
+        p.status = choice([0, 1, 2, 3, 4]);
+        model.table[at] = i;
+      }
+      p.watch = ri(3) === 0 ? (1 << ri(31)) >>> 0 : 0;
+      const word = ptrs[i];
+      w32(word + TB.status, p.status);
+      w32(word + TB.watch, p.watch);
+      w32(word + TB.place, p.place);
+      w32(word + TB.generation, p.generation);
+    }
+    for (let i = 0; i < count; i++) {
+      const id = model.table[i];
+      w32(tablePtr + i * 4, id >= 0 ? ptrs[id] : 0);
+    }
+    const order = shuffled(n), receivers = [[], []];
+    for (const id of order) {
+      const which = ri(3);
+      if (which < 2) receivers[which].push(id);
+    }
+    const listPtrs = receivers.map((list, which) => {
+      const ptr = rt.e.rt_alloc(8 + Math.max(4, list.length) * 4) >>> 0;
+      w32(ptr, model.layout);
+      w32(ptr + 4, list.length);
+      for (let i = 0; i < list.length; i++) w32(ptr + 8 + i * 4, ptrs[list[i]]);
+      return ptr;
+    });
+    for (const id of receivers[0]) oracleEdgeStart(model, id);
+    for (const id of receivers[1]) oracleEdgeStart(model, id);
+
+    const scratch = rt.e.rt_edges_begin(state, listPtrs[0], listPtrs[1]) >>> 0;
+    const gotStarts = [];
+    if (scratch) for (let i = 0, nout = r32(scratch); i < nout; i++) gotStarts.push(ids.get(r32(scratch + 4 + i * 4)));
+    edgeStarts += gotStarts.length;
+    edgeCases++;
+    const fail = (what, detail) => check(false, `edge oracle round ${round} ${what}`, detail);
+    if (gotStarts.join(',') !== model.started.join(',')) {
+      fail('started order', `got ${gotStarts.join(',')} expected ${model.started.join(',')}`);
+      continue;
+    }
+    const gotCount = r32(state + SB.count), gotCap = r32(state + SB.cap);
+    if (gotCount !== model.count || gotCap !== model.cap) {
+      fail('table shape', `count ${gotCount}/${model.count} cap ${gotCap}/${model.cap}`);
+      continue;
+    }
+    const gotTablePtr = r32(state + SB.table);
+    let bad = '';
+    for (let i = 0; i < model.count; i++) {
+      const gotRaw = r32(gotTablePtr + i * 4), got = gotRaw ? ids.get(gotRaw) : -1;
+      if (got !== model.table[i]) bad += ` table[${i}] ${got}/${model.table[i]}`;
+    }
+    for (let i = 0; i < n; i++) {
+      const word = ptrs[i], p = model.places[i];
+      if (r32(word + TB.status) !== p.status) bad += ` status[${i}] ${r32(word + TB.status)}/${p.status}`;
+      if (r32(word + TB.place) !== p.place >>> 0) bad += ` place[${i}] ${r32(word + TB.place)}/${p.place >>> 0}`;
+      if (r32(word + TB.generation) !== p.generation) bad += ` generation[${i}]`;
+      if (r32(word + TB.watch) !== p.watch) bad += ` watch[${i}]`;
+    }
+    if (r32(state + SB.gen) !== model.gen) bad += ` gen ${r32(state + SB.gen)}/${model.gen}`;
+    if ((rt.u32[(IO + 416) / 4] >>> 0) !== model.budget) bad += ' budget';
+    if ((rt.u32[(IO + 420) / 4] >>> 0) !== model.given >>> 0) bad += ` given ${rt.u32[(IO + 420) / 4] >>> 0}/${model.given >>> 0}`;
+    if (r32(state + SB.left) !== model.left >>> 0) bad += ` left ${r32(state + SB.left)}/${model.left >>> 0}`;
+    check(!bad, `edge oracle round ${round}`, bad || `${gotStarts.length} starts`);
+    if (bad) break;
+  }
+  console.log(`  edge-hat startup oracle: ${edgeCases} random tables, ${edgeStarts} starts`);
+}
+
 console.log(`\n${checks} checks`);
 if (failureCount) {
   console.error(`FAILURES (${failureCount} total, ${failures.length} shown):`);

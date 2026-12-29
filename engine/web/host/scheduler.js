@@ -655,7 +655,7 @@ export class Scheduler {
             if (now && started) started.push(now.thread);
         };
         if (hat === 'greater' || hat === 'touching') {
-            this._startEdges(this._receivers(plan).places);
+            this.startEdgeHats(hat);
             return NOTHING;
         }
         if (optTarget) for (const script of plan[optTarget.infoIndex] || NOTHING) start(this._placeOf(script, optTarget));
@@ -669,17 +669,30 @@ export class Scheduler {
         if (scripts) for (let i = 0; i < scripts.length; i++) this._start(this._placeOf(scripts[i], clone), false);
     }
 
+    _edgeReceivers (hat) {
+        const plan = this.runtime.planFor(hat, null);
+        if (!plan) return 0;
+        const to = this._receivers(plan);
+        if (!to.ptr) this._writeReceivers(to);
+        return to.ptr;
+    }
+
     // Scratch evaluates edge-triggered hat predicates immediately after the hats have been collected, before the
-    // ordinary sequencer pass. In the compiled representation the script itself knows the value before: when the
-    // edge is inactive it ends here; when it fires it yields once and the body is then run by the normal pass.
-    _startEdges (places) {
-        const started = [];
-        for (const place of places) {
-            const now = this._start(place, false);
-            if (now) started.push(now);
+    // ordinary sequencer pass. rt_edges_begin decides the starts and the compiled `edges` entry runs all predicates
+    // in one crossing; each script still knows its own previous value and yields once when the edge fires.
+    startEdgeHats (only = null) {
+        const {edges} = this.runtime.projectExports;
+        if (!edges) return;
+        const touching = !only || only === 'touching' ? this._edgeReceivers('touching') : 0;
+        const greater = !only || only === 'greater' ? this._edgeReceivers('greater') : 0;
+        if (!touching && !greater) return;
+        try {
+            edges(this.s << 2, touching, greater);
+        } catch (error) {
+            // The hats that had no turn are in the table: the pass runs them, and stops only the one that fails.
+            this.runtime.errors.push(`edge hats: ${error && error.stack || error}`);
+            this.i32[this.s + S_CURRENT] = 0;
         }
-        for (const place of started) if (this.i32[place.at + T_STATUS] === STATUS_RUNNING) this._run(place);
-        this.i32[this.s + S_CURRENT] = 0;
     }
 
     /** Starts one script by hand. Hats neither start it over nor mind that it runs. */

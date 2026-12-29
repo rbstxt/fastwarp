@@ -96,6 +96,9 @@ pub const C_LARGE_END: u64 = 116
 pub const C_OWN: u64 = 140
 // The scheduler's words (S_ below), or 0 where the host keeps its threads some other way.
 pub const C_SCHED: u64 = 216
+// Reused memory in which rt_edges_begin puts the edge-hat threads that are to run their predicate.
+pub const C_EDGE_SCRATCH: u64 = 204
+pub const C_EDGE_CAP: u64 = 208
 // Records of the lists that were searched, see list_seek.
 pub const C_SEEKS: u64 = 248
 // The last text of rt_join_run: the two texts by address, how often, and what came out.
@@ -8100,6 +8103,110 @@ priv fn no_budget() needs { std.Unsafe, Heap } {
     wr32(IO + IO_BUDGET, 0u32)
     // As many passes may still go by without a look at the clock.
     wr32(s + S_LEFT, rd32(s + S_LEFT) + rest)
+}
+
+// Puts a thread at the end of the table for an edge hat. 1 when it is there.
+@overflow(wrap)
+priv fn edge_thread_push(s: u64, p: u64) -> u32 needs { std.Unsafe, Heap } {
+    let count: u32 = rd32(s + S_COUNT)
+    let cap: u32 = rd32(s + S_CAP)
+    if count + 1u32 > cap {
+        let ncap: u32 = cap * 2u32
+        let old: u32 = rd32(s + S_TABLE)
+        let table: u32 = fixed_alloc_inner(ncap * 4u32)
+        if table == 0u32 { return 0u32 }
+        copy_bytes(table.to_u64(), old.to_u64(), count.to_u64() * 4u64)
+        fixed_free_inner(old)
+        wr32(s + S_TABLE, table)
+        wr32(s + S_CAP, ncap)
+    }
+    let table: u64 = rd32(s + S_TABLE).to_u64()
+    wr32(table + count.to_u64() * 4u64, p.to_u32())
+    wr32(s + S_COUNT, count + 1u32)
+    wr32(p + T_PLACE, count)
+    wr32(p + T_STATUS, 0u32)
+    no_budget()
+    1u32
+}
+
+// startHats for an edge-activated hat, whose restart rule is false. The place itself is already in the receiver list;
+// this moves only the decision into rt. Edge hats are collected between frames, so there is no fresh detached table.
+@overflow(wrap)
+priv fn edge_thread_start(s: u64, p: u64) -> u32 needs { std.Unsafe, Heap } {
+    let at: u32 = rd32(p + T_PLACE)
+    if at == LEFT_BEHIND {
+        if rd32(s + S_DETACHED) != 0u32 { return 0u32 }
+        at = NOWHERE
+    }
+    if at == NOWHERE {
+        return edge_thread_push(s, p)
+    }
+    if rd32(p + T_STATUS) != 4u32 { return 0u32 }
+    if rd32(s + S_CURRENT) == p.to_u32() { return 0u32 }
+    let table: u64 = rd32(s + S_TABLE).to_u64()
+    wr32(table + at.to_u64() * 4u64, 0u32)
+    thread_clean(p)
+    wr32(p + T_GENERATION, rd32(p + T_GENERATION) + 1u32)
+    if rd32(p + T_WATCH) != 0u32 {
+        wr32(p + T_WATCH, 0u32)
+        wr32(s + S_GEN, rd32(s + S_GEN) + 1u32)
+    }
+    edge_thread_push(s, p)
+}
+
+@overflow(wrap)
+priv fn edge_begin_list(s: u64, list: u64, scratch: u64, out: u32) -> u32 needs { std.Unsafe, Heap } {
+    if list == 0u64 || rd32(list) != rd32(s + S_LAYOUT) { return out }
+    let n: u32 = rd32(list + 4u64)
+    let i: u32 = 0u32
+    let made: u32 = out
+    while i < n {
+        let p: u64 = rd32(list + 8u64 + i.to_u64() * 4u64).to_u64()
+        if p != 0u64 {
+            let started: u32 = edge_thread_start(s, p)
+            if started != 0u32 {
+                wr32(scratch + 4u64 + made.to_u64() * 4u64, p.to_u32())
+                made += 1u32
+            }
+        }
+        i += 1u32
+    }
+    made
+}
+
+// First half of edge-hat startup: decide in target order which places begin. The answer is count followed by
+// thread descriptors in stable scratch memory; compiled code then runs each predicate once. No memory is
+// allocated in a frame whose receiver lists have not grown.
+@overflow(wrap)
+@export("rt_edges_begin")
+pub fn rt_edges_begin(state: u32, touching: u32, greater: u32) -> u32 {
+    provide { std.Unsafe, Heap } {
+        let s: u64 = state.to_u64()
+        if s == 0u64 || rd32(s + S_DETACHED) != 0u32 { return 0u32 }
+        let layout: u32 = rd32(s + S_LAYOUT)
+        let total: u32 = 0u32
+        if touching != 0u32 && rd32(touching.to_u64()) == layout { total += rd32(touching.to_u64() + 4u64) }
+        if greater != 0u32 && rd32(greater.to_u64()) == layout { total += rd32(greater.to_u64() + 4u64) }
+        if total == 0u32 { return 0u32 }
+        let scratch: u32 = rd32(ctrl(C_EDGE_SCRATCH))
+        let cap: u32 = rd32(ctrl(C_EDGE_CAP))
+        if cap < total {
+            let ncap: u32 = if cap < 4u32 { 4u32 } else { cap }
+            while ncap < total { ncap *= 2u32 }
+            let made: u32 = fixed_alloc_inner(4u32 + ncap * 4u32)
+            if made == 0u32 { return 0u32 }
+            if scratch != 0u32 { fixed_free_inner(scratch) }
+            scratch = made
+            wr32(ctrl(C_EDGE_SCRATCH), scratch)
+            wr32(ctrl(C_EDGE_CAP), ncap)
+        }
+        let at: u64 = scratch.to_u64()
+        let first: u32 = edge_begin_list(s, touching.to_u64(), at, 0u32)
+        let out: u32 = edge_begin_list(s, greater.to_u64(), at, first)
+        wr32(at, out)
+        if out == 0u32 { return 0u32 }
+        scratch
+    }
 }
 
 // Starts the receivers of a message: 0, or where the threads are that the sender waits for. All ones: the host has to
