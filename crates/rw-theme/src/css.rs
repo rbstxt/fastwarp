@@ -250,7 +250,7 @@ mod tests {
             // scratch-gui components/forms/input.css:41 and lib/themes/accent/red.js:7
             let focus = theme.focus_shadow();
             assert_eq!((focus.offset, focus.blur, focus.spread), ([0, 0], 0, 4));
-            assert_eq!(focus.color, hexa(0xFF4D4D59));
+            assert_eq!(focus.color, hexa(0xFF4B4B59));
         }
     }
 }

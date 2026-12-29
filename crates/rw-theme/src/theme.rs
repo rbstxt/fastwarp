@@ -217,13 +217,14 @@ impl Theme {
             Mode::Dark => hexa(0x3F638BCC), // `color-scheme: dark` (gui/dark.js:2)
             _ => hexa(0x80BCFF99),          // `color-scheme: light` (gui/light.js:2)
         };
+        // FastWarp's red is #FF4B4B; scratch-gui's accent/red.js and rainbow.js use #FF4C4C / #FF4D4D.
         let motion_primary = match accent {
-            Accent::Red | Accent::Rainbow => hex(0xFF4C4C), // scratch-gui lib/themes/accent/red.js:2, rainbow.js:2
+            Accent::Red | Accent::Rainbow => hex(0xFF4B4B), // scratch-gui lib/themes/accent/red.js:2, rainbow.js:2
             Accent::Purple => hsl(260.0, 60, 60, 1.0),      // scratch-gui lib/themes/accent/purple.js:2
             _ => hsl(215.0, 100, 65, 1.0),                  // scratch-gui lib/themes/gui/light.js:24
         };
         let motion_primary_transparent = match accent {
-            Accent::Red | Accent::Rainbow => hexa(0xFF4C4CE6), // scratch-gui lib/themes/accent/red.js:3, rainbow.js:3
+            Accent::Red | Accent::Rainbow => hexa(0xFF4B4BE6), // scratch-gui lib/themes/accent/red.js:3, rainbow.js:3
             Accent::Purple => hsl(260.0, 60, 60, 0.9),         // scratch-gui lib/themes/accent/purple.js:3
             _ => hsl(215.0, 100, 65, 0.9),                     // scratch-gui lib/themes/gui/light.js:25
         };
@@ -233,17 +234,17 @@ impl Theme {
             _ => hsl(215.0, 60, 50, 1.0),                   // scratch-gui lib/themes/gui/light.js:26
         };
         let looks_secondary = match accent {
-            Accent::Red | Accent::Rainbow => hex(0xFF4C4C), // scratch-gui lib/themes/accent/red.js:6, rainbow.js:6
+            Accent::Red | Accent::Rainbow => hex(0xFF4B4B), // scratch-gui lib/themes/accent/red.js:6, rainbow.js:6
             Accent::Blue => hsl(215.0, 100, 65, 1.0),       // scratch-gui lib/themes/accent/blue.js:2
             _ => hsl(260.0, 60, 60, 1.0),                   // scratch-gui lib/themes/gui/light.js:28, accent/purple.js:6
         };
         let looks_transparent = match accent {
-            Accent::Red | Accent::Rainbow => hexa(0xFF4D4D59), // scratch-gui lib/themes/accent/red.js:7, rainbow.js:7
+            Accent::Red | Accent::Rainbow => hexa(0xFF4B4B59), // scratch-gui lib/themes/accent/red.js:7, rainbow.js:7
             Accent::Blue => hsl(215.0, 100, 65, 0.35),         // scratch-gui lib/themes/accent/blue.js:3
             _ => hsl(260.0, 60, 60, 0.35),                     // scratch-gui lib/themes/gui/light.js:29, accent/purple.js:7
         };
         let looks_light_transparent = match accent {
-            Accent::Red | Accent::Rainbow => hexa(0xFF4D4D26), // scratch-gui lib/themes/accent/red.js:8, rainbow.js:8
+            Accent::Red | Accent::Rainbow => hexa(0xFF4B4B26), // scratch-gui lib/themes/accent/red.js:8, rainbow.js:8
             Accent::Blue => hsl(215.0, 100, 65, 0.15),         // scratch-gui lib/themes/accent/blue.js:4
             _ => hsl(260.0, 60, 60, 0.15),                     // scratch-gui lib/themes/gui/light.js:30, accent/purple.js:8
         };
@@ -569,12 +570,12 @@ mod tests {
         let red = theme(Mode::Light, Accent::Red);
         // accent/red.js:2-9,11-16 — the red accent replaces the motion group, the looks group, the
         // extension group and the drop highlight with its own colours.
-        assert_eq!(red.motion_primary, hex(0xFF4C4C)); // accent/red.js:2
-        assert_eq!(red.motion_primary_transparent, hexa(0xFF4C4CE6)); // accent/red.js:3
+        assert_eq!(red.motion_primary, hex(0xFF4B4B)); // accent/red.js:2
+        assert_eq!(red.motion_primary_transparent, hexa(0xFF4B4BE6)); // accent/red.js:3
         assert_eq!(red.motion_tertiary, hex(0xCC3333)); // accent/red.js:4
-        assert_eq!(red.looks_secondary, hex(0xFF4C4C)); // accent/red.js:6
-        assert_eq!(red.looks_transparent, hexa(0xFF4D4D59)); // accent/red.js:7
-        assert_eq!(red.looks_light_transparent, hexa(0xFF4D4D26)); // accent/red.js:8
+        assert_eq!(red.looks_secondary, hex(0xFF4B4B)); // accent/red.js:6
+        assert_eq!(red.looks_transparent, hexa(0xFF4B4B59)); // accent/red.js:7
+        assert_eq!(red.looks_light_transparent, hexa(0xFF4B4B26)); // accent/red.js:8
         assert_eq!(red.looks_secondary_dark, hex(0xB74E4E)); // accent/red.js:9
         assert_eq!(red.extensions_primary, hex(0xF2735A)); // accent/red.js:11
         assert_eq!(red.extensions_tertiary, hex(0xBD2C0F)); // accent/red.js:12
@@ -582,9 +583,9 @@ mod tests {
         assert_eq!(red.extensions_light, hex(0xEFCAC3)); // accent/red.js:14
         assert_eq!(red.drop_highlight, hex(0xFF8C8C)); // accent/red.js:16
         // gui/light.js:11,8,58 derive from the accent colours above.
-        assert_eq!(red.ui_modal_header_background, hex(0xFF4C4C)); // gui/light.js:11
-        assert_eq!(red.ui_modal_overlay, hexa(0xFF4C4CE6)); // gui/light.js:8
-        assert_eq!(red.menu_bar_background, hex(0xFF4C4C)); // gui/light.js:58
+        assert_eq!(red.ui_modal_header_background, hex(0xFF4B4B)); // gui/light.js:11
+        assert_eq!(red.ui_modal_overlay, hexa(0xFF4B4BE6)); // gui/light.js:8
+        assert_eq!(red.menu_bar_background, hex(0xFF4B4B)); // gui/light.js:58
 
         // accent/blue.js:2-5 replaces only the looks group; motion, extensions and drop-highlight
         // keep the gui/light.js values.
@@ -622,7 +623,7 @@ mod tests {
         assert_eq!(rainbow.looks_secondary_dark, red.looks_secondary_dark);
         assert_eq!(rainbow.extensions_primary, red.extensions_primary);
         assert_eq!(rainbow.drop_highlight, red.drop_highlight);
-        assert_eq!(rainbow.menu_bar_background, hex(0xFF4C4C)); // gui/light.js:58
+        assert_eq!(rainbow.menu_bar_background, hex(0xFF4B4B)); // gui/light.js:58
         let rainbow_bar = rainbow.menu_bar_background_image.expect("rainbow gradient");
         assert_eq!(rainbow_bar.stops.len(), 11); // accent/rainbow.js:19, one stop per 10%
         assert_eq!(rainbow_bar.stops[0], (0.0, hexa(0xFF0000BF)));

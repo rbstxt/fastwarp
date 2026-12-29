@@ -412,7 +412,7 @@ async function checkCrashGeometry(browser, rwBase) {
             failures.push(`painted content escapes the body column (${left}..${right})`);
         }
     }
-    // `.crash-wrapper { background-color: $menu-bar-background }` = `#ff4c4c`; only the gaps between
+    // `.crash-wrapper { background-color: $menu-bar-background }` = `#ff4b4b`; only the gaps between
     // white content are red, so a third of the frame is a generous floor for "the page is red".
     if (red.ratio < 0.33) failures.push(`background is not red enough (${(red.ratio * 100).toFixed(1)}%)`);
     if (white.matches < 500) failures.push(`almost nothing painted (${white.matches} white px)`);

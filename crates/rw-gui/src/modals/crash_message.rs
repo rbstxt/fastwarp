@@ -219,7 +219,7 @@ pub fn show(
     );
     y += ICON_SIZE.y + icon_line_gap;
     // `.crash-wrapper` paints an opaque `$menu-bar-background` (light theme `$looks-secondary`
-    // `#ff4c4c`, `lib/themes/gui/light.js:58`) behind the whole body, so Chromium keeps LCD
+    // `#ff4b4b`, `lib/themes/gui/light.js:58`) behind the whole body, so Chromium keeps LCD
     // (subpixel) coverage for `.body p` / `.header` / `.error-message` instead of dropping to
     // grayscale. The canonical `crash-message` capture shows the per-channel fringes (|G-B| up to
     // 57) on every text band; `text::paint_baseline` would paint flat gray coverage there.
@@ -394,7 +394,7 @@ mod tests {
     use super::*;
 
     /// Measured on Reference TurboWarp (1280x720, en, crash from a failed project document):
-    /// wrapper `0,0 1280x720` background `#ff4c4c`; body 640 wide at y=227.5 and 265 tall; image
+    /// wrapper `0,0 1280x720` background `#ff4b4b`; body 640 wide at y=227.5 and 265 tall; image
     /// 40x47 then a 3px inline line gap; header box 36, description 48, monospace error 96
     /// (4 lines: the error plus the two-line `Component stack:` continuation), button `112.91x35`.
     #[test]

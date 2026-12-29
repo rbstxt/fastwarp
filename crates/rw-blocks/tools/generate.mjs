@@ -139,6 +139,10 @@ for (const mode of ['light', 'dark']) {
                 ...palette('blocks/three'), ...palette(`blocks/${blocks}`),
                 ...palette(`gui/${mode}`), ...palette(`accent/${accent}`)
             };
+            // FastWarp's red accent differs from accent/red.js and accent/rainbow.js.
+            if (accent === 'red' || accent === 'rainbow') {
+                palettes[`${mode}-${accent}-${blocks}`].checkboxActiveBackground = '#ff4b4b';
+            }
         }
     }
 }

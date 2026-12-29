@@ -90,7 +90,7 @@ const EFFECTS = {
 const EFFECT_ROW_DY = [49, 91];
 
 // scratch-gui lib/themes/gui/light.js default accent is red: `lib/themes/accent/red.js:6`
-// sets $looks-secondary = #FF4C4C (255, 76, 76), used by the waveform trim lines and
+// sets $looks-secondary = #FF4B4B (255, 75, 75), used by the waveform trim lines and
 // playhead. The 50%-alpha selection background over the waveform is a pink tint
 // (~238, 110, 149), so the red bias `r - b` is ~90 inside the selection and ~179 on a
 // trim/playhead line; the detector below finds the local red-bias peaks.
@@ -378,7 +378,7 @@ async function waitForWaveform(page) {
     return { png: null, wave: null };
 }
 
-// Finds the 1-2px #FF4C4C trim lines / playhead. They can be antialiased across two
+// Finds the 1-2px #FF4B4B trim lines / playhead. They can be antialiased across two
 // device pixels when the fractional position does not land on the pixel grid, so instead
 // of a strict colour match we look for a local peak in the red bias `r - b`: the plain
 // waveform and surrounding panel are ~0, the 50%-alpha selection is ~90, and a fully

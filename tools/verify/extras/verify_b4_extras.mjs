@@ -1360,7 +1360,7 @@ async function runCheck3(browser, rwUrl, shot) {
             const afterEscPng = await captureCssPng(page, shot('c3a_after_settings_escape'), { clip: CHECK3_CLIP });
             const afterEscTexts = await getTextTelemetry(page);
 
-            // Check modal header pixel (640, 125): when Settings is open, header is red #ff4c4c (r>220, g<110, b<110).
+            // Check modal header pixel (640, 125): when Settings is open, header is red #ff4b4b (r>220, g<110, b<110).
             // Captures use CHECK3_CLIP, so translate page coordinates into the crop.
             const hdrX = 640 - CHECK3_CLIP.x;
             const hdrY = 125 - CHECK3_CLIP.y;

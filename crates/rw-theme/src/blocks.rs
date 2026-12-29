@@ -411,7 +411,7 @@ const GUI_DARK: BlockPalette = BlockPalette {
 
 // scratch-gui lib/themes/accent/red.js:19-22, rainbow.js:22-25
 const RED: BlockPalette = BlockPalette {
-    checkbox_active_background: hex(0xFF4C4C), // scratch-gui lib/themes/accent/red.js:20
+    checkbox_active_background: hex(0xFF4B4B), // scratch-gui lib/themes/accent/red.js:20
     checkbox_active_border: hex(0xCC3333),     // scratch-gui lib/themes/accent/red.js:21
     ..THREE
 };
@@ -577,7 +577,7 @@ mod tests {
         assert_eq!(dark_gui.field_shadow, hexa(0xFFFFFF4D));
         assert_eq!(dark_gui.insertion_marker_opacity, 0.2);
         // scratch-gui lib/themes/accent/rainbow.js:23-24
-        assert_eq!(dark_gui.checkbox_active_background, hex(0xFF4C4C));
+        assert_eq!(dark_gui.checkbox_active_background, hex(0xFF4B4B));
         assert_eq!(dark_gui.checkbox_active_border, hex(0xCC3333));
     }
 

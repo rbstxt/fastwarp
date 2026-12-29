@@ -49,7 +49,7 @@ test('packager default options match the contract shape', async t => {
         closeWhenStopped: false,
         projectId: '',
         custom: {css: '', js: ''},
-        appearance: {background: '#000000', foreground: '#ffffff', accent: '#ff4c4c'},
+        appearance: {background: '#000000', foreground: '#ffffff', accent: '#ff4b4b'},
         loadingScreen: {progressBar: true, text: '', imageMode: 'normal', image: null},
         controls: {
             greenFlag: {enabled: false},

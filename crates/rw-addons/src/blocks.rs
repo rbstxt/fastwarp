@@ -3892,7 +3892,7 @@ mod tests {
                 assert_eq!(border.stroke_kind, StrokeKind::Inside);
                 // forms/input.css:14,16,35-41 and lib/themes/accent/red.js:6.
                 let expected = if active {
-                    Color32::from_rgb(255, 76, 76)
+                    Color32::from_rgb(255, 75, 75)
                 } else {
                     idle_border
                 };

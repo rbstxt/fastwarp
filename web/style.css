@@ -379,7 +379,7 @@ html, body {
     cursor: pointer;
 }
 .monitor-menu button:hover {
-    background: var(--looks-secondary, #ff4c4c);
+    background: var(--looks-secondary, #ff4b4b);
     color: white;
 }
 .monitor-menu button.bordered {
@@ -407,7 +407,7 @@ html, body {
     justify-content: center;
     height: 3rem;
     padding: 0 2.75rem;
-    background: var(--ui-modal-header-background, #ff4c4c);
+    background: var(--ui-modal-header-background, #ff4b4b);
     color: var(--ui-modal-header-foreground, white);
     font-weight: bold;
 }
@@ -461,8 +461,8 @@ html, body {
     cursor: pointer;
 }
 .monitor-range footer button[value=ok] {
-    background: var(--looks-secondary, #ff4c4c);
-    border-color: var(--looks-secondary, #ff4c4c);
+    background: var(--looks-secondary, #ff4b4b);
+    border-color: var(--looks-secondary, #ff4b4b);
     color: white;
 }
 
@@ -528,7 +528,7 @@ html, body {
     border: 0;
     border-radius: 100%;
     color: white;
-    background: var(--looks-secondary, #ff4c4c);
+    background: var(--looks-secondary, #ff4b4b);
     cursor: pointer;
     display: grid;
     place-content: center;

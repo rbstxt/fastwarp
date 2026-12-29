@@ -85,7 +85,7 @@ const ROW_RECT = { x: 400, y: 630, w: 470, h: 44 };
 const ADDON_BAND_RECT = { x: 460, y: 630, w: 200, h: 44 };
 
 // Theme tokens that make the structural fallback meaningful without reference pixels.
-const ACCENT_RED = [255, 76, 76]; // reference/scratch-gui/src/lib/themes/accent/red.js:6
+const ACCENT_RED = [255, 75, 75]; // reference/scratch-gui/src/lib/themes/accent/red.js:6
 // `1px solid $ui-pane-border` / `$ui-black-transparent` over the pane fill:
 // Light: 15% black over `$ui-white` #FFFFFF -> #D9D9D9 (lib/themes/gui/light.js:16,19).
 // Dark: 15% white (#ffffff26) over `$ui-white` #111111 -> #353535 (lib/themes/gui/dark.js:14,16).

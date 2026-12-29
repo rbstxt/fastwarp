@@ -303,7 +303,7 @@ impl Default for Options {
             appearance: Appearance {
                 background: "#000000".into(),
                 foreground: "#ffffff".into(),
-                accent: "#ff4c4c".into(),
+                accent: "#ff4b4b".into(),
                 extra: Extra::new(),
             },
             loading_screen: LoadingScreen {
@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(value["stageWidth"], json!(480));
         assert_eq!(value["stageHeight"], json!(360));
         assert_eq!(value["username"], json!("player####"));
-        assert_eq!(value["appearance"]["accent"], json!("#ff4c4c"));
+        assert_eq!(value["appearance"]["accent"], json!("#ff4b4b"));
         assert_eq!(value["loadingScreen"]["progressBar"], json!(true));
         assert_eq!(value["loadingScreen"]["image"], Value::Null);
         assert_eq!(value["controls"]["greenFlag"]["enabled"], json!(false));

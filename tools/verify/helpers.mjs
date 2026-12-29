@@ -578,7 +578,7 @@ export function selectedTileFooterRect(png, bbox, isAccent) {
 // `sprite-selector-item.css:90-93`) versus a dark label, which is what a regression to the footer's
 // inherited `$text-primary` / `$ui-white` card fill (`#111111` in dark mode) would look like.
 //
-// "light" needs all three channels well above the accent fill's own channel (`#FF4C4C` -> `g = b =
+// "light" needs all three channels well above the accent fill's own channel (`#FF4B4B` -> `g = b =
 // 76`), which covers white glyph cores and their LCD fringes on every accent (red, blue, purple);
 // "dark" is everything at or below the dark theme card fill `#111111` + AA, which the accent fill
 // never produces. Measured on real TurboWarp (dark, 1280x720): 90 light / 0 dark pixels.

@@ -143,7 +143,7 @@ function maskStats(png, rect, predicate) {
 }
 
 function redBbox(png, rect = PAINT_SCAN) {
-    // Match the seed color only: the selected tool/tab accent (#ff4c4c, g=76) is also in
+    // Match the seed color only: the selected tool/tab accent (#ff4b4b, g=76) is also in
     // PAINT_SCAN and would otherwise widen the calibration box.
     return maskStats(png, rect, color =>
         near(color, SEED_RED, 24) && color[3] > 200).bbox;

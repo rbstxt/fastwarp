@@ -44,7 +44,7 @@ const STAGE_OVERLAY_CSS = `
     position: absolute;
     box-sizing: border-box;
     background: var(--looks-transparent, rgb(255 77 77 / 35%));
-    border: 2px solid var(--looks-secondary, #ff4c4c);
+    border: 2px solid var(--looks-secondary, #ff4b4b);
     border-radius: 0.5rem;
     pointer-events: none;
     z-index: 40;
