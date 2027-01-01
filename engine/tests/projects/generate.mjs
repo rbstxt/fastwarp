@@ -443,5 +443,5 @@ function functionStampOutline() {
   ]);
   const hat = b.block('control_start_as_clone', { topLevel: true, x: 400, y: 40 }), first = b.chain(look('clone'));
   b.blocks[hat].next = first; b.blocks[first].parent = hat;
-  finish('stamp_outline', b, { frames: 4 });
+  finish('stamp_outline', b, { frames: 4, web: 'Native does not cut stamps off' });
 }
