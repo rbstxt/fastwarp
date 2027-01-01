@@ -942,6 +942,18 @@ await (async () => {
         assert.equal(readBuiltVar(runtime, 'out:literal_join'), 'undefined');
     }
 
+    // An argument's id is written once as a key and once as JSON inside a string, and the two may spell it differently.
+    for (const [key, id] of [['デ', 'デ'], ['デ', '\\\\u30c7'], ['\\u30c7', '\\\\u30C7'], ['\\u30c7', 'デ'], ['a\\"b', 'a\\\\\\"b']]) {
+        const b = new ProjectBuilder('argument_ids');
+        const point = b.procedure('point', [['x', 's'], ['y', 's']], [b.setVar('out:point', b.expr('operator_join', {STRING1: b.argExpr('x'), STRING2: b.argExpr('y')}))]);
+        b.flag([b.callProc(point, [S('left'), S('right')])]);
+        const spell = text => text.replaceAll('\\"arg_x\\"', () => `\\"${id}\\"`).replaceAll('"arg_x"', () => `"${key}"`);
+        const runtime = await compileBuilt(b, {spell});
+        runtime.greenFlag();
+        stepBuilt(runtime, 1);
+        assert.equal(readBuiltVar(runtime, 'out:point'), 'leftright', `${key} and ${id}`);
+    }
+
     // Counter blocks share one global value.
     {
         const b = new ProjectBuilder('counter');
