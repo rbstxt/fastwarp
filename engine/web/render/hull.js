@@ -55,13 +55,19 @@ const hullFor = (silhouette, state) => {
     return points;
 };
 
+/** The same for a target's state, or null for a sprite that is hidden or has nothing opaque. */
+export const outlineOf = (state, silhouette) => {
+    const points = state.visible && silhouette && state.costume.width && state.costume.height ? hullFor(silhouette, state) : null;
+    return points && points.length ? points : null;
+};
+
 /**
  * Writes the bounds scratch-render's getBounds would return into out, or with `slice` those of the
  * points at most that far below the highest.
  */
 export const tightBounds = (state, silhouette, out, slice = 0) => {
-    const points = state.visible && silhouette && state.costume.width && state.costume.height ? hullFor(silhouette, state) : null;
-    if (!points || !points.length) return out.copy(state.bounds);
+    const points = outlineOf(state, silhouette);
+    if (!points) return out.copy(state.bounds);
     const {m0, m1, m4, m5, m12, m13} = state.affine;
     let left = Infinity, right = -Infinity, top = -Infinity, bottom = Infinity, lowest = -Infinity;
     if (slice) {

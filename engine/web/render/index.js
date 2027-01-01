@@ -1,6 +1,6 @@
 // MPL-2.0. WebGL renderer behaviour ported from TurboWarp scratch-render.
 import {Batch, PEN, UNITS as TEXTURE_SLOTS} from './batch.js';
-import {tightBounds} from './hull.js';
+import {outlineOf, tightBounds} from './hull.js';
 import {ortho, Affine, computeDrawableAffine, moveDrawableAffine, aabbFromAffine, Bounds} from './math.js';
 import {convertEffects, transformColor, transformPoint} from './effects.js';
 import {CostumeStore} from './costumes.js';
@@ -13,6 +13,7 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const COLOR_EFFECTS = 33; // color, brightness
 const FLOATS_PER_LINE = 10;
+const PEN_DOWN = 120, OUTLINE_KNOWN = 2; // in a target: a word and its second bit
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
 const MOST_LINES = 200000; // sent to the GPU at once
@@ -1136,7 +1137,7 @@ class Renderer {
         let held = false;
         for (let r = 0; r < runCount; r++) {
             const ri = runs + r * 3;
-            if (u32[ri] !== 1) continue;
+            if (u32[ri] === 0) continue;
             for (let i = u32[ri + 1], end = i + u32[ri + 2]; i < end; i++) {
                 const at = stamps + (i * 16);
                 if (f32[at + 12] >= 99.81) continue; // fully transparent: never drawn
@@ -1236,7 +1237,8 @@ class Renderer {
                     continue;
                 }
                 usedStamps = true;
-                this._drawStamps(stampsPtr0, first, count);
+                if (v.u32[at] === 2) this._drawCutStamps(stampsPtr0, first, count);
+                else this._drawStamps(stampsPtr0, first, count);
                 v = this._memoryViews(this.rt.memory);
             }
         }
@@ -1381,7 +1383,24 @@ class Renderer {
         this.drawStats.drawCalls++;
     }
 
-    _drawStamps (stampsPtr, first, count) {
+    // Stamps of sprites whose outline is known, which scratch-render cuts off at the box around it. That box goes through
+    // the middle of the outermost pixels, and an effect can put a part of the picture outside of it.
+    _drawCutStamps (stampsPtr, first, count) {
+        const state = this._stampState ||= this._newTargetState(), box = this._stampBox ||= new Bounds(), halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
+        for (let i = first; i < first + count; i++) {
+            const {f32} = this._memoryViews(this.rt.memory), at = (stampsPtr >>> 2) + (i * 16), costume = this.costumes.costumes[Math.round(f32[at])];
+            if (!costume) continue;
+            state.x = f32[at + 1]; state.y = f32[at + 2]; state.direction = f32[at + 3]; state.size = f32[at + 4]; state.rotationStyle = f32[at + 5];
+            for (let k = 0; k < 7; k++) state.rawEffects[k] = f32[at + 6 + k];
+            this._prepareCostumeState(state, costume, 1, 1);
+            state.visible = true; // as it was when it was measured
+            tightBounds(state, this.costumes.silhouetteFor(costume, state.size, state.size), box);
+            box.clamp(-halfW, halfW, -halfH, halfH).snapToInt();
+            if (box.width && box.height) this._drawStamps(stampsPtr, i, 1, box);
+        }
+    }
+
+    _drawStamps (stampsPtr, first, count, box = null) {
         const q = this.penQuality, halfW = this.stageWidth * 0.5, halfH = this.stageHeight * 0.5;
         const invPenW = 1 / this.penWidth, invPenH = 1 / this.penHeight;
         // The stamp viewport + ortho projection algebraically cancels to a single per-run clip transform.
@@ -1398,7 +1417,13 @@ class Renderer {
             if (this._batch.add(this._penPackPtr, 0, kept, 80)) this.penLost = true;
             this.drawStats.stamps += kept;
         }
+        const {gl} = this;
+        if (box) {
+            gl.enable(gl.SCISSOR_TEST);
+            gl.scissor((halfW + box.left) * q, (halfH - box.top) * q, box.width * q, box.height * q);
+        }
         this.flush();
+        if (box) gl.disable(gl.SCISSOR_TEST);
         this.penSilDirty = true;
     }
 
@@ -1807,6 +1832,7 @@ class Renderer {
         const target = this._prepareQueryTarget(this._memoryViews(memory), targetPtr);
         if (!target.costume) return null;
         this._readyOutline(target);
+        if (outlineOf(target, target.silhouette)) this._memoryViews(memory).i32[(targetPtr + PEN_DOWN) >>> 2] |= OUTLINE_KNOWN;
         return tightBounds(target, target.silhouette, new Bounds());
     }
 

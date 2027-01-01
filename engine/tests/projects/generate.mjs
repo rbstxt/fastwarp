@@ -25,6 +25,7 @@ functionStopAll();
 functionEmptyPicture();
 functionEffectLimits();
 functionKeyNames();
+functionStampOutline();
 function functionProceduresControl() {
   const b = new ProjectBuilder('procedures_control');
   const rec = (name, value) => b.setVar(name, value);
@@ -409,4 +410,38 @@ function functionKeyNames() {
   }
   b.flag(out);
   finish('key_names', b, { frames: 3, keys: [' ', 'b', 'ArrowUp', '5'] });
+}
+
+// A stamp ends at the box around the outline for as long as the renderer knows that, which "touching edge" has it measure.
+// The box goes through the middle of the outermost pixels, so 5 steps are missing at the sides of a picture of 20 at 1000 %.
+function functionStampOutline() {
+  const b = new ProjectBuilder('stamp_outline');
+  const edge = () => b.setVar('asked', b.expr('sensing_touchingobject', { TOUCHINGOBJECTMENU: touchingMenu(b, '_edge_') }));
+  const wear = name => b.stmt('looks_switchcostumeto', { COSTUME: costumeMenu(b, name) });
+  const effect = (name, n) => b.stmt('looks_seteffectto', { VALUE: num(n) }, { EFFECT: [name, null] });
+  const go = (x, y) => b.stmt('motion_gotoxy', { X: num(x), Y: num(y) }), size = n => b.stmt('looks_setsizeto', { SIZE: num(n) });
+  const red = (name, x, y) => [go(x, y), b.setVar('out:' + name, b.expr('sensing_touchingcolor', { COLOR: [9, '#e32b2e'] }))];
+  const look = (name, x = 0) => [b.stmt('pen_stamp'), b.stmt('looks_show'), b.stmt('looks_cleargraphiceffects'), wear('dot'), size(100), ...red(name + ' side', x - 98, 0), ...red(name + ' middle', x, 0)];
+  const test = (name, steps, x) => [b.stmt('pen_clear'), wear('box'), size(1000), go(0, 0), ...steps, ...look(name, x)];
+  b.flag([
+    ...test('not asked', []),
+    ...test('asked', [edge()]),
+    ...test('bounced', [b.stmt('motion_ifonedgebounce')]),
+    ...test('moved', [edge(), go(20, 0)], 20),
+    ...test('smaller before', [size(500), edge(), size(1000)]),
+    ...test('color', [edge(), effect('COLOR', 0)]),
+    ...test('same fisheye', [edge(), effect('FISHEYE', 0)]),
+    ...test('no effects', [edge(), b.stmt('looks_cleargraphiceffects')]),
+    ...test('shown again', [edge(), b.stmt('looks_show')]),
+    ...test('hidden', [edge(), b.stmt('looks_hide')]),
+    ...test('asked hidden', [b.stmt('looks_hide'), edge()]),
+    ...test('same costume', [edge(), wear('box')]),
+    ...test('costume and back', [edge(), wear('dot'), wear('box')]),
+    b.stmt('pen_clear'), wear('box'), size(1000), go(0, 0), edge(),
+    b.stmt('control_create_clone_of', { CLONE_OPTION: cloneMenu(b) }),
+    b.stmt('looks_hide')
+  ]);
+  const hat = b.block('control_start_as_clone', { topLevel: true, x: 400, y: 40 }), first = b.chain(look('clone'));
+  b.blocks[hat].next = first; b.blocks[first].parent = hat;
+  finish('stamp_outline', b, { frames: 4, web: 'Native does not cut stamps off' });
 }

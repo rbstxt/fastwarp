@@ -44,13 +44,15 @@ Generated code reads and writes list data and variables directly.
 +0 x f64   +8 y f64   +16 direction f64   +24 size f64   +32 volume f64
 +40 effects f64[7]: color fisheye whirl pixelate mosaic brightness ghost
 +96 costume i32 (0-based in the sprite)  +100 visible i32  +104 draggable i32  +108 rotationStyle i32 (0 all around, 1 left-right, 2 don't rotate)
-+112 spriteIndex i32 (index in info.targets)  +116 cloneId i32 (0 = original)  +120 penDown i32  +124 isStage i32
++112 spriteIndex i32 (index in info.targets)  +116 cloneId i32 (0 = original)  +120 penDown i32 (bit 0; bit 1: see below)  +124 isStage i32
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
-+196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.)
++196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache, pen color)
 +256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
 ```
+
+Bit 1 of `penDown` says that the outline is known. The renderer sets it when it has measured the outline of a visible sprite, for "touching edge" and "if on edge, bounce". rt clears it when the costume or the visibility changes, when an effect that moves pixels is set, and in a new clone.
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).
 
@@ -70,11 +72,13 @@ Costume metrics table (address `rt_metrics(count)`, written by the host once cos
 ```
 +0 lines ptr  +4 lineCount  +8 lineCap      line  = 10 f32 (r,g,b,a premultiplied; thickness; length; x0; -y0; dx; -dy) — TurboWarp's PenSkin attribute layout before renderQuality scaling
 +12 stamps ptr +16 stampCount +20 stampCap  stamp = 16 f32 (globalCostumeId, x, y, direction, size, rotationStyle, color, fisheye, whirl, pixelate, mosaic, brightness, ghost, 0, 0, 0) (raw Scratch effect values)
-+24 runs ptr  +28 runCount  +32 runCap      run   = 3 u32 (kind 0 line / 1 stamp, first, count), in draw order
++24 runs ptr  +28 runCount  +32 runCap      run   = 3 u32 (kind 0 line / 1 stamp / 2 stamp of a sprite whose outline is known, first, count), in draw order
 +36 cleared i32 (1: clear the pen layer before the runs)  +40 lastKind i32 (-1 none)
 +44 anyDirty i32 (set along with any target's dirty)  +48 i32 (host: a thread was started or stopped)  +52 i32 (passes of the last `spin` that did not look at the clock)
 +64 the same three buffers as at +0, holding the frame before
 ```
+
+scratch-render draws a stamp into the sprite's bounding box. That is a loose box until the outline has been measured, and then the tight one around it, which cuts off half a pixel of the costume on each side and whatever fisheye, whirl, pixelate or mosaic put outside of it. The web renderer does the same for runs of kind 2, one stamp at a time.
 
 `pen_clear` empties the buffer and sets `cleared`. The renderer consumes it once per frame (or before a colour readback), then calls `rt_cmd_reset()`. That swaps the buffers with those of the frame before, so that `rt_pen_repeats()` can tell when a project wiped the pen layer and drew the same thing again; the renderer then leaves the layer alone.
 

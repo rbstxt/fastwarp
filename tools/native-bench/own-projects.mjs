@@ -1,5 +1,6 @@
 // Plays the engine's own test projects (engine/tests/projects) in FastWarp Native and compares what the sprites hold
 // with expected.json, captured from TurboWarp by engine/tools/conform/micro.mjs.
+// A test.json with `web` is only for the browser; the text says what Native does not do yet.
 // usage: node tools/native-bench/own-projects.mjs [case...]      needs engine/dist; FASTWARP_RUN names the binary
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -15,9 +16,14 @@ const NUMBERS = {NaN, Infinity, '-Infinity': -Infinity, '-0': -0};
 const decode = v => (Array.isArray(v) ? v.map(decode) : v && typeof v === 'object' ? ('$number' in v ? NUMBERS[v.$number] : Object.fromEntries(Object.entries(v).map(([k, x]) => [k, decode(x)]))) : v);
 const digest = items => { let h = 0; for (const c of items.slice(0, 2000).map(String).join('\n')) h = (h * 31 + c.charCodeAt(0)) | 0; return h; };
 
-let failures = 0;
+let failures = 0, played = 0;
 for (const name of cases) {
-    const {frames, seed, keys = []} = read(name + '/test.json');
+    const {frames, seed, keys = [], web} = read(name + '/test.json');
+    if (web) {
+        console.log(`${name}\tNOT PLAYED\t${web}`);
+        continue;
+    }
+    played++;
     // TurboWarp has no list limit.
     const spec = {project: root + name, frames, seed, listLimit: false, actions: keys.map(key => ({at: 0, key}))};
     const want = decode(read(name + '/expected.json').state), got = await native(spec).catch(e => e);
@@ -31,5 +37,5 @@ for (const name of cases) {
     if (wrong) failures++;
     console.log(`${name}\t${wrong ? 'FAIL\t' + wrong : 'PASS'}`);
 }
-console.log(`${cases.length - failures} of ${cases.length} projects`);
-process.exitCode = failures || !cases.length ? 1 : 0;
+console.log(`${played - failures} of ${played} projects`);
+process.exitCode = failures || !played ? 1 : 0;
