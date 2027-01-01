@@ -257,6 +257,15 @@ pub fn text_node(mut c: C, n: u64) -> R {
     text(mut c, r)
 }
 
+/// エスケープのある文字列ノードを、展開した文字を指すノードに書き換える。綴りの違う2つをバイト列で比べるため
+pub fn unescape(mut c: C, n: u64) {
+    if c.js[n].k != 12 { return }
+    let r = text_node(mut c, n)
+    c.js[n].k = 4u32
+    c.js[n].s = r.s.to_u32()
+    c.js[n].e = r.e.to_u32()
+}
+
 /// srcの末尾にバイト列を足し、その範囲を返す
 pub fn add(mut c: C, o: Vec<u8>) -> R {
     let s = c.src.len()

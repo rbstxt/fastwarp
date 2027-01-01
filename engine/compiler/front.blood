@@ -435,11 +435,14 @@ fn call(mut c: C, b: u64) -> u64 {
     let ins = c.get(b, "inputs")
     let vals: Vec<u64> = []
     for i in 0..c.ps[p].an {
-        let idr = c.r(c.at(ids, i))
+        let id = c.at(ids, i)
+        unescape(mut c, id)
+        let idr = c.r(id)
         let a: u64 = 0
         // 入力のキーはsrc上の別の場所にあるので、バイト列で比べる
         let k = ins + 1
         while k < c.js[ins].nx {
+            unescape(mut c, k)
             if eqr(c, c.r(k), idr) { a = k + 1 }
             k = c.js[k + 1].nx.to_u64()
         }
