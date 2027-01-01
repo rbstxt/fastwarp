@@ -39,7 +39,7 @@ export const TargetOffset = {
     isStage: 124, penSize: 128, penColor: 136, penSaturation: 144,
     penBrightness: 152, penTransparency: 160, penRGBA: 168,
     vars: 184, costumeBase: 188, costumeCount: 192, dirty: 196,
-    outline: 240, penSet: 256
+    penSet: 256
 };
 
 // Where a sprite's lists are among its variables, and the stretches of eight-byte slots between them.
@@ -160,7 +160,7 @@ export class HostTarget {
         this.setI32(TargetOffset.visible, state.visible ? 1 : 0);
         this.setI32(TargetOffset.draggable, (this.i32(TargetOffset.draggable) & 2) | (state.draggable ? 1 : 0));
         this.setI32(TargetOffset.rotationStyle, number(state.rotationStyle, 0) | 0);
-        this.setI32(TargetOffset.outline, 0);
+        this.setI32(TargetOffset.penDown, this.i32(TargetOffset.penDown) & 1); // the outline is not known
         if (state.effects) {
             for (let i = 0; i < state.effects.length && i < 7; i++) {
                 this.setF64(TargetOffset.effects + i * 8, number(state.effects[i], 0));
@@ -286,7 +286,7 @@ export class HostTarget {
         i32[at + (TargetOffset.cloneId >>> 2)] = runtime.allocateCloneId ? runtime.allocateCloneId() : nextCloneId++;
         i32[at + (TargetOffset.isStage >>> 2)] = 0;
         i32[at + (TargetOffset.draggable >>> 2)] &= 1; // not being dragged
-        i32[at + (TargetOffset.outline >>> 2)] = 0;
+        i32[at + (TargetOffset.penDown >>> 2)] &= 1; // its outline is not known
         // As in scratch-vm's RenderedTarget.makeClone, volume is not copied: clones start at 100.
         values.f64[(ptr + TargetOffset.volume) >>> 3] = 100;
         const wb = body.wasmBody >>> 2;

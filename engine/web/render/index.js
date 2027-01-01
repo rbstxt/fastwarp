@@ -13,7 +13,7 @@ import {texelBits, pickTexel} from './texel-bits.js';
 
 const COLOR_EFFECTS = 33; // color, brightness
 const FLOATS_PER_LINE = 10;
-const OUTLINE = 240; // in a target: its outline is known
+const PEN_DOWN = 120, OUTLINE_KNOWN = 2; // in a target: a word and its second bit
 const FLOATS_PER_DOT = 7;
 const LINE_BYTES = FLOATS_PER_LINE * 4;
 const MOST_LINES = 200000; // sent to the GPU at once
@@ -1832,7 +1832,7 @@ class Renderer {
         const target = this._prepareQueryTarget(this._memoryViews(memory), targetPtr);
         if (!target.costume) return null;
         this._readyOutline(target);
-        if (outlineOf(target, target.silhouette)) this._memoryViews(memory).i32[(targetPtr + OUTLINE) >>> 2] = 1;
+        if (outlineOf(target, target.silhouette)) this._memoryViews(memory).i32[(targetPtr + PEN_DOWN) >>> 2] |= OUTLINE_KNOWN;
         return tightBounds(target, target.silhouette, new Bounds());
     }
 

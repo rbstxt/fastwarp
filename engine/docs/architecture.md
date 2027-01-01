@@ -44,14 +44,15 @@ Generated code reads and writes list data and variables directly.
 +0 x f64   +8 y f64   +16 direction f64   +24 size f64   +32 volume f64
 +40 effects f64[7]: color fisheye whirl pixelate mosaic brightness ghost
 +96 costume i32 (0-based in the sprite)  +100 visible i32  +104 draggable i32  +108 rotationStyle i32 (0 all around, 1 left-right, 2 don't rotate)
-+112 spriteIndex i32 (index in info.targets)  +116 cloneId i32 (0 = original)  +120 penDown i32  +124 isStage i32
++112 spriteIndex i32 (index in info.targets)  +116 cloneId i32 (0 = original)  +120 penDown i32 (bit 0; bit 1: see below)  +124 isStage i32
 +128 penSize f64 (default 1)  +136 penColor f64 (66.66)  +144 penSaturation f64 (100)  +152 penBrightness f64 (100)  +160 penTransparency f64 (0)
 +168 penRGBA f32[4] (r,g,b premultiplied by a, then a)
 +184 vars u32 (address of this target's variable block)  +188 costumeBase i32 (global id of costume 0)  +192 costumeCount i32
-+196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache etc.), except:
-+240 outline u32 (the renderer sets it to 1 when it has measured the outline of a visible sprite, for "touching edge" and "if on edge, bounce"; rt clears it when the costume, the visibility or an effect that moves pixels is set, and in a new clone)
++196 dirty i32 (set to 1 whenever anything visible changes)  +200..255 private to rt (fence cache, pen color)
 +256 penSet u32: low 24 bits packed RGB set by "set pen color to", top byte mark 0xa1 for the Scratch 2 shade blocks (the host clears it when consumed)
 ```
+
+Bit 1 of `penDown` says that the outline is known. The renderer sets it when it has measured the outline of a visible sprite, for "touching edge" and "if on edge, bounce". rt clears it when the costume or the visibility changes, when an effect that moves pixels is set, and in a new clone.
 
 Costume metrics table (address `rt_metrics(count)`, written by the host once costumes are measured), 32 bytes per global costume id: `f64 width, height, centerX, centerY` in Scratch units (skin size and rotation centre).
 

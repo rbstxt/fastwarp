@@ -7039,7 +7039,7 @@ pub fn rt_pen_down(t32: u32) {
     provide { std.Unsafe, Heap } {
         if t32 == 0u32 { return }
         let t: u64 = t32.to_u64()
-        wr32(t + 120u64, 1u32)
+        wr32(t + 120u64, rd32(t + 120u64) | PEN_DOWN)
         emit_pen_line(t, rdf64(t), rdf64(t + 8u64), rdf64(t), rdf64(t + 8u64))
     }
 }
@@ -7048,7 +7048,7 @@ pub fn rt_pen_down(t32: u32) {
 @export("rt_pen_up")
 pub fn rt_pen_up(t32: u32) {
     provide { std.Unsafe, Heap } {
-        if t32 != 0u32 { wr32(t32.to_u64() + 120u64, 0u32) }
+        if t32 != 0u32 { wr32(t32.to_u64() + 120u64, rd32(t32.to_u64() + 120u64) & OUTLINE_KNOWN) }
     }
 }
 
@@ -7076,7 +7076,7 @@ pub fn rt_pen_stamp(t32: u32) {
         wrf32(q + 60u64, 0.0f32)
         wr32(CMD + 16u64, idx + 1u32)
         wr32(CMD_SEEN, 1u32)
-        cmd_add_run(if rd32(t + T_OUTLINE) != 0u32 { 2u32 } else { 1u32 }, idx)
+        cmd_add_run(if (rd32(t + 120u64) & OUTLINE_KNOWN) != 0u32 { 2u32 } else { 1u32 }, idx)
     }
 }
 
@@ -7090,9 +7090,14 @@ priv fn most(a: f64, b: f64) -> f64 { if b > a || a != a { b } else { a } }
 /// sin(pi) of doubles, in single precision.
 const SINE_OF_PI: f64 = 0.00000000000000012246468525851679
 
-// 1 after the renderer measured the outline (touching edge, if on edge bounce), until the picture or its shape may have
-// changed. scratch-render cuts a stamp off at the box of the outline while it knows one.
-const T_OUTLINE: u64 = 240
+// The bits of +120. The renderer sets the second one when it has measured the outline (touching edge, if on edge bounce),
+// and it holds until the picture or its shape may have changed: meanwhile scratch-render cuts stamps off at the outline's box.
+const PEN_DOWN: u32 = 1u32
+const OUTLINE_KNOWN: u32 = 2u32
+
+@overflow(wrap)
+@inline(always)
+priv fn forget_outline(t: u64) needs { std.Unsafe, Heap } { wr32(t + 120u64, rd32(t + 120u64) & PEN_DOWN) }
 
 // Targets. Private cache at +200: valid (2: not worked out, but far from the fence), center offset x/y, half extents x/y.
 @overflow(wrap)
@@ -7215,7 +7220,7 @@ priv fn target_goto_inner(t: u64, x: f64, y: f64, force: u32) needs { std.Unsafe
     wrf64(t, nx)
     wrf64(t + 8u64, ny)
     mark_dirty(t)
-    if rd32(t + 120u64) != 0u32 { emit_pen_line(t, ox, oy, nx, ny) }
+    if (rd32(t + 120u64) & PEN_DOWN) != 0u32 { emit_pen_line(t, ox, oy, nx, ny) }
 }
 
 // 続いた2つの go to。内側の箱に両方入るときだけ、確かめと汚れ旗を1回にする。
@@ -7231,7 +7236,7 @@ pub fn rt_goto2(t32: u32, x1: f64, y1: f64, x2: f64, y2: f64) {
             let yl: f64 = rdf32(t + 248u64).to_f64()
             let yh: f64 = rdf32(t + 252u64).to_f64()
             if x1 > xl && x1 < xh && y1 > yl && y1 < yh && x2 > xl && x2 < xh && y2 > yl && y2 < yh {
-                if rd32(t + 120u64) == 0u32 {
+                if (rd32(t + 120u64) & PEN_DOWN) == 0u32 {
                     wrf64(t, x2)
                     wrf64(t + 8u64, y2)
                     mark_dirty(t)
@@ -7357,7 +7362,7 @@ priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     if whole >= 0 && whole < count && whole.to_f64() == index {
         if whole.to_u32() == same { mark_dirty(t) } else {
             wr32(t + 96u64, whole.to_u32())
-            wr32(t + T_OUTLINE, 0u32)
+            forget_outline(t)
             target_invalidate(t)
         }
         return
@@ -7366,7 +7371,7 @@ priv fn set_costume_index(t: u64, index: f64) needs { std.Unsafe, Heap } {
     if muti != muti || muti == std.f64.INFINITY || muti == std.f64.NEG_INFINITY || muti == 0.0 { muti = 0.0 }
     let range: f64 = count.to_f64()
     let wrapped: f64 = muti - (muti / range).floor() * range
-    if wrapped.to_u32() != same { wr32(t + T_OUTLINE, 0u32) }
+    if wrapped.to_u32() != same { forget_outline(t) }
     wr32(t + 96u64, wrapped.to_u32())
     target_invalidate(t)
 }
@@ -7520,7 +7525,7 @@ priv fn effect_store(t: u64, effect: u32, value: f64) needs { std.Unsafe, Heap }
     let v: f64 = if effect < 5u32 { value } else { least(100.0, most(if effect == 5u32 { -100.0 } else { 0.0 }, value)) }
     wrf64(t + 40u64 + effect.to_u64() * 8u64, v)
     // Fisheye, whirl, pixelate and mosaic, also when they are set to what they are.
-    if effect >= 1u32 && effect <= 4u32 { wr32(t + T_OUTLINE, 0u32) }
+    if effect >= 1u32 && effect <= 4u32 { forget_outline(t) }
     mark_dirty(t)
 }
 
@@ -7548,7 +7553,7 @@ pub fn rt_effects_clear(t32: u32) {
     provide { std.Unsafe, Heap } {
         if t32 != 0u32 {
             for i in 0..7u64 { wrf64(t32.to_u64() + 40u64 + i * 8u64, 0.0) }
-            wr32(t32.to_u64() + T_OUTLINE, 0u32)
+            forget_outline(t32.to_u64())
             mark_dirty(t32.to_u64())
         }
     }
@@ -7562,7 +7567,7 @@ pub fn rt_show(t32: u32, visible: u32) {
             // The host asks for a redraw when a visible sprite is dirty. One that changed while it was visible
             // and hides before the host looks has asked for it all the same.
             if visible == 0u32 && rd32(t32.to_u64() + 100u64) != 0u32 && rd32(t32.to_u64() + 196u64) != 0u32 { wr32(IO + 20u64, 1u32) }
-            if (visible == 0u32) != (rd32(t32.to_u64() + 100u64) == 0u32) { wr32(t32.to_u64() + T_OUTLINE, 0u32) }
+            if (visible == 0u32) != (rd32(t32.to_u64() + 100u64) == 0u32) { forget_outline(t32.to_u64()) }
             wr32(t32.to_u64() + 100u64, if visible == 0u32 { 0u32 } else { 1u32 })
             mark_dirty(t32.to_u64())
         }
@@ -8306,7 +8311,7 @@ priv fn clone_inner(s: u64, src: u64, src_body: u64, sp: u64, sprite_idx: u32) -
     wr32(dst + 116u64, cid)
     wr32(dst + 124u64, 0u32)
     wr32(dst + 104u64, rd32(dst + 104u64) & 1u32)
-    wr32(dst + T_OUTLINE, 0u32)
+    forget_outline(dst)
     wrf64(dst + 32u64, 100.0)
 
     let dst_vars: u32 = rd32(body + B_VARS)
