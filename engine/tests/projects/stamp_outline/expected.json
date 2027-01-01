@@ -1,0 +1,265 @@
+{
+  "frames": 4,
+  "state": [
+    {
+      "name": "Stage",
+      "clone": false,
+      "x": 0,
+      "y": 0,
+      "vars": [],
+      "lists": []
+    },
+    {
+      "name": "tester",
+      "clone": false,
+      "x": 0,
+      "y": 0,
+      "vars": [
+        [
+          "out:not asked side",
+          true
+        ],
+        [
+          "out:not asked middle",
+          true
+        ],
+        [
+          "asked",
+          false
+        ],
+        [
+          "out:asked side",
+          false
+        ],
+        [
+          "out:asked middle",
+          true
+        ],
+        [
+          "out:bounced side",
+          false
+        ],
+        [
+          "out:bounced middle",
+          true
+        ],
+        [
+          "out:moved side",
+          false
+        ],
+        [
+          "out:moved middle",
+          true
+        ],
+        [
+          "out:smaller before side",
+          false
+        ],
+        [
+          "out:smaller before middle",
+          true
+        ],
+        [
+          "out:color side",
+          false
+        ],
+        [
+          "out:color middle",
+          true
+        ],
+        [
+          "out:same fisheye side",
+          true
+        ],
+        [
+          "out:same fisheye middle",
+          true
+        ],
+        [
+          "out:no effects side",
+          true
+        ],
+        [
+          "out:no effects middle",
+          true
+        ],
+        [
+          "out:shown again side",
+          false
+        ],
+        [
+          "out:shown again middle",
+          true
+        ],
+        [
+          "out:hidden side",
+          true
+        ],
+        [
+          "out:hidden middle",
+          true
+        ],
+        [
+          "out:asked hidden side",
+          true
+        ],
+        [
+          "out:asked hidden middle",
+          true
+        ],
+        [
+          "out:same costume side",
+          false
+        ],
+        [
+          "out:same costume middle",
+          true
+        ],
+        [
+          "out:costume and back side",
+          true
+        ],
+        [
+          "out:costume and back middle",
+          true
+        ],
+        [
+          "out:clone side",
+          0
+        ],
+        [
+          "out:clone middle",
+          0
+        ]
+      ],
+      "lists": []
+    },
+    {
+      "name": "tester",
+      "clone": true,
+      "x": 0,
+      "y": 0,
+      "vars": [
+        [
+          "out:not asked side",
+          true
+        ],
+        [
+          "out:not asked middle",
+          true
+        ],
+        [
+          "asked",
+          false
+        ],
+        [
+          "out:asked side",
+          false
+        ],
+        [
+          "out:asked middle",
+          true
+        ],
+        [
+          "out:bounced side",
+          false
+        ],
+        [
+          "out:bounced middle",
+          true
+        ],
+        [
+          "out:moved side",
+          false
+        ],
+        [
+          "out:moved middle",
+          true
+        ],
+        [
+          "out:smaller before side",
+          false
+        ],
+        [
+          "out:smaller before middle",
+          true
+        ],
+        [
+          "out:color side",
+          false
+        ],
+        [
+          "out:color middle",
+          true
+        ],
+        [
+          "out:same fisheye side",
+          true
+        ],
+        [
+          "out:same fisheye middle",
+          true
+        ],
+        [
+          "out:no effects side",
+          true
+        ],
+        [
+          "out:no effects middle",
+          true
+        ],
+        [
+          "out:shown again side",
+          false
+        ],
+        [
+          "out:shown again middle",
+          true
+        ],
+        [
+          "out:hidden side",
+          true
+        ],
+        [
+          "out:hidden middle",
+          true
+        ],
+        [
+          "out:asked hidden side",
+          true
+        ],
+        [
+          "out:asked hidden middle",
+          true
+        ],
+        [
+          "out:same costume side",
+          false
+        ],
+        [
+          "out:same costume middle",
+          true
+        ],
+        [
+          "out:costume and back side",
+          true
+        ],
+        [
+          "out:costume and back middle",
+          true
+        ],
+        [
+          "out:clone side",
+          true
+        ],
+        [
+          "out:clone middle",
+          true
+        ]
+      ],
+      "lists": []
+    }
+  ],
+  "capturedWith": "TurboWarp's packager (its compiler and renderer)",
+  "seed": 1234567
+}
